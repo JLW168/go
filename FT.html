@@ -1,0 +1,1599 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Family Tree Organizer</title>
+  
+  <!-- NEW: Google Fonts (Khmer) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Battambang:wght@400;700&family=Moul&family=Siemreap&display=swap" rel="stylesheet">
+  
+  <!-- External Libraries -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+      tailwind.config = {
+          theme: {
+              extend: {
+                  fontFamily: {
+                      // MODIFIED: Added Khmer fonts to the default sans stack
+                      // 'Moul' is used for headers, 'Battambang' for body
+                      sans: ['Inter', 'Battambang', 'Siemreap', 'sans-serif'],
+                      display: ['Moul', 'Inter', 'sans-serif'],
+                  },
+              }
+          }
+      }
+  </script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  
+  <style>
+    body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
+    .fade-in { animation: fadeIn 0.3s ease-in-out; }
+    @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+    
+    /* Custom Scrollbar for Table & Modals */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: #f1f1f1; }
+    ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    function generateId() {
+      return Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
+    }
+
+    const IconBase = ({ children, className = "" }) => (
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+        {children}
+      </svg>
+    );
+    const Users = ({className}) => <IconBase className={className}><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></IconBase>;
+    const Edit = ({className}) => <IconBase className={className}><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></IconBase>;
+    const Trash2 = ({className}) => <IconBase className={className}><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></IconBase>;
+    const X = ({className}) => <IconBase className={className}><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></IconBase>;
+    const Plus = ({className}) => <IconBase className={className}><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></IconBase>;
+    const Cloud = ({className}) => <IconBase className={className}><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></IconBase>;
+    const ShareIcon = ({className}) => <IconBase className={className}><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></IconBase>;
+    const Eye = ({className}) => <IconBase className={className}><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></IconBase>;
+    const LogOut = ({className}) => <IconBase className={className}><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></IconBase>;
+    const ListIcon = ({className}) => <IconBase className={className}><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></IconBase>;
+    const DiagramIcon = ({className}) => <IconBase className={className}><rect x="8" y="2" width="8" height="6" rx="1"/><path d="M12 8v4"/><path d="M8 12H4v2"/><path d="M16 12h4v2"/><rect x="2" y="14" width="8" height="6" rx="1"/><rect x="14" y="14" width="8" height="6" rx="1"/></IconBase>;
+    const ZoomInIcon = ({className}) => <IconBase className={className}><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></IconBase>;
+    const ZoomOutIcon = ({className}) => <IconBase className={className}><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/></IconBase>;
+    const MaximizeIcon = ({className}) => <IconBase className={className}><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></IconBase>;
+    const Search = ({className}) => <IconBase className={className}><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></IconBase>;
+    
+    // NEW: Download Icon for Export
+    const DownloadIcon = ({className}) => <IconBase className={className}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></IconBase>;
+
+    // NEW: Select Icon for Marquee Tool
+    const SelectIcon = ({className}) => <IconBase className={className}><rect x="3" y="3" width="18" height="18" rx="2" ry="2" strokeDasharray="4 4" /></IconBase>;
+    
+    // NEW: Icons for Undo and Dragging
+    const UndoIcon = ({className}) => <IconBase className={className}><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></IconBase>;
+    const GripIcon = ({className}) => <IconBase className={className}><circle cx="9" cy="5" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="19" r="1"/></IconBase>;
+    
+    // Sex Identification Icons
+    const MaleIcon = ({className}) => <IconBase className={className}><circle cx="10" cy="14" r="5"/><line x1="13.5" y1="10.5" x2="21" y2="3"/><line x1="16" y1="3" x2="21" y2="3"/><line x1="21" y1="3" x2="21" y2="8"/></IconBase>;
+    const FemaleIcon = ({className}) => <IconBase className={className}><circle cx="12" cy="9" r="5"/><line x1="12" y1="14" x2="12" y2="22"/><line x1="9" y1="18" x2="15" y2="18"/></IconBase>;
+
+    const NODE_WIDTH = 190;
+    const NODE_HEIGHT = 90;
+    const ADMIN_UID = 'TOqcYR4pHjd4H2oI2LslDyENsKw1';
+
+    // NEW: Smart Family Color Grouping Generator
+    const getFamilyColor = (p1Id, p2Id) => {
+        // Creates a stable ID string from the parent(s) so the family always gets the exact same color
+        const combined = [p1Id, p2Id].filter(Boolean).sort().join('-');
+        const colors = [
+          '#4f46e5', // Indigo
+          '#0284c7', // Light Blue
+          '#0d9488', // Teal
+          '#059669', // Emerald
+          '#d97706', // Amber
+          '#e11d48', // Rose
+          '#c026d3', // Fuchsia
+          '#7c3aed', // Violet
+          '#2563eb', // Blue
+          '#db2777'  // Pink
+        ];
+        let hash = 0;
+        for (let i = 0; i < combined.length; i++) {
+            hash = combined.charCodeAt(i) + ((hash << 5) - hash);
+        }
+        return colors[Math.abs(hash) % colors.length];
+    };
+
+    // OPTIMIZED: Memoized FamilyNode to prevent entire tree re-rendering when dragging a single node
+    const FamilyNode = React.memo(({ node, isSelected, onSelect, onPointerDown, isSearched, isDimmed, isGroupSelected }) => {
+      const { data } = node;
+      const isDeceased = data.isDeceased || (data.dod && data.dod !== '');
+      
+      let bgColor = 'bg-gray-100';
+      let borderColor = 'border-gray-300';
+      if (data.sex === 'M') {
+        bgColor = 'bg-blue-50';
+        borderColor = 'border-blue-300';
+      } else if (data.sex === 'F') {
+        bgColor = 'bg-pink-50';
+        borderColor = 'border-pink-300';
+      }
+
+      // NEW: Search Highlight Logic
+      const dimClass = isDimmed ? 'opacity-30 grayscale' : 'opacity-100';
+      let ringClass = isSelected ? 'border-blue-600 ring-4 ring-blue-200 z-30' : `${borderColor} z-10`;
+      
+      // NEW: Group Selection Highlight
+      if (isGroupSelected && !isSelected) {
+          ringClass = 'border-purple-500 ring-4 ring-purple-300 z-30 shadow-purple-200/50 shadow-xl';
+          bgColor = 'bg-purple-50';
+      } else if (isSearched && !isSelected && !isGroupSelected) {
+          ringClass = 'border-yellow-400 ring-4 ring-yellow-200 z-20 shadow-yellow-200/50 shadow-xl';
+          bgColor = 'bg-yellow-50';
+      }
+
+      return (
+        <div 
+          className={`absolute shadow-md rounded-xl border-2 ${bgColor} ${ringClass} ${dimClass} cursor-grab active:cursor-grabbing select-none transition-all duration-300`}
+          style={{ left: node.x, top: node.y, width: NODE_WIDTH, height: NODE_HEIGHT, touchAction: 'none' }}
+          onPointerDown={(e) => onPointerDown(e, node.id)}
+          onClick={(e) => { e.stopPropagation(); onSelect(node); }}
+        >
+          <div className="flex flex-col items-center justify-center h-full p-2 relative">
+            <div className="font-bold text-gray-800 text-center w-full min-w-0 flex-grow flex items-center justify-center text-lg md:text-xl leading-tight px-1">
+              {data.sex === 'M' && <MaleIcon className="w-4 h-4 mr-1 text-blue-500 shrink-0" />}
+              {data.sex === 'F' && <FemaleIcon className="w-4 h-4 mr-1 text-pink-500 shrink-0" />}
+              <span className="line-clamp-2 break-words" title={data.name} style={{ textWrap: 'balance' }}>{data.name || 'Unknown'}</span>
+            </div>
+            {data.nickname && <div className="text-xs font-semibold text-gray-600 truncate w-full text-center mt-0.5">"{data.nickname}"</div>}
+            
+            {(data.dob || data.dod) && (
+              <div className="text-xs text-gray-500 mt-1 flex flex-col items-center w-full leading-tight shrink-0">
+                 {data.dob && <span className="truncate w-full text-center">b: {data.dob}</span>}
+                 {data.dod && <span className="truncate w-full text-center">d: {data.dod}</span>}
+              </div>
+            )}
+            
+            {isDeceased && <div className="absolute top-2 right-2 w-2.5 h-2.5 bg-gray-800 rounded-full border border-white shadow-sm" title="Deceased"></div>}
+          </div>
+        </div>
+      );
+    }, (prev, next) => {
+        // Only re-render if visual state or position actually changes
+        return prev.node.x === next.node.x && prev.node.y === next.node.y && 
+               prev.isSelected === next.isSelected && prev.isSearched === next.isSearched && 
+               prev.isDimmed === next.isDimmed && prev.isGroupSelected === next.isGroupSelected && 
+               prev.node.data === next.node.data;
+    });
+
+    function FamilyTreeApp() {
+      // Core Data
+      const [nodes, setNodes] = useState([]);
+      const [edges, setEdges] = useState([]);
+      
+      // UI & View State
+      const [viewMode, setViewMode] = useState('graph'); // 'graph' or 'table'
+      const [selectedNodeId, setSelectedNodeId] = useState(null);
+      const [dragInfo, setDragInfo] = useState(null);
+      const [pan, setPan] = useState({ x: window.innerWidth > 768 ? 50 : -100, y: 50 });
+      const [zoom, setZoom] = useState(1);
+      const [isPanning, setIsPanning] = useState(false);
+      const initialPinchDist = useRef(null);
+      
+      // Modals & Forms
+      const [isModalOpen, setIsModalOpen] = useState(false);
+      const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
+      const [editingNodeId, setEditingNodeId] = useState(null);
+      const [pendingRelation, setPendingRelation] = useState(null);
+      const [formData, setFormData] = useState({ name: '', nickname: '', sex: 'Unknown', dob: '', dod: '', isDeceased: false, address: '', contact: '', notes: '', spouseId: '', parentId: '', birthOrder: '', spouseLineRoute: 'auto', parentLineRoute: 'auto' });
+      const [loginData, setLoginData] = useState({ email: 'jlw@jlw.com', password: '' });
+      
+      // NEW: Search State
+      const [searchQuery, setSearchQuery] = useState('');
+
+      // NEW: Group Selection States
+      const [isSelectMode, setIsSelectMode] = useState(false);
+      const [selectionBox, setSelectionBox] = useState(null);
+      const [selectedGroupIds, setSelectedGroupIds] = useState([]);
+
+      // NEW: History (Undo) & Movable UI States
+      const [history, setHistory] = useState([]);
+      const dragStartRef = useRef(null);
+      const hasInitiallyFit = useRef(false); // NEW: Track first load
+      const [pillOffset, setPillOffset] = useState({ x: 0, y: -65 });
+      const [modalOffset, setModalOffset] = useState({ x: 0, y: 0 });
+
+      // Reset Pill Offset when selection changes
+      useEffect(() => {
+          setPillOffset({ x: 0, y: -65 });
+      }, [selectedNodeId]);
+
+      // Helper to save history for Undo feature
+      const saveHistory = (currentNodes, currentEdges) => {
+          setHistory(h => {
+              const newH = [...h, { nodes: JSON.parse(JSON.stringify(currentNodes)), edges: JSON.parse(JSON.stringify(currentEdges)) }];
+              return newH.slice(-30); // Keep last 30 states
+          });
+      };
+
+      const handleUndo = () => {
+          if (history.length === 0) return;
+          const previousState = history[history.length - 1];
+          setNodes(previousState.nodes);
+          setEdges(previousState.edges);
+          setHistory(h => h.slice(0, -1));
+          setSelectedNodeId(null);
+      };
+
+      // Firebase & Auth State
+      const [isLoaded, setIsLoaded] = useState(false);
+      const [syncStatus, setSyncStatus] = useState('Initializing...');
+      const [firebaseInstances, setFirebaseInstances] = useState(null);
+      const [isAdmin, setIsAdmin] = useState(false);
+      const [firebaseError, setFirebaseError] = useState(null);
+      const canvasRef = useRef(null);
+
+      const getGreeting = () => {
+        const hour = new Date().getHours();
+        if (hour < 12) return 'Good Morning';
+        if (hour < 18) return 'Good Afternoon';
+        return 'Good Evening';
+      };
+
+      useEffect(() => {
+        const initFirebase = async () => {
+          try {
+            setSyncStatus('Connecting...');
+            const nativeImport = new Function('url', 'return import(url)');
+            
+            const { initializeApp } = await nativeImport('https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js');
+            const { getFirestore, doc, getDoc, setDoc } = await nativeImport('https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js');
+            const { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged } = await nativeImport('https://www.gstatic.com/firebasejs/10.8.1/firebase-auth.js');
+
+            const firebaseConfig = {
+              apiKey: "AIzaSyBWjcR-oJ0RF0RuId_dDuQ_fJ4pUGwOykI",
+              authDomain: "familytree-8fb37.firebaseapp.com",
+              projectId: "familytree-8fb37",
+              storageBucket: "familytree-8fb37.firebasestorage.app",
+              messagingSenderId: "792607492944",
+              appId: "1:792607492944:web:e9946edd9d481b82a53a55",
+              measurementId: "G-5JN27TKQDS"
+            };
+
+            const app = initializeApp(firebaseConfig);
+            const db = getFirestore(app);
+            const auth = getAuth(app);
+
+            setFirebaseInstances({ db, auth, signInWithEmailAndPassword, signOut, setDoc, doc });
+
+            // 1. Fetch data immediately for EVERYONE (Public View)
+            const docRef = doc(db, 'artifacts', 'familytree-8fb37', 'public', 'data', 'members', 'treeData');
+            try {
+              const docSnap = await getDoc(docRef);
+              if (docSnap.exists()) {
+                const data = docSnap.data();
+                if(data.nodes) {
+                    setNodes(data.nodes);
+                    // NEW: Auto-fit tree to screen on first successful load
+                    if (!hasInitiallyFit.current && data.nodes.length > 0) {
+                        setTimeout(() => handleFitToScreen(data.nodes), 50);
+                        hasInitiallyFit.current = true;
+                    }
+                }
+                if(data.edges) setEdges(data.edges);
+                setSyncStatus('Public View Mode');
+              } else {
+                setSyncStatus('No Tree Data Yet');
+              }
+            } catch (err) {
+               console.error("Firestore Fetch Error:", err);
+               setFirebaseError("Cannot read from database. " + err.message);
+            } finally {
+               setIsLoaded(true); // Always clear the loading state
+            }
+
+            // 2. Listen for Auth Changes in the background (Admin check)
+            onAuthStateChanged(auth, (user) => {
+              const isAdminUser = user && user.uid === ADMIN_UID;
+              setIsAdmin(isAdminUser);
+              
+              if (isAdminUser) {
+                setSyncStatus('Synced to Cloud');
+                // If admin logs in and the tree is completely empty, initialize the root member
+                setNodes(currentNodes => {
+                  if (currentNodes.length === 0) {
+                     return [{ id: 'root-1', x: Math.max(100, window.innerWidth/2 - NODE_WIDTH/2), y: 100, data: { name: 'Root Member', sex: 'M' } }];
+                  }
+                  return currentNodes;
+                });
+              } else {
+                setSyncStatus('Public View Mode');
+              }
+            });
+
+          } catch (error) {
+            console.error("Firebase Init Error:", error);
+            setFirebaseError(error.message);
+            setSyncStatus('Connection Failed');
+            setIsLoaded(true);
+          }
+        };
+        initFirebase();
+      }, []);
+
+      useEffect(() => {
+        if (!isLoaded || !isAdmin || !firebaseInstances) return;
+
+        setSyncStatus('Saving...');
+        const saveTimer = setTimeout(() => {
+          const { db, setDoc, doc } = firebaseInstances;
+          const docRef = doc(db, 'artifacts', 'familytree-8fb37', 'public', 'data', 'members', 'treeData');
+          
+          setDoc(docRef, { nodes, edges })
+            .then(() => {
+                setSyncStatus('Synced to Cloud');
+                setFirebaseError(null);
+            })
+            .catch((error) => {
+                setSyncStatus('Sync Error');
+                setFirebaseError("Failed to save: " + error.message);
+            });
+        }, 1500); 
+
+        return () => clearTimeout(saveTimer);
+      }, [nodes, edges, isLoaded, isAdmin, firebaseInstances]);
+
+      // Handle Mouse Wheel Zooming
+      useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const handleWheel = (e) => {
+          e.preventDefault(); 
+          const delta = e.deltaY < 0 ? 0.1 : -0.1;
+          applyZoom(delta, e.clientX, e.clientY);
+        };
+        canvas.addEventListener('wheel', handleWheel, { passive: false });
+        return () => canvas.removeEventListener('wheel', handleWheel);
+      }, [viewMode]); 
+
+      const applyZoom = (delta, clientX, clientY) => {
+        setZoom(prevZoom => {
+          const newZoom = Math.max(0.15, Math.min(prevZoom + delta, 3));
+          if (newZoom === prevZoom) return prevZoom;
+          
+          setPan(prevPan => {
+            const pointerX = (clientX - prevPan.x) / prevZoom;
+            const pointerY = (clientY - prevPan.y) / prevZoom;
+            return {
+              x: clientX - pointerX * newZoom,
+              y: clientY - pointerY * newZoom
+            };
+          });
+          return newZoom;
+        });
+      };
+
+      const handleLoginSubmit = async (e) => {
+        e.preventDefault();
+        try {
+          const { auth, signInWithEmailAndPassword } = firebaseInstances;
+          await signInWithEmailAndPassword(auth, loginData.email, loginData.password);
+          setIsLoginModalOpen(false);
+          setLoginData({ ...loginData, password: '' });
+          setFirebaseError(null);
+        } catch (error) {
+          setFirebaseError("Login failed: " + error.message);
+        }
+      };
+
+      const handleLogout = async () => {
+        try {
+          const { auth, signOut } = firebaseInstances;
+          await signOut(auth);
+          setIsAdmin(false);
+        } catch(e) {
+          console.error(e);
+        }
+      };
+
+      // NEW: Smart Auto-Fit to Screen Algorithm
+      const handleFitToScreen = (nodesToFit = nodes) => {
+        if (!nodesToFit || nodesToFit.length === 0) return;
+        
+        // 1. Find the bounding box of all nodes
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        nodesToFit.forEach(n => {
+            if (n.x < minX) minX = n.x;
+            if (n.y < minY) minY = n.y;
+            if (n.x + NODE_WIDTH > maxX) maxX = n.x + NODE_WIDTH;
+            if (n.y + NODE_HEIGHT > maxY) maxY = n.y + NODE_HEIGHT;
+        });
+
+        // 2. Calculate tree dimensions
+        const treeW = maxX - minX;
+        const treeH = maxY - minY;
+        
+        // 3. Set adaptive padding for mobile vs desktop
+        const paddingX = window.innerWidth > 768 ? 160 : 60; 
+        const paddingY = window.innerHeight > 768 ? 200 : 140; 
+        
+        const availW = window.innerWidth - paddingX;
+        const availH = window.innerHeight - paddingY;
+
+        // 4. Calculate perfect zoom (Scale to fit)
+        let newZoom = Math.min(availW / (treeW || 1), availH / (treeH || 1));
+        newZoom = Math.max(0.15, Math.min(newZoom, 1)); // Cap zoom to look natural
+
+        // 5. Calculate panning to center the bounding box
+        const newPanX = (window.innerWidth - treeW * newZoom) / 2 - (minX * newZoom);
+        const newPanY = (window.innerHeight - treeH * newZoom) / 2 - (minY * newZoom) + (window.innerHeight > 768 ? 40 : 20); // Slight offset for top header
+
+        // Apply smooth transition values
+        setZoom(newZoom);
+        setPan({ x: newPanX, y: newPanY });
+      };
+
+      const handlePointerDownCanvas = (e) => {
+        if (e.target.closest('.node-element') || e.target.closest('.smart-toolbar')) return;
+        
+        setSelectedNodeId(null);
+        
+        if (isSelectMode && isAdmin) {
+            // Start Drawing Selection Box
+            const canvasX = (e.clientX - pan.x) / zoom;
+            const canvasY = (e.clientY - pan.y) / zoom;
+            setSelectionBox({ startX: canvasX, startY: canvasY, currentX: canvasX, currentY: canvasY });
+            setSelectedGroupIds([]);
+        } else {
+            // Normal Panning
+            setSelectedGroupIds([]);
+            setIsPanning(true);
+            setDragInfo({ type: 'pan', startX: e.clientX, startY: e.clientY, startPanX: pan.x, startPanY: pan.y });
+        }
+      };
+
+      const handlePointerDownNode = (e, id) => {
+        e.stopPropagation();
+        
+        if (!isAdmin) {
+            setSelectedNodeId(id);
+            return;
+        }
+
+        // Capture graph state before dragging starts (for Undo)
+        dragStartRef.current = { nodes: JSON.parse(JSON.stringify(nodes)), edges: JSON.parse(JSON.stringify(edges)) };
+
+        if (selectedGroupIds.includes(id)) {
+            // Dragging an entire selected group
+            setSelectedNodeId(null);
+            const initialPositions = selectedGroupIds.map(gid => {
+                const n = nodes.find(nn => nn.id === gid);
+                return { id: gid, x: n.x, y: n.y };
+            });
+            setDragInfo({ type: 'groupNode', startX: e.clientX, startY: e.clientY, initialPositions });
+        } else {
+            // Dragging a single node
+            setSelectedGroupIds([]); 
+            setSelectedNodeId(id);
+            const node = nodes.find(n => n.id === id);
+            setDragInfo({ type: 'node', id, startX: e.clientX, startY: e.clientY, nodeStartX: node.x, nodeStartY: node.y });
+        }
+      };
+
+      const handlePointerMove = (e) => {
+        if (selectionBox && isSelectMode) {
+            // Update selection box dimensions
+            const canvasX = (e.clientX - pan.x) / zoom;
+            const canvasY = (e.clientY - pan.y) / zoom;
+            setSelectionBox(prev => ({ ...prev, currentX: canvasX, currentY: canvasY }));
+            
+            // Calculate which nodes are inside the box
+            const left = Math.min(selectionBox.startX, canvasX);
+            const right = Math.max(selectionBox.startX, canvasX);
+            const top = Math.min(selectionBox.startY, canvasY);
+            const bottom = Math.max(selectionBox.startY, canvasY);
+            
+            const newSelectedIds = nodes.filter(n => {
+                const nRight = n.x + NODE_WIDTH;
+                const nBottom = n.y + NODE_HEIGHT;
+                return !(n.x > right || nRight < left || n.y > bottom || nBottom < top);
+            }).map(n => n.id);
+            
+            // OPTIMIZATION: Only trigger React state update if the selection actually changed
+            if (newSelectedIds.join(',') !== selectedGroupIds.join(',')) {
+                setSelectedGroupIds(newSelectedIds);
+            }
+        } else if (!dragInfo) return;
+
+        if (dragInfo.type === 'node' && isAdmin) {
+          const dx = (e.clientX - dragInfo.startX) / zoom;
+          const dy = (e.clientY - dragInfo.startY) / zoom;
+          setNodes(nds => nds.map(n => n.id === dragInfo.id ? { ...n, x: dragInfo.nodeStartX + dx, y: dragInfo.nodeStartY + dy } : n));
+        } else if (dragInfo.type === 'groupNode' && isAdmin) {
+          const dx = (e.clientX - dragInfo.startX) / zoom;
+          const dy = (e.clientY - dragInfo.startY) / zoom;
+          setNodes(nds => nds.map(n => {
+              const initPos = dragInfo.initialPositions.find(p => p.id === n.id);
+              if (initPos) {
+                  return { ...n, x: initPos.x + dx, y: initPos.y + dy };
+              }
+              return n;
+          }));
+        } else if (dragInfo.type === 'pan') {
+          const dx = e.clientX - dragInfo.startX;
+          const dy = e.clientY - dragInfo.startY;
+          setPan({ x: dragInfo.startPanX + dx, y: dragInfo.startPanY + dy });
+        } else if (dragInfo.type === 'pill') {
+          const dx = (e.clientX - dragInfo.startX) / zoom;
+          const dy = (e.clientY - dragInfo.startY) / zoom;
+          setPillOffset({ x: dragInfo.initX + dx, y: dragInfo.initY + dy });
+        } else if (dragInfo.type === 'modal') {
+          const dx = e.clientX - dragInfo.startX;
+          const dy = e.clientY - dragInfo.startY;
+          setModalOffset({ x: dragInfo.initX + dx, y: dragInfo.initY + dy });
+        } else if (dragInfo.type === 'edge') {
+          const dx = (e.clientX - dragInfo.startX) / zoom;
+          const dy = (e.clientY - dragInfo.startY) / zoom;
+          setEdges(eds => eds.map(edge => 
+             edge.id === dragInfo.id 
+             ? { ...edge, customOffset: { x: dragInfo.initOffsetX + dx, y: dragInfo.initOffsetY + dy } } 
+             : edge
+          ));
+        }
+      };
+
+      const handlePointerUp = () => { 
+        if (selectionBox) {
+            setSelectionBox(null);
+            setIsSelectMode(false); // Auto-turn off selection mode after drawing is complete so they can drag immediately
+        }
+
+        // If we dropped a node and its position changed, save to history
+        if (dragInfo && dragInfo.type === 'node') {
+            const node = nodes.find(n => n.id === dragInfo.id);
+            if (node && (node.x !== dragInfo.nodeStartX || node.y !== dragInfo.nodeStartY)) {
+                if (dragStartRef.current) {
+                     setHistory(h => {
+                         const newH = [...h, dragStartRef.current];
+                         return newH.slice(-30);
+                     });
+                }
+            }
+        }
+        if (dragInfo && dragInfo.type === 'groupNode') {
+            // Group drag history save
+            if (dragStartRef.current) {
+                 setHistory(h => {
+                     const newH = [...h, dragStartRef.current];
+                     return newH.slice(-30);
+                 });
+            }
+        }
+        if (dragInfo && dragInfo.type === 'edge') {
+            const edge = edges.find(e => e.id === dragInfo.id);
+            if (edge && edge.customOffset && (edge.customOffset.x !== dragInfo.initOffsetX || edge.customOffset.y !== dragInfo.initOffsetY)) {
+                if (dragStartRef.current) {
+                     setHistory(h => {
+                         const newH = [...h, dragStartRef.current];
+                         return newH.slice(-30);
+                     });
+                }
+            }
+        }
+        setDragInfo(null); 
+        setIsPanning(false); 
+      };
+
+      const handleTouchMove = (e) => {
+        if (e.touches.length === 2) {
+          const t1 = e.touches[0]; const t2 = e.touches[1];
+          const dist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
+          if (initialPinchDist.current) {
+            const delta = (dist - initialPinchDist.current) * 0.0015; // Vastly reduced sensitivity for smoothness
+            applyZoom(delta, (t1.clientX + t2.clientX)/2, (t1.clientY + t2.clientY)/2);
+            initialPinchDist.current = dist;
+          } else {
+            initialPinchDist.current = dist;
+          }
+        }
+      };
+      const handleTouchEnd = () => { initialPinchDist.current = null; };
+
+      const renderEdges = () => {
+        return edges.map(edge => {
+          const source = nodes.find(n => n.id === edge.source);
+          const target = nodes.find(n => n.id === edge.target);
+          if (!source || !target) return null;
+
+          if (edge.type === 'spouse') {
+            const route = edge.routeType || 'auto';
+            const dx = target.x - source.x;
+            const dy = target.y - source.y;
+            
+            let isHorizontal = true;
+            if (route === 'vertical' || (route === 'auto' && Math.abs(dy) > Math.abs(dx))) {
+                isHorizontal = false;
+            }
+            
+            let startX, startY, endX, endY;
+            if (isHorizontal) {
+                if (dx > 0) { // Target right of source
+                    startX = source.x + NODE_WIDTH; startY = source.y + NODE_HEIGHT/2;
+                    endX = target.x; endY = target.y + NODE_HEIGHT/2;
+                } else { // Target left of source
+                    startX = source.x; startY = source.y + NODE_HEIGHT/2;
+                    endX = target.x + NODE_WIDTH; endY = target.y + NODE_HEIGHT/2;
+                }
+            } else {
+                if (dy > 0) { // Target below source
+                    startX = source.x + NODE_WIDTH/2; startY = source.y + NODE_HEIGHT;
+                    endX = target.x + NODE_WIDTH/2; endY = target.y;
+                } else { // Target above source
+                    startX = source.x + NODE_WIDTH/2; startY = source.y;
+                    endX = target.x + NODE_WIDTH/2; endY = target.y + NODE_HEIGHT;
+                }
+            }
+            
+            let defaultHandleX = (startX + endX) / 2;
+            let defaultHandleY = (startY + endY) / 2;
+            let handleX = defaultHandleX;
+            let handleY = defaultHandleY;
+            let pathD;
+
+            if (edge.customOffset) {
+                 handleX += edge.customOffset.x;
+                 handleY += edge.customOffset.y;
+                 pathD = `M ${startX} ${startY} Q ${handleX} ${handleY} ${endX} ${endY}`;
+            } else {
+                 const ctrlX = isHorizontal ? (startX + endX) / 2 : startX;
+                 const ctrlY = isHorizontal ? startY : (startY + endY) / 2;
+                 if (isHorizontal) {
+                     pathD = `M ${startX} ${startY} C ${ctrlX} ${startY}, ${ctrlX} ${endY}, ${endX} ${endY}`;
+                 } else {
+                     pathD = `M ${startX} ${startY} C ${startX} ${ctrlY}, ${endX} ${ctrlY}, ${endX} ${endY}`;
+                 }
+            }
+
+            return (
+              <g key={edge.id} className="group">
+                <path d={pathD} stroke="transparent" strokeWidth="20" fill="none" style={{ pointerEvents: 'stroke' }} />
+                <path d={pathD} stroke="#ec4899" strokeWidth="3" strokeDasharray="6,6" fill="none" className="transition-all duration-300 pointer-events-none" strokeLinecap="round" />
+                {isAdmin && (
+                    <circle
+                        cx={handleX} cy={handleY} r="6" fill="#fff" stroke="#ec4899" strokeWidth="2.5"
+                        style={{ pointerEvents: 'auto', touchAction: 'none' }}
+                        className="opacity-40 group-hover:opacity-100 cursor-grab active:cursor-grabbing hover:scale-125 transition-all shadow-sm z-50"
+                        onPointerDown={(e) => {
+                            e.stopPropagation();
+                            dragStartRef.current = { nodes: JSON.parse(JSON.stringify(nodes)), edges: JSON.parse(JSON.stringify(edges)) };
+                            setDragInfo({ type: 'edge', id: edge.id, startX: e.clientX, startY: e.clientY, initOffsetX: edge.customOffset?.x || 0, initOffsetY: edge.customOffset?.y || 0 });
+                        }}
+                        onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            saveHistory(nodes, edges);
+                            setEdges(eds => eds.map(e2 => e2.id === edge.id ? { ...e2, customOffset: null } : e2));
+                        }}
+                        title="Drag to bend line. Double-click to reset."
+                    />
+                )}
+              </g>
+            );
+          } else {
+            const childEdges = edges.filter(e => e.target === edge.target && e.type === 'child');
+            let pCenterX = source.x + NODE_WIDTH / 2;
+            let pCenterY = source.y + NODE_HEIGHT / 2;
+            let familyColorId = source.id;
+            let p2Id = null;
+            let isCouple = false;
+
+            if (childEdges.length === 2) {
+              if (edge.id !== childEdges[0].id) return null; 
+              const p1 = nodes.find(n => n.id === childEdges[0].source);
+              const p2 = nodes.find(n => n.id === childEdges[1].source);
+              if (p1 && p2) {
+                pCenterX = (p1.x + p2.x + NODE_WIDTH) / 2;
+                pCenterY = (p1.y + p2.y + NODE_HEIGHT) / 2;
+                familyColorId = p1.id;
+                p2Id = p2.id;
+                isCouple = true;
+              }
+            }
+
+            const route = edge.routeType || 'auto';
+            const tCenterX = target.x + NODE_WIDTH / 2;
+            const tCenterY = target.y + NODE_HEIGHT / 2;
+            const dx = tCenterX - pCenterX;
+            const dy = tCenterY - pCenterY;
+            
+            let isHorizontal = false;
+            if (route === 'horizontal' || (route === 'auto' && Math.abs(dx) > Math.abs(dy))) {
+               isHorizontal = true;
+            } else if (route === 'vertical') {
+               isHorizontal = false;
+            }
+
+            let startX, startY, targetX, targetY;
+            if (isHorizontal) {
+                if (dx > 0) { // child to right
+                    startX = isCouple ? pCenterX : pCenterX + NODE_WIDTH/2;
+                    targetX = target.x; 
+                } else { // child to left
+                    startX = isCouple ? pCenterX : pCenterX - NODE_WIDTH/2;
+                    targetX = target.x + NODE_WIDTH; 
+                }
+                startY = pCenterY;
+                targetY = target.y + NODE_HEIGHT/2;
+            } else {
+                if (dy > 0) { // child below
+                    startX = pCenterX;
+                    targetX = target.x + NODE_WIDTH/2;
+                    startY = isCouple ? pCenterY : pCenterY + NODE_HEIGHT/2;
+                    targetY = target.y; 
+                } else { // child above
+                    startX = pCenterX;
+                    targetX = target.x + NODE_WIDTH/2;
+                    startY = isCouple ? pCenterY : pCenterY - NODE_HEIGHT/2;
+                    targetY = target.y + NODE_HEIGHT; 
+                }
+            }
+
+            const edgeColor = getFamilyColor(familyColorId, p2Id);
+            
+            // NEW: Smart Shared Grouping Alignment for Siblings
+            let sharedMidX = startX + (targetX - startX) / 2;
+            let sharedMidY = startY + (targetY - startY) / 2;
+
+            if (!edge.customOffset) {
+                // Find all siblings that share the exact same parents
+                const familyKey = p2Id ? [familyColorId, p2Id].sort().join('-') : familyColorId;
+                const siblings = nodes.filter(n => {
+                    const nParents = edges.filter(e => e.target === n.id && e.type === 'child');
+                    if (nParents.length === 0) return false;
+                    const nKey = nParents.length === 2 ? [nParents[0].source, nParents[1].source].sort().join('-') : nParents[0].source;
+                    return nKey === familyKey;
+                });
+                
+                // If there are multiple siblings, align their horizontal/vertical distribution bars
+                if (siblings.length > 1) {
+                    if (isHorizontal) {
+                        const isRight = dx > 0;
+                        let closestX = isRight ? Infinity : -Infinity;
+                        siblings.forEach(sib => {
+                            let sX = isRight ? sib.x : sib.x + NODE_WIDTH;
+                            if (isRight && sX < closestX) closestX = sX;
+                            if (!isRight && sX > closestX) closestX = sX;
+                        });
+                        sharedMidX = startX + (closestX - startX) / 2;
+                        // Prevent the bar from getting too squished against the parent
+                        if (isRight && sharedMidX < startX + 20) sharedMidX = startX + 20;
+                        if (!isRight && sharedMidX > startX - 20) sharedMidX = startX - 20;
+                    } else {
+                        const isBelow = dy > 0;
+                        let closestY = isBelow ? Infinity : -Infinity;
+                        siblings.forEach(sib => {
+                            let sY = isBelow ? sib.y : sib.y + NODE_HEIGHT;
+                            if (isBelow && sY < closestY) closestY = sY;
+                            if (!isBelow && sY > closestY) closestY = sY;
+                        });
+                        sharedMidY = startY + (closestY - startY) / 2;
+                        // Prevent the bar from getting too squished against the parent
+                        if (isBelow && sharedMidY < startY + 20) sharedMidY = startY + 20;
+                        if (!isBelow && sharedMidY > startY - 20) sharedMidY = startY - 20;
+                    }
+                }
+            }
+            
+            // Adjust drag handle to sit nicely on the new unified distribution line
+            let defaultHandleX = isHorizontal ? sharedMidX : startX + (targetX - startX) / 2;
+            let defaultHandleY = isHorizontal ? startY + (targetY - startY) / 2 : sharedMidY;
+            let handleX = defaultHandleX;
+            let handleY = defaultHandleY;
+            let pathD;
+
+            if (edge.customOffset) {
+                handleX += edge.customOffset.x;
+                handleY += edge.customOffset.y;
+                pathD = `M ${startX} ${startY} Q ${handleX} ${handleY} ${targetX} ${targetY}`;
+            } else {
+                if (isHorizontal) {
+                    const midX = sharedMidX;
+                    if (Math.abs(startY - targetY) < 5) {
+                        pathD = `M ${startX} ${startY} L ${targetX} ${targetY}`;
+                    } else {
+                        // Dynamically scale curve radius to prevent breaking out of small segments
+                        const r = Math.min(12, Math.abs(targetX - midX), Math.abs(targetY - startY) / 2, Math.abs(midX - startX));
+                        const dirY = targetY > startY ? 1 : -1;
+                        const dirX = targetX > startX ? 1 : -1;
+                        pathD = `M ${startX} ${startY} L ${midX - r*dirX} ${startY} Q ${midX} ${startY} ${midX} ${startY + r*dirY} L ${midX} ${targetY - r*dirY} Q ${midX} ${targetY} ${midX + r*dirX} ${targetY} L ${targetX} ${targetY}`;
+                    }
+                } else {
+                    const midY = sharedMidY;
+                    if (Math.abs(startX - targetX) < 5) {
+                        pathD = `M ${startX} ${startY} L ${targetX} ${targetY}`;
+                    } else {
+                        // Dynamically scale curve radius to prevent breaking out of small segments
+                        const r = Math.min(12, Math.abs(targetX - startX) / 2, Math.abs(targetY - midY), Math.abs(midY - startY));
+                        const dirX = targetX > startX ? 1 : -1;
+                        const dirY = targetY > startY ? 1 : -1;
+                        pathD = `M ${startX} ${startY} L ${startX} ${midY - r*dirY} Q ${startX} ${midY} ${startX + r*dirX} ${midY} L ${targetX - r*dirX} ${midY} Q ${targetX} ${midY} ${targetX} ${midY + r*dirY} L ${targetX} ${targetY}`;
+                    }
+                }
+            }
+
+            return (
+              <g key={edge.id} className="group">
+                <path d={pathD} stroke="transparent" strokeWidth="20" fill="none" style={{ pointerEvents: 'stroke' }} />
+                <path d={pathD} stroke={edgeColor} strokeWidth="3" fill="none" className="transition-all duration-300 pointer-events-none" strokeLinecap="round" strokeLinejoin="round" />
+                {!edge.customOffset && <circle cx={targetX} cy={targetY - 2} r="5" fill={edgeColor} className="transition-all duration-300 pointer-events-none" />}
+                
+                {isAdmin && (
+                    <circle
+                        cx={handleX} cy={handleY} r="6" fill="#fff" stroke={edgeColor} strokeWidth="2.5"
+                        style={{ pointerEvents: 'auto', touchAction: 'none' }}
+                        className="opacity-40 group-hover:opacity-100 cursor-grab active:cursor-grabbing hover:scale-125 transition-all shadow-sm z-50"
+                        onPointerDown={(e) => {
+                            e.stopPropagation();
+                            dragStartRef.current = { nodes: JSON.parse(JSON.stringify(nodes)), edges: JSON.parse(JSON.stringify(edges)) };
+                            setDragInfo({ type: 'edge', id: edge.id, startX: e.clientX, startY: e.clientY, initOffsetX: edge.customOffset?.x || 0, initOffsetY: edge.customOffset?.y || 0 });
+                        }}
+                        onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            saveHistory(nodes, edges);
+                            setEdges(eds => eds.map(e2 => e2.id === edge.id ? { ...e2, customOffset: null } : e2));
+                        }}
+                        title="Drag to bend line. Double-click to reset."
+                    />
+                )}
+              </g>
+            );
+          }
+        });
+      };
+
+      const getSafePosition = (startX, startY, currentNodes, excludeNodeId = null) => {
+        let safeX = startX;
+        let safeY = startY;
+        let overlap = true;
+        let attempts = 0;
+        
+        while (overlap && attempts < 50) {
+          overlap = false;
+          for (let n of currentNodes) {
+            if (n.id === excludeNodeId) continue;
+            if (Math.abs(n.x - safeX) < NODE_WIDTH + 20 && Math.abs(n.y - safeY) < NODE_HEIGHT + 20) {
+              safeX += NODE_WIDTH + 40; 
+              overlap = true;
+              break;
+            }
+          }
+          attempts++;
+        }
+        return { x: safeX, y: safeY };
+      };
+
+      const handleOpenModal = (node = null) => {
+        if (!isAdmin) return;
+        setModalOffset({ x: 0, y: 0 }); // Reset modal position when opened
+        if (node) {
+          setEditingNodeId(node.id);
+          const spouseEdge = edges.find(e => e.type === 'spouse' && (e.source === node.id || e.target === node.id));
+          const parentEdge = edges.find(e => e.type === 'child' && e.target === node.id);
+          setFormData({ 
+            ...node.data, 
+            isDeceased: node.data.isDeceased || !!node.data.dod,
+            spouseId: spouseEdge ? (spouseEdge.source === node.id ? spouseEdge.target : spouseEdge.source) : '', 
+            spouseLineRoute: spouseEdge?.routeType || 'auto',
+            parentId: parentEdge ? parentEdge.source : '',
+            parentLineRoute: parentEdge?.routeType || 'auto',
+            birthOrder: node.data.birthOrder || ''
+          });
+        } else {
+          setEditingNodeId(null);
+          setPendingRelation(null);
+          setFormData({ name: '', nickname: '', sex: 'Unknown', dob: '', dod: '', isDeceased: false, address: '', contact: '', notes: '', spouseId: '', parentId: '', birthOrder: '', spouseLineRoute: 'auto', parentLineRoute: 'auto' });
+        }
+        setIsModalOpen(true);
+      };
+
+      const handleSaveMember = (e) => {
+        e.preventDefault();
+        saveHistory(nodes, edges); // Save state before mutating for Undo
+        let nodeId = editingNodeId || generateId();
+        
+        const nodeDataToSave = { ...formData };
+        if (!nodeDataToSave.isDeceased) {
+           nodeDataToSave.dod = '';
+        }
+        const newSpouseId = nodeDataToSave.spouseId;
+        const newParentId = nodeDataToSave.parentId;
+        delete nodeDataToSave.spouseId;
+        delete nodeDataToSave.parentId;
+
+        let updatedNodes = [...nodes];
+        let updatedEdges = [...edges];
+        let extraEdges = [];
+
+        if (editingNodeId) {
+          updatedNodes = updatedNodes.map(n => n.id === editingNodeId ? { ...n, data: nodeDataToSave } : n);
+        } else {
+          let startX, startY;
+          if (pendingRelation) {
+              const source = updatedNodes.find(n => n.id === pendingRelation.sourceId);
+              startX = source.x; startY = source.y;
+
+              if (pendingRelation.type === 'parent') {
+                  const existingParents = updatedEdges.filter(e => e.type === 'child' && e.target === source.id);
+                  if (existingParents.length === 1) {
+                      const firstParent = updatedNodes.find(n => n.id === existingParents[0].source);
+                      if (firstParent) { startX = firstParent.x + NODE_WIDTH + 60; startY = firstParent.y; }
+                  } else { startY -= 140; }
+                  extraEdges.push({ id: generateId(), source: nodeId, target: source.id, type: 'child' });
+              } else if (pendingRelation.type === 'spouse') {
+                  startX += NODE_WIDTH + 60;
+              } else if (pendingRelation.type === 'child') {
+                  startY += 140;
+                  let parentCenterX = source.x;
+                  
+                  const spouseEdge = updatedEdges.find(e => e.type === 'spouse' && (e.source === source.id || e.target === source.id));
+                  if (spouseEdge) {
+                      const spouseId = spouseEdge.source === source.id ? spouseEdge.target : spouseEdge.source;
+                      const spouseNode = updatedNodes.find(n => n.id === spouseId);
+                      if (spouseNode) parentCenterX = (source.x + spouseNode.x) / 2;
+                  }
+                  
+                  // Start children near parent center, they will be auto-sorted later
+                  const siblingEdges = updatedEdges.filter(e => e.type === 'child' && e.source === source.id);
+                  const sibCount = siblingEdges.length;
+                  startX = parentCenterX + (sibCount * (NODE_WIDTH + 30));
+              }
+          } else {
+              const selected = updatedNodes.find(n => n.id === selectedNodeId);
+              startX = selected ? selected.x + NODE_WIDTH + 40 : (-pan.x + window.innerWidth / 2) / zoom - NODE_WIDTH/2; 
+              startY = selected ? selected.y : (-pan.y + window.innerHeight / 2) / zoom - NODE_HEIGHT/2;
+          }
+          
+          const pos = getSafePosition(startX, startY, updatedNodes);
+          updatedNodes.push({ id: nodeId, x: pos.x, y: pos.y, data: nodeDataToSave });
+        }
+        
+        // Sync Relationships
+        if (extraEdges.length > 0) {
+             // Assign the current route setting to auto-generated edges (like clicking "+" buttons)
+             extraEdges = extraEdges.map(ed => ({ ...ed, routeType: ed.type === 'spouse' ? formData.spouseLineRoute : formData.parentLineRoute }));
+             updatedEdges.push(...extraEdges);
+        }
+        
+        // Sync Spouse
+        const spouseEdgeIdx = updatedEdges.findIndex(edge => edge.type === 'spouse' && (edge.source === nodeId || edge.target === nodeId));
+        const oldSpouseId = spouseEdgeIdx !== -1 ? (updatedEdges[spouseEdgeIdx].source === nodeId ? updatedEdges[spouseEdgeIdx].target : updatedEdges[spouseEdgeIdx].source) : '';
+        
+        if (spouseEdgeIdx !== -1) {
+            if (oldSpouseId === newSpouseId) {
+                updatedEdges[spouseEdgeIdx].routeType = formData.spouseLineRoute;
+            } else {
+                updatedEdges.splice(spouseEdgeIdx, 1);
+            }
+        }
+        if (oldSpouseId !== newSpouseId && newSpouseId) {
+            updatedEdges.push({ id: generateId(), source: nodeId, target: newSpouseId, type: 'spouse', routeType: formData.spouseLineRoute });
+        }
+        
+        // Sync Parent
+        const parentEdges = updatedEdges.filter(edge => edge.type === 'child' && edge.target === nodeId);
+        const oldParentId = parentEdges.length > 0 ? parentEdges[0].source : '';
+        
+        if (oldParentId === newParentId && oldParentId !== '') {
+             // Update route setting without destroying the edge (to preserve custom curve handles)
+             parentEdges.forEach(pe => {
+                 const idx = updatedEdges.findIndex(e => e.id === pe.id);
+                 if (idx !== -1) updatedEdges[idx].routeType = formData.parentLineRoute;
+             });
+        } else if (oldParentId !== newParentId) {
+            updatedEdges = updatedEdges.filter(edge => !(edge.type === 'child' && edge.target === nodeId));
+            if (newParentId) {
+                updatedEdges.push({ id: generateId(), source: newParentId, target: nodeId, type: 'child', routeType: formData.parentLineRoute });
+                const parentSpouse = updatedEdges.find(e => e.type === 'spouse' && (e.source === newParentId || e.target === newParentId));
+                if (parentSpouse) {
+                    const pSpouseId = parentSpouse.source === newParentId ? parentSpouse.target : parentSpouse.source;
+                    updatedEdges.push({ id: generateId(), source: pSpouseId, target: nodeId, type: 'child', routeType: formData.parentLineRoute });
+                }
+            }
+        }
+
+        setNodes(updatedNodes);
+        setEdges(updatedEdges);
+        setPendingRelation(null);
+        setIsModalOpen(false);
+      };
+
+      const handleDeleteMember = (nodeId) => {
+        if (!isAdmin) return;
+        saveHistory(nodes, edges); // Save state before deleting for Undo
+        setNodes(nds => nds.filter(n => n.id !== nodeId));
+        setEdges(eds => eds.filter(e => e.source !== nodeId && e.target !== nodeId));
+        setSelectedNodeId(null);
+      };
+
+      const handleAddRelativeInit = (relationType) => {
+        if (!isAdmin || !selectedNodeId) return;
+        const selected = nodes.find(n => n.id === selectedNodeId);
+        if (!selected) return;
+
+        let formSpouseId = ''; let formParentId = '';
+        if (relationType === 'parent') {
+           const existingParents = edges.filter(e => e.type === 'child' && e.target === selected.id);
+           if (existingParents.length === 1) formSpouseId = existingParents[0].source;
+        } else if (relationType === 'spouse') { formSpouseId = selected.id; } 
+        else if (relationType === 'child') { formParentId = selected.id; }
+
+        setPendingRelation({ type: relationType, sourceId: selected.id });
+        setEditingNodeId(null);
+        setFormData({ name: '', nickname: '', sex: 'Unknown', dob: '', dod: '', isDeceased: false, address: '', contact: '', notes: '', spouseId: formSpouseId, parentId: formParentId, birthOrder: '', spouseLineRoute: 'auto', parentLineRoute: 'auto' });
+        setIsModalOpen(true);
+      };
+
+      const selectedNode = nodes.find(n => n.id === selectedNodeId);
+
+      // NEW: Helper for hierarchical sorting (Used by Table and Excel Export)
+      const getHierarchicalNodes = () => {
+          const childrenMap = {};
+          const spouseMap = {};
+          
+          edges.forEach(e => {
+              if (e.type === 'child') {
+                  if (!childrenMap[e.source]) childrenMap[e.source] = [];
+                  childrenMap[e.source].push(e.target);
+              } else if (e.type === 'spouse') {
+                  if (!spouseMap[e.source]) spouseMap[e.source] = [];
+                  if (!spouseMap[e.target]) spouseMap[e.target] = [];
+                  spouseMap[e.source].push(e.target);
+                  spouseMap[e.target].push(e.source);
+              }
+          });
+
+          const visited = new Set();
+          const sorted = [];
+
+          const traverse = (nodeId, level, isSpouse = false) => {
+              if (visited.has(nodeId)) return;
+              visited.add(nodeId);
+              
+              const node = nodes.find(n => n.id === nodeId);
+              if (node) {
+                  sorted.push({ ...node, _level: level, _isSpouse: isSpouse });
+                  
+                  // 1. Traverse Spouses first (keep them on the same level)
+                  const spouses = spouseMap[nodeId] || [];
+                  spouses.forEach(sid => traverse(sid, level, true));
+                  
+                  // 2. Traverse Children (indent them to the next level)
+                  const childrenIds = childrenMap[nodeId] || [];
+                  const childrenNodes = childrenIds.map(cid => nodes.find(n => n.id === cid)).filter(Boolean);
+                  // Sort children left-to-right based on Birth Order
+                  childrenNodes.sort((a, b) => (parseInt(a.data.birthOrder)||99) - (parseInt(b.data.birthOrder)||99));
+                  
+                  childrenNodes.forEach(child => traverse(child.id, level + 1, false));
+              }
+          };
+
+          // Find root members (people who are not listed as anyone's child)
+          const childTargetIds = new Set(edges.filter(e => e.type === 'child').map(e => e.target));
+          const roots = nodes.filter(n => !childTargetIds.has(n.id));
+          
+          roots.forEach(root => traverse(root.id, 0, false));
+          
+          // Fallback for any disconnected branches
+          nodes.forEach(n => { if (!visited.has(n.id)) traverse(n.id, 0, false); });
+
+          return sorted;
+      };
+
+      // NEW: Export to Excel (CSV with UTF-8 BOM for Khmer text support)
+      const handleExportExcel = () => {
+          const hierarchicalData = getHierarchicalNodes();
+          const headers = ['Order', 'Full Name', 'Nickname', 'Sex', 'DOB', 'DOD', 'Address', 'Contact', 'Notes'];
+          
+          const rows = hierarchicalData.map(n => {
+            let prefix = '';
+            if (n._level > 0 && !n._isSpouse) prefix = '  '.repeat(n._level) + '↳ ';
+            else if (n._isSpouse) prefix = '  '.repeat(n._level) + '❤ ';
+            
+            return [
+              n.data.birthOrder || '',
+              prefix + (n.data.name || ''),
+              n.data.nickname || '',
+              n.data.sex || '',
+              n.data.dob || '',
+              n.data.dod || '',
+              n.data.address || '',
+              n.data.contact || '',
+              n.data.notes || ''
+            ];
+          });
+
+          const escapeCSV = (str) => {
+            if (str === null || str === undefined) return '';
+            const stringified = String(str);
+            if (stringified.includes(',') || stringified.includes('"') || stringified.includes('\n')) {
+              return `"${stringified.replace(/"/g, '""')}"`;
+            }
+            return stringified;
+          };
+
+          const csvContent = [
+            headers.join(','),
+            ...rows.map(row => row.map(escapeCSV).join(','))
+          ].join('\n');
+
+          // The \uFEFF is a Byte Order Mark (BOM) that forces MS Excel to read the file as UTF-8
+          const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.setAttribute('download', 'Family_Directory.csv');
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+      };
+
+      return (
+        <div className="w-full h-screen flex flex-col bg-gray-50 text-gray-800 font-sans overflow-hidden fade-in">
+          
+          {/* Top Error Banner */}
+          {firebaseError && (
+             <div className="absolute top-16 left-1/2 transform -translate-x-1/2 bg-red-100 border-l-4 border-red-500 text-red-700 p-4 rounded z-[100] shadow-xl max-w-2xl w-[90%] flex justify-between items-start">
+                 <div>
+                    <strong className="font-bold block">Database Error</strong>
+                    <span className="block mt-1 text-sm">{firebaseError}</span>
+                 </div>
+                 <button onClick={() => setFirebaseError(null)} className="text-red-700 font-bold ml-4">✕</button>
+             </div>
+          )}
+
+          {/* Application Header */}
+          <header className="bg-white shadow-sm px-4 md:px-6 py-3 flex flex-wrap md:flex-nowrap items-center justify-between z-50 relative border-b border-gray-200">
+            <div className="flex flex-col md:flex-row md:items-center space-y-1 md:space-y-0 md:space-x-4 w-full md:w-auto mb-2 md:mb-0">
+              <div className="flex items-center space-x-2">
+                <Users className="text-blue-600 w-5 h-5 md:w-6 md:h-6" />
+                <h1 className="text-xl md:text-2xl font-bold truncate font-display tracking-wide mt-1">Family Organizer</h1>
+              </div>
+              
+              <div className="flex items-center space-x-2">
+                <button 
+                  onClick={() => !isAdmin && setIsLoginModalOpen(true)}
+                  className={`text-sm md:text-base font-semibold px-2 py-1 rounded transition-colors ${isAdmin ? 'text-green-700 bg-green-50' : 'text-blue-600 hover:bg-blue-50 cursor-pointer underline decoration-blue-200'}`}
+                  title={isAdmin ? 'Logged in as Admin' : 'Click to Login to Back Office'}
+                >
+                  {getGreeting()}!
+                </button>
+                
+                <div className={`hidden md:flex items-center text-xs md:text-sm px-2 py-0.5 rounded-full border ${isAdmin ? 'bg-green-50 text-green-700 border-green-200' : 'bg-gray-100 text-gray-600 border-gray-200'}`}>
+                  {isAdmin ? <Cloud className="w-3 h-3 mr-1" /> : <Eye className="w-3 h-3 mr-1" />}
+                  {syncStatus}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap sm:flex-nowrap items-center justify-end gap-2 md:gap-3 w-full md:w-auto">
+              
+              {/* NEW: Search Box */}
+              <div className="relative flex items-center w-full sm:w-auto order-3 sm:order-none mt-2 sm:mt-0">
+                <Search className="w-4 h-4 text-gray-400 absolute left-3" />
+                <input 
+                  type="text" 
+                  placeholder="Search name, phone..." 
+                  value={searchQuery}
+                  onChange={e => setSearchQuery(e.target.value)}
+                  className="w-full sm:w-48 lg:w-64 pl-9 pr-8 py-2 bg-gray-100 border-transparent focus:bg-white focus:border-blue-500 border rounded-lg text-base md:text-sm transition-all focus:outline-none focus:ring-2 focus:ring-blue-200"
+                />
+                {searchQuery && (
+                  <button onClick={() => setSearchQuery('')} className="absolute right-2 p-1 text-gray-400 hover:text-gray-600 rounded-full">
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              {/* View Toggle */}
+              <div className="flex bg-gray-100 p-1 rounded-lg border border-gray-200 shrink-0">
+                <button onClick={() => setViewMode('graph')} className={`p-1.5 md:px-3 md:py-1.5 rounded-md flex items-center transition-colors ${viewMode==='graph'?'bg-white shadow-sm font-medium':'text-gray-500 hover:text-gray-700'}`}>
+                  <DiagramIcon className="w-4 h-4 md:mr-1" /> <span className="hidden md:inline text-base">Graph</span>
+                </button>
+                <button onClick={() => setViewMode('table')} className={`p-1.5 md:px-3 md:py-1.5 rounded-md flex items-center transition-colors ${viewMode==='table'?'bg-white shadow-sm font-medium':'text-gray-500 hover:text-gray-700'}`}>
+                  <ListIcon className="w-4 h-4 md:mr-1" /> <span className="hidden md:inline text-base">Table</span>
+                </button>
+              </div>
+
+              <div className="w-px h-6 bg-gray-300"></div>
+
+              {isAdmin && (
+                <>
+                  <button onClick={() => { setIsSelectMode(!isSelectMode); setSelectedNodeId(null); }} className={`flex items-center space-x-1 px-2 md:px-3 py-1.5 md:py-2 border text-base md:text-sm font-medium shadow-sm rounded-lg transition-colors ${isSelectMode ? 'bg-purple-100 text-purple-700 border-purple-300' : 'bg-gray-100 border-gray-200 text-gray-700 hover:bg-gray-200'}`} title="Marquee Group Selection">
+                    <SelectIcon className="w-4 h-4" />
+                    <span className="hidden sm:inline">{isSelectMode ? 'Cancel Select' : 'Select Group'}</span>
+                  </button>
+                  {history.length > 0 && (
+                    <button onClick={handleUndo} className="flex items-center space-x-1 px-2 md:px-3 py-1.5 md:py-2 bg-gray-100 border border-gray-200 text-gray-700 rounded-lg hover:bg-gray-200 transition-colors text-base md:text-sm font-medium shadow-sm" title="Undo Last Change">
+                      <UndoIcon className="w-4 h-4" />
+                      <span className="hidden sm:inline">Undo</span>
+                    </button>
+                  )}
+                  <button onClick={() => handleOpenModal()} className="flex items-center space-x-1 px-2 md:px-4 py-1.5 md:py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-base font-medium shadow-sm">
+                    <Plus className="w-4 h-4" />
+                    <span className="hidden sm:inline">Add Member</span>
+                  </button>
+                  <button onClick={handleLogout} className="p-1.5 md:p-2 text-gray-500 hover:bg-gray-100 rounded-lg transition-colors" title="Logout">
+                    <LogOut className="w-4 h-4 md:w-5 md:h-5 text-red-500" />
+                  </button>
+                </>
+              )}
+            </div>
+          </header>
+
+          <div className="flex-1 relative overflow-hidden bg-slate-50">
+            {viewMode === 'graph' ? (
+              // --- GRAPH VIEW (CANVAS) ---
+              <div 
+                ref={canvasRef}
+                className={`w-full h-full absolute inset-0 ${isSelectMode ? 'cursor-crosshair' : (isPanning ? 'cursor-grabbing' : 'cursor-grab')}`}
+                onPointerDown={handlePointerDownCanvas}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onPointerLeave={handlePointerUp}
+                onTouchMove={handleTouchMove}
+                onTouchEnd={handleTouchEnd}
+              >
+                <div className="absolute inset-0 pointer-events-none opacity-[0.15]" style={{ backgroundImage: `radial-gradient(circle, #64748b 1px, transparent 1px)`, backgroundSize: `${24 * zoom}px ${24 * zoom}px`, backgroundPosition: `${pan.x}px ${pan.y}px` }}></div>
+
+                <div className="absolute origin-top-left" style={{ transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}>
+                  
+                  {/* Selection Marquee Box */}
+                  {selectionBox && (
+                      <div 
+                        className="absolute bg-purple-500/10 border-2 border-purple-500 border-dashed pointer-events-none z-50 rounded"
+                        style={{
+                          left: Math.min(selectionBox.startX, selectionBox.currentX),
+                          top: Math.min(selectionBox.startY, selectionBox.currentY),
+                          width: Math.abs(selectionBox.currentX - selectionBox.startX),
+                          height: Math.abs(selectionBox.currentY - selectionBox.startY),
+                        }}
+                      />
+                  )}
+
+                  <svg className="absolute overflow-visible pointer-events-none" style={{ left: 0, top: 0, width: '1px', height: '1px' }}>
+                    {renderEdges()}
+                  </svg>
+                  {nodes.map(node => {
+                    // NEW: Calculate Search Visibility
+                    const q = searchQuery.toLowerCase();
+                    const isSearched = q && ((node.data.name||'').toLowerCase().includes(q) || (node.data.nickname||'').toLowerCase().includes(q) || (node.data.contact||'').toLowerCase().includes(q));
+                    const isDimmed = q && !isSearched;
+                    const isGroupSelected = selectedGroupIds.includes(node.id);
+                    
+                    return (
+                      <div key={node.id} className="node-element absolute">
+                        <FamilyNode node={node} isSelected={selectedNodeId === node.id} onSelect={(n) => setSelectedNodeId(n.id)} onPointerDown={handlePointerDownNode} isSearched={isSearched} isDimmed={isDimmed} isGroupSelected={isGroupSelected} />
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Smart Graph Context Menu for Selected Node */}
+                {selectedNode && (
+                  <div className="absolute z-50 fade-in pointer-events-none smart-toolbar" style={{ left: (selectedNode.x * zoom) + pan.x, top: (selectedNode.y * zoom) + pan.y, width: NODE_WIDTH * zoom, height: NODE_HEIGHT * zoom }}>
+                      {/* Top Action Pill (Admin Only) */}
+                      {isAdmin && (
+                        <div 
+                           className="absolute pointer-events-auto flex items-center bg-gray-900 text-white rounded-lg shadow-xl px-2 py-1.5 gap-1 backdrop-blur-md whitespace-nowrap border border-gray-700 transition-shadow hover:shadow-2xl z-50"
+                           style={{ top: `${pillOffset.y}px`, left: `calc(50% + ${pillOffset.x}px)`, transform: 'translate(-50%, 0)' }}
+                        >
+                           <div 
+                             className="px-2 text-gray-400 hover:text-white cursor-grab active:cursor-grabbing flex items-center" 
+                             onPointerDown={(e) => { e.stopPropagation(); setDragInfo({ type: 'pill', startX: e.clientX, startY: e.clientY, initX: pillOffset.x, initY: pillOffset.y }); }}
+                             title="Drag to move this menu"
+                           >
+                              <GripIcon className="w-4 h-5" />
+                           </div>
+                           <div className="w-px h-4 bg-gray-600 mx-1"></div>
+                           <span className="text-sm font-semibold pr-2 border-r border-gray-600 truncate max-w-[150px] select-none">{selectedNode.data.name || 'Unknown'}</span>
+                           <button onClick={() => handleOpenModal(selectedNode)} className="p-2 hover:bg-gray-700 rounded transition-all text-gray-200 hover:text-white ml-1" title="Edit Member"><Edit className="w-4 h-4" /></button>
+                           <button onClick={() => handleDeleteMember(selectedNode.id)} className="p-2 hover:bg-red-500/80 rounded transition-all text-red-300 hover:text-white" title="Delete Member"><Trash2 className="w-4 h-4" /></button>
+                           <button onClick={() => setSelectedNodeId(null)} className="p-2 hover:bg-gray-700 rounded transition-all text-gray-300 hover:text-white" title="Deselect"><X className="w-4 h-4" /></button>
+                        </div>
+                      )}
+
+                      {/* Snap-to-Edge Creation Handles (Admin Only) */}
+                      {isAdmin && (
+                         <>
+                           <button onClick={() => handleAddRelativeInit('parent')} className="absolute pointer-events-auto w-7 h-7 bg-blue-500 border-2 border-white text-white rounded-full flex items-center justify-center shadow-lg hover:bg-blue-600 hover:scale-110 transition-all z-40 left-1/2 -top-3 transform -translate-x-1/2" title="Add Parent"><Plus className="w-4 h-4" /></button>
+                           <button onClick={() => handleAddRelativeInit('spouse')} className="absolute pointer-events-auto w-7 h-7 bg-pink-500 border-2 border-white text-white rounded-full flex items-center justify-center shadow-lg hover:bg-pink-600 hover:scale-110 transition-all z-40 -right-3 top-1/2 transform -translate-y-1/2" title="Add Spouse"><Plus className="w-4 h-4" /></button>
+                           <button onClick={() => handleAddRelativeInit('child')} className="absolute pointer-events-auto w-7 h-7 bg-indigo-500 border-2 border-white text-white rounded-full flex items-center justify-center shadow-lg hover:bg-indigo-600 hover:scale-110 transition-all z-40 left-1/2 -bottom-3 transform -translate-x-1/2" title="Add Child"><Plus className="w-4 h-4" /></button>
+                         </>
+                      )}
+
+                      {/* View-Only Details Card */}
+                      <div className="absolute pointer-events-auto bg-white/95 backdrop-blur-md rounded-xl shadow-2xl border border-gray-200 p-3 w-64 z-20 left-1/2 bottom-[-32px] transform -translate-x-1/2 translate-y-full">
+                         <div className="text-base text-gray-700 space-y-2">
+                            {selectedNode.data.dob && <p className="flex justify-between border-b border-gray-100 pb-1"><span className="text-gray-400 text-xs uppercase font-bold tracking-wider">DOB</span><span className="font-medium text-sm">{selectedNode.data.dob}</span></p>}
+                            {selectedNode.data.dod && <p className="flex justify-between border-b border-gray-100 pb-1"><span className="text-gray-400 text-xs uppercase font-bold tracking-wider">Died</span><span className="font-medium text-sm">{selectedNode.data.dod}</span></p>}
+                            {selectedNode.data.contact && <p className="flex justify-between border-b border-gray-100 pb-1"><span className="text-gray-400 text-xs uppercase font-bold tracking-wider">Contact</span><span className="font-medium text-sm text-right">{selectedNode.data.contact}</span></p>}
+                            {selectedNode.data.address && <p className="flex justify-between border-b border-gray-100 pb-1"><span className="text-gray-400 text-xs uppercase font-bold tracking-wider">Address</span><span className="font-medium text-sm text-right max-w-[140px] truncate" title={selectedNode.data.address}>{selectedNode.data.address}</span></p>}
+                            {selectedNode.data.notes && <div className="mt-1 pt-1"><span className="text-gray-400 text-xs uppercase font-bold tracking-wider block mb-0.5">Notes</span><p className="text-sm text-gray-600 leading-relaxed whitespace-pre-wrap">{selectedNode.data.notes}</p></div>}
+                            {!selectedNode.data.dob && !selectedNode.data.dod && !selectedNode.data.contact && !selectedNode.data.address && !selectedNode.data.notes && <p className="text-sm text-gray-400 text-center italic">No additional details recorded.</p>}
+                         </div>
+                      </div>
+                  </div>
+                )}
+
+                {/* Floating Zoom UI Controls */}
+                <div className="absolute bottom-6 right-6 flex flex-col gap-2 z-40 bg-white/90 backdrop-blur-sm p-1.5 rounded-xl shadow-lg border border-gray-200">
+                    <button onClick={() => applyZoom(0.2, window.innerWidth/2, window.innerHeight/2)} className="p-2 md:p-3 text-gray-600 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors" title="Zoom In"><ZoomInIcon className="w-5 h-5 md:w-6 md:h-6" /></button>
+                    <div className="w-full h-px bg-gray-200"></div>
+                    <button onClick={() => handleFitToScreen(nodes)} className="p-2 md:p-3 text-gray-600 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors" title="Fit to Screen"><MaximizeIcon className="w-5 h-5 md:w-6 md:h-6" /></button>
+                    <div className="w-full h-px bg-gray-200"></div>
+                    <button onClick={() => applyZoom(-0.2, window.innerWidth/2, window.innerHeight/2)} className="p-2 md:p-3 text-gray-600 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors" title="Zoom Out"><ZoomOutIcon className="w-5 h-5 md:w-6 md:h-6" /></button>
+                </div>
+              </div>
+            ) : (
+              // --- TABLE VIEW (LIST) ---
+              <div className="w-full h-full overflow-y-auto p-4 md:p-8 bg-white">
+                <div className="max-w-6xl mx-auto">
+                  <div className="mb-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                    <div className="flex items-center space-x-3">
+                        <h2 className="text-xl font-bold text-gray-800">Member Directory</h2>
+                        <span className="text-sm text-gray-500 bg-gray-100 px-3 py-1 rounded-full border border-gray-200">Total: {nodes.length}</span>
+                    </div>
+                    <button onClick={handleExportExcel} className="flex items-center space-x-2 px-3 md:px-4 py-1.5 md:py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors text-sm font-medium shadow-sm w-full sm:w-auto justify-center">
+                      <DownloadIcon className="w-4 h-4" />
+                      <span>Export Excel</span>
+                    </button>
+                  </div>
+                  <div className="overflow-x-auto border border-gray-200 rounded-xl shadow-sm">
+                    <table className="w-full text-left border-collapse whitespace-nowrap">
+                      <thead>
+                        <tr className="bg-gray-50 text-gray-500 text-sm uppercase tracking-wider border-b border-gray-200">
+                          <th className="px-4 py-3 font-semibold text-center">Order</th>
+                          <th className="px-4 py-3 font-semibold">Full Name</th>
+                          <th className="px-4 py-3 font-semibold">Nickname</th>
+                          <th className="px-4 py-3 font-semibold text-center">Sex</th>
+                          <th className="px-4 py-3 font-semibold">DOB</th>
+                          <th className="px-4 py-3 font-semibold">DOD</th>
+                          <th className="px-4 py-3 font-semibold">Address</th>
+                          <th className="px-4 py-3 font-semibold">Contact</th>
+                          {isAdmin && <th className="px-4 py-3 font-semibold text-right">Actions</th>}
+                        </tr>
+                      </thead>
+                      <tbody className="text-base text-gray-700 divide-y divide-gray-100">
+                        {(() => {
+                           if (nodes.length === 0) {
+                             return <tr><td colSpan="9" className="px-4 py-8 text-center text-gray-400 italic">No members found.</td></tr>;
+                           }
+                           
+                           // Use our new grouped/hierarchical data
+                           const hierarchicalNodes = getHierarchicalNodes();
+                           
+                           // Apply Search Filter on top of the hierarchy
+                           const filteredNodes = hierarchicalNodes.filter(node => {
+                             if (!searchQuery) return true;
+                             const q = searchQuery.toLowerCase();
+                             return (node.data.name||'').toLowerCase().includes(q) || 
+                                    (node.data.nickname||'').toLowerCase().includes(q) || 
+                                    (node.data.contact||'').toLowerCase().includes(q);
+                           });
+                           
+                           if (filteredNodes.length === 0) {
+                             return <tr><td colSpan="9" className="px-4 py-8 text-center text-gray-400 italic">No matching members found for "{searchQuery}".</td></tr>;
+                           }
+                           
+                           return filteredNodes.map(node => (
+                            <tr key={node.id} className="hover:bg-blue-50/50 transition-colors">
+                              <td className="px-4 py-3 font-medium text-gray-500 text-center">{node.data.birthOrder || '-'}</td>
+                              <td className="px-4 py-3 font-medium text-gray-900">
+                                 {/* NEW: Hierarchical Indentation & Icons */}
+                                 <div style={{ paddingLeft: `${(node._level || 0) * 1.5}rem` }} className="flex items-center">
+                                    {node._level > 0 && !node._isSpouse && <span className="text-gray-400 mr-2 font-normal text-lg" title="Child">↳</span>}
+                                    {node._isSpouse && <span className="text-pink-400 mr-2 text-sm" title="Spouse">❤</span>}
+                                    {node.data.name || '-'}
+                                 </div>
+                              </td>
+                              <td className="px-4 py-3">{node.data.nickname || '-'}</td>
+                              <td className="px-4 py-3 text-center">
+                                {node.data.sex === 'M' ? <span className="bg-blue-100 text-blue-700 px-2 py-0.5 rounded text-sm font-bold">M</span> : 
+                                 node.data.sex === 'F' ? <span className="bg-pink-100 text-pink-700 px-2 py-0.5 rounded text-sm font-bold">F</span> : '-'}
+                              </td>
+                              <td className="px-4 py-3">{node.data.dob || '-'}</td>
+                              <td className="px-4 py-3">{node.data.dod || '-'}</td>
+                              <td className="px-4 py-3 truncate max-w-[150px]" title={node.data.address}>{node.data.address || '-'}</td>
+                              <td className="px-4 py-3">{node.data.contact || '-'}</td>
+                              {isAdmin && (
+                                <td className="px-4 py-3 text-right">
+                                  <button onClick={() => handleOpenModal(node)} className="text-blue-600 hover:text-blue-800 p-1 mx-1"><Edit className="w-4 h-4 inline" /></button>
+                                  <button onClick={() => handleDeleteMember(node.id)} className="text-red-500 hover:text-red-700 p-1 mx-1"><Trash2 className="w-4 h-4 inline" /></button>
+                                </td>
+                              )}
+                            </tr>
+                          ));
+                        })()}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Admin Login Modal */}
+          {isLoginModalOpen && (
+            <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[100] p-4 fade-in">
+              <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden">
+                <div className="flex justify-between items-center px-6 py-4 border-b border-gray-100 bg-gray-50">
+                  <h2 className="text-lg font-bold text-gray-800">Back Office Login</h2>
+                  <button onClick={() => setIsLoginModalOpen(false)} className="text-gray-400 hover:text-gray-600 bg-gray-200/50 hover:bg-gray-200 rounded-full p-1"><X className="w-5 h-5" /></button>
+                </div>
+                <form onSubmit={handleLoginSubmit} className="p-6 space-y-4">
+                  <div className="text-base text-gray-600 mb-4 bg-blue-50 p-3 rounded-lg border border-blue-100">
+                    Welcome Admin. Please sign in to edit the family tree directory.
+                  </div>
+                  <div>
+                    <label className="block text-sm font-bold text-gray-500 uppercase tracking-wide mb-1">Admin Email</label>
+                    <input type="email" value={loginData.email} onChange={e => setLoginData({...loginData, email: e.target.value})} className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-base" readOnly />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-bold text-gray-500 uppercase tracking-wide mb-1">Password</label>
+                    <input type="password" value={loginData.password} onChange={e => setLoginData({...loginData, password: e.target.value})} className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-base" required autoFocus placeholder="Enter admin password" />
+                  </div>
+                  <div className="pt-2">
+                    <button type="submit" className="w-full py-2.5 rounded-lg shadow-sm text-white bg-blue-600 hover:bg-blue-700 font-medium text-base transition-colors">Access Back Office</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {/* Add/Edit Member Modal (Admin Only) */}
+          {isModalOpen && isAdmin && (
+            <div 
+              className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-[100] p-4 fade-in"
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerLeave={handlePointerUp}
+            >
+              <div 
+                className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden max-h-[95vh] flex flex-col relative"
+                style={{ transform: `translate(${modalOffset.x}px, ${modalOffset.y}px)`, transition: dragInfo?.type === 'modal' ? 'none' : 'transform 0.1s' }}
+              >
+                <div 
+                  className="flex justify-between items-center px-6 py-4 border-b border-gray-100 bg-gray-50 shrink-0 cursor-move active:cursor-grabbing"
+                  onPointerDown={(e) => { setDragInfo({ type: 'modal', startX: e.clientX, startY: e.clientY, initX: modalOffset.x, initY: modalOffset.y }); }}
+                  title="Drag to move this window"
+                >
+                  <h2 className="text-lg font-bold text-gray-800 flex items-center select-none">
+                    <GripIcon className="w-4 h-4 mr-2 text-gray-400" />
+                    {editingNodeId ? 'Edit Profile' : pendingRelation ? `Add ${pendingRelation.type.charAt(0).toUpperCase() + pendingRelation.type.slice(1)}` : 'Add New Member'}
+                  </h2>
+                  <button onPointerDown={e => e.stopPropagation()} onClick={() => setIsModalOpen(false)} className="text-gray-400 hover:text-gray-600 bg-gray-200/50 hover:bg-gray-200 rounded-full p-1 cursor-pointer"><X className="w-5 h-5" /></button>
+                </div>
+                
+                <div className="overflow-y-auto p-6 flex-1" onPointerDown={e => e.stopPropagation()}>
+                  <form id="memberForm" onSubmit={handleSaveMember} className="space-y-5">
+                    
+                    {/* Basic Info */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                      <div>
+                        <label className="block text-sm font-bold text-gray-500 uppercase tracking-wide mb-1">Full Name <span className="text-red-500">*</span></label>
+                        <input type="text" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-base font-medium" required placeholder="e.g. John Doe" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-bold text-gray-500 uppercase tracking-wide mb-1">Nickname</label>
+                        <input type="text" value={formData.nickname} onChange={e => setFormData({...formData, nickname: e.target.value})} className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-base" placeholder="e.g. Johnny" />
+                      </div>
+                    </div>
+                    
+                    <div className="grid grid-cols-1 md:grid-cols-4 gap-5 items-end">
+                      <div>
+                        <label className="block text-sm font-bold text-gray-500 uppercase tracking-wide mb-1">Birth Order</label>
+                        <input type="number" min="1" value={formData.birthOrder || ''} onChange={e => setFormData({...formData, birthOrder: e.target.value})} className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-base" placeholder="e.g. 1" title="Priority used for sorting siblings left-to-right" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-bold text-gray-500 uppercase tracking-wide mb-1">Sex (M/F)</label>
+                        <select value={formData.sex} onChange={e => setFormData({...formData, sex: e.target.value})} className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-base">
+                          <option value="Unknown">Select...</option><option value="M">Male (M)</option><option value="F">Female (F)</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-bold text-gray-500 uppercase tracking-wide mb-1">Date of Birth</label>
+                        <input type="date" value={formData.dob} onChange={e => setFormData({...formData, dob: e.target.value})} className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-base" />
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        <label className="flex items-center space-x-2 cursor-pointer mb-0.5">
+                          <input type="checkbox" checked={formData.isDeceased || false} onChange={e => setFormData({...formData, isDeceased: e.target.checked})} className="w-4 h-4 text-blue-600 rounded border-gray-300 focus:ring-blue-500 cursor-pointer" />
+                          <span className="text-sm font-bold text-gray-500 uppercase tracking-wide">Deceased?</span>
+                        </label>
+                        <input type="date" disabled={!formData.isDeceased} value={formData.dod} onChange={e => setFormData({...formData, dod: e.target.value})} className={`w-full px-4 py-2.5 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-base transition-opacity ${!formData.isDeceased ? 'bg-gray-100 opacity-60 cursor-not-allowed' : 'bg-gray-50'}`} title={!formData.isDeceased ? "Check 'Deceased?' to enter date" : ""} />
+                      </div>
+                    </div>
+
+                    <div className="border-t border-gray-100 pt-5 grid grid-cols-1 md:grid-cols-2 gap-5">
+                      <div>
+                        <label className="block text-sm font-bold text-gray-500 uppercase tracking-wide mb-1">Current Address</label>
+                        <input type="text" value={formData.address || ''} onChange={e => setFormData({...formData, address: e.target.value})} className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-base" placeholder="Full residential address..." />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-bold text-gray-500 uppercase tracking-wide mb-1">Contact Number</label>
+                        <input type="text" value={formData.contact || ''} onChange={e => setFormData({...formData, contact: e.target.value})} className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-base" placeholder="Phone number, email, etc..." />
+                      </div>
+                    </div>
+
+                    {/* Relationships */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-5 bg-blue-50/50 p-4 rounded-xl border border-blue-100 mt-2">
+                      <div>
+                        <label className="block text-sm font-bold text-blue-700 uppercase tracking-wide mb-1 flex items-center"><Plus className="w-3 h-3 mr-1"/> Married with</label>
+                        <select value={formData.spouseId || ''} onChange={e => setFormData({...formData, spouseId: e.target.value})} className="w-full px-4 py-2.5 bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-base">
+                          <option value="">-- None --</option>
+                          {nodes.filter(n => n.id !== editingNodeId).map(n => <option key={n.id} value={n.id}>{n.data.name || 'Unnamed'} {n.data.nickname ? `(${n.data.nickname})` : ''}</option>)}
+                        </select>
+                        {formData.spouseId && (
+                           <div className="mt-2 pl-2 border-l-2 border-blue-300">
+                               <label className="block text-[10px] font-bold text-gray-500 uppercase">Spouse Line Routing</label>
+                               <select value={formData.spouseLineRoute} onChange={e => setFormData({...formData, spouseLineRoute: e.target.value})} className="w-full px-2 py-1.5 mt-1 bg-white border border-gray-200 rounded text-xs focus:ring-1 focus:ring-blue-500 text-gray-600 font-medium">
+                                  <option value="auto">Auto-Detect (Smart Routing)</option>
+                                  <option value="horizontal">Force Horizontal (Left/Right)</option>
+                                  <option value="vertical">Force Vertical (Top/Bottom)</option>
+                               </select>
+                           </div>
+                        )}
+                      </div>
+                      <div>
+                        <label className="block text-sm font-bold text-indigo-700 uppercase tracking-wide mb-1 flex items-center"><Plus className="w-3 h-3 mr-1"/> A Child of</label>
+                        <select value={formData.parentId || ''} onChange={e => setFormData({...formData, parentId: e.target.value})} className="w-full px-4 py-2.5 bg-white border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 text-base">
+                          <option value="">-- None --</option>
+                          {nodes.filter(n => n.id !== editingNodeId).map(n => <option key={n.id} value={n.id}>{n.data.name || 'Unnamed'} {n.data.nickname ? `(${n.data.nickname})` : ''}</option>)}
+                        </select>
+                        {formData.parentId && (
+                           <div className="mt-2 pl-2 border-l-2 border-indigo-300">
+                               <label className="block text-[10px] font-bold text-gray-500 uppercase">Parent Line Routing</label>
+                               <select value={formData.parentLineRoute} onChange={e => setFormData({...formData, parentLineRoute: e.target.value})} className="w-full px-2 py-1.5 mt-1 bg-white border border-gray-200 rounded text-xs focus:ring-1 focus:ring-indigo-500 text-gray-600 font-medium">
+                                  <option value="auto">Auto-Detect (Smart Routing)</option>
+                                  <option value="vertical">Force Vertical (Top/Bottom)</option>
+                                  <option value="horizontal">Force Horizontal (Left/Right)</option>
+                               </select>
+                           </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-sm font-bold text-gray-500 uppercase tracking-wide mb-1">Notes</label>
+                      <textarea value={formData.notes} onChange={e => setFormData({...formData, notes: e.target.value})} rows={3} className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-base resize-none" placeholder="Additional details, biography, etc..." />
+                    </div>
+
+                  </form>
+                </div>
+
+                <div className="flex justify-end space-x-3 px-6 py-4 border-t border-gray-100 bg-gray-50 shrink-0">
+                  <button type="button" onClick={() => setIsModalOpen(false)} className="px-5 py-2.5 rounded-lg text-gray-700 bg-white border border-gray-200 hover:bg-gray-100 font-medium text-sm transition-colors">Cancel</button>
+                  <button type="submit" form="memberForm" className="px-5 py-2.5 rounded-lg shadow-sm text-white bg-blue-600 hover:bg-blue-700 font-medium text-sm transition-colors flex items-center">
+                    <Cloud className="w-4 h-4 mr-2" /> Save Member
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<FamilyTreeApp />);
+  </script>
+</body>
+</html>
