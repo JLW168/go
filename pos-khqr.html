@@ -1,0 +1,2539 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="referrer" content="no-referrer">
+    <title>Customer Display — Live Cart &amp; ABA KHQR</title>
+
+    <!-- PWA & Full-Screen Kiosk Meta Tags -->
+    <meta name="theme-color" content="#0f172a">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="KHQR Display">
+
+    <!-- Preconnect to Fast Edge CDNs (Cloudflare + Google/Firebase) -->
+    <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
+    <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+    <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+
+    <!-- Dynamic PWA Manifest & Native App Icon Generator -->
+    <script>
+        window.SolarisPWAManager = {
+            deferredPrompt: null,
+            isInstalled: false,
+            listeners: new Set(),
+            subscribe(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); },
+            notify() { this.listeners.forEach(fn => { try { fn(this.getState()); } catch (e) {} }); },
+            getState() {
+                const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone || document.referrer.includes('android-app://');
+                const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+                return { canInstallPrompt: !!this.deferredPrompt, isInstalled: isStandalone || this.isInstalled, isIOS };
+            },
+            generateAppIcon(size = 512) {
+                try {
+                    const canvas = document.createElement('canvas');
+                    canvas.width = size; canvas.height = size;
+                    const ctx = canvas.getContext('2d');
+                    const grad = ctx.createLinearGradient(0, 0, size, size);
+                    grad.addColorStop(0, '#004459'); grad.addColorStop(1, '#020617');
+                    ctx.fillStyle = grad; ctx.fillRect(0, 0, size, size);
+                    ctx.fillStyle = '#ffffff'; ctx.font = `900 ${Math.round(size * 0.2)}px Arial, sans-serif`;
+                    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+                    ctx.fillText('KHQR', size / 2, size * 0.4);
+                    ctx.fillStyle = '#26A9C8'; ctx.font = `900 ${Math.round(size * 0.14)}px Arial, sans-serif`;
+                    ctx.fillText('DISPLAY', size / 2, size * 0.65);
+                    return canvas.toDataURL('image/png');
+                } catch (e) { return ''; }
+            },
+            enterKioskFullscreen() {
+                try {
+                    const docEl = document.documentElement;
+                    if (document.fullscreenElement || document.webkitFullscreenElement) return true;
+                    const req = docEl.requestFullscreen || docEl.webkitRequestFullscreen || docEl.msRequestFullscreen;
+                    if (req) { req.call(docEl).catch(() => {}); return true; }
+                } catch (e) {}
+                return false;
+            },
+            exitKioskFullscreen() {
+                try {
+                    if (document.fullscreenElement || document.webkitFullscreenElement) {
+                        const exit = document.exitFullscreen || document.webkitExitFullscreen || document.msExitFullscreen;
+                        if (exit) exit.call(document).catch(() => {});
+                    }
+                } catch (e) {}
+            },
+            init(appName = 'KHQR Display') {
+                const icon192 = this.generateAppIcon(192);
+                const icon512 = this.generateAppIcon(512);
+                if (icon192) {
+                    let appleIcon = document.querySelector('link[rel="apple-touch-icon"]');
+                    if (!appleIcon) { appleIcon = document.createElement('link'); appleIcon.rel = 'apple-touch-icon'; document.head.appendChild(appleIcon); }
+                    appleIcon.href = icon192;
+                }
+                const isHttp = /^https?:$/i.test(window.location.protocol);
+                const startUrl = isHttp ? window.location.href.split('#')[0] : '/';
+                const manifestObj = {
+                    id: startUrl,
+                    name: appName,
+                    short_name: 'KHQR Display',
+                    start_url: startUrl,
+                    display: 'standalone',
+                    background_color: '#020617',
+                    theme_color: '#0f172a',
+                    icons: [
+                        { src: icon192, sizes: '192x192', type: 'image/png', purpose: 'any' },
+                        { src: icon512, sizes: '512x512', type: 'image/png', purpose: 'any' }
+                    ]
+                };
+                try {
+                    const manifestHref = 'data:application/manifest+json;charset=utf-8,' + encodeURIComponent(JSON.stringify(manifestObj));
+                    let manifestLink = document.querySelector('link[rel="manifest"]');
+                    if (!manifestLink) { manifestLink = document.createElement('link'); manifestLink.rel = 'manifest'; document.head.appendChild(manifestLink); }
+                    manifestLink.href = manifestHref;
+                } catch (e) {}
+            }
+        };
+        window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); window.SolarisPWAManager.deferredPrompt = e; window.SolarisPWAManager.notify(); });
+        window.addEventListener('appinstalled', () => { window.SolarisPWAManager.deferredPrompt = null; window.SolarisPWAManager.isInstalled = true; window.SolarisPWAManager.notify(); });
+        window.SolarisPWAManager.init();
+
+        // Lazy script loader with multi-CDN failover
+        window.SolarisDisplayLoader = {
+            loadScriptWithFallback(urls, checkFn, timeoutMs = 15000) {
+                if (typeof checkFn === 'function' && checkFn()) return Promise.resolve(true);
+                return new Promise((resolve, reject) => {
+                    let idx = 0;
+                    const tryNext = () => {
+                        if (typeof checkFn === 'function' && checkFn()) { resolve(true); return; }
+                        if (idx >= urls.length) { reject(new Error('Failed to load library')); return; }
+                        const s = document.createElement('script');
+                        s.src = urls[idx++];
+                        s.async = true;
+                        let done = false;
+                        const finish = (ok) => {
+                            if (done) return;
+                            done = true;
+                            clearTimeout(timer);
+                            if (ok && (!checkFn || checkFn())) resolve(true);
+                            else { try { s.remove(); } catch (e) {} tryNext(); }
+                        };
+                        const timer = setTimeout(() => finish(false), timeoutMs);
+                        s.onload = () => finish(true);
+                        s.onerror = () => finish(false);
+                        document.head.appendChild(s);
+                    };
+                    tryNext();
+                });
+            }
+        };
+    </script>
+
+    <!-- Non-Blocking Tailwind, Icons & Fonts (0ms Splash Paints Immediately) -->
+    <script defer src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" media="print" onload="this.media='all'">
+    <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css"></noscript>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&family=Noto+Sans+Khmer:wght@400;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+    <noscript><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&family=Noto+Sans+Khmer:wght@400;700&display=swap" rel="stylesheet"></noscript>
+
+    <!-- Production React 18 on Fast Cloudflare CDN (Deferred; Babel loaded ONLY on first visit!) -->
+    <script defer src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+    <script defer src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+
+    <!-- Firebase Compat SDKs (Deferred & Parallel) -->
+    <script defer src="https://www.gstatic.com/firebasejs/9.22.2/firebase-app-compat.js"></script>
+    <script defer src="https://www.gstatic.com/firebasejs/9.22.2/firebase-auth-compat.js"></script>
+    <script defer src="https://www.gstatic.com/firebasejs/9.22.2/firebase-firestore-compat.js"></script>
+
+    <!-- Lightweight QR Generator (12KB Deferred) -->
+    <script defer src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+
+    <style>
+        *, *::before, *::after {
+            box-sizing: border-box;
+        }
+        html, body, #root {
+            width: 100%;
+            height: 100%;
+            height: 100dvh;
+            max-height: 100%;
+            max-height: 100dvh;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #020617;
+        }
+        #root {
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+        }
+        body {
+            font-family: 'Inter', 'Noto Sans Khmer', system-ui, -apple-system, sans-serif;
+            background-color: #020617;
+            color: #f8fafc;
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-tap-highlight-color: transparent;
+            overscroll-behavior: none;
+        }
+        /* PWA Standalone & Full-Screen Safe-Area Helpers (Notch / Dynamic Island / Home Indicator) */
+        .safe-header {
+            padding-top: env(safe-area-inset-top, 0px);
+            padding-left: env(safe-area-inset-left, 0px);
+            padding-right: env(safe-area-inset-right, 0px);
+        }
+        .safe-bottom {
+            padding-bottom: env(safe-area-inset-bottom, 0px);
+            padding-left: env(safe-area-inset-left, 0px);
+            padding-right: env(safe-area-inset-right, 0px);
+        }
+        .safe-screen {
+            padding-top: env(safe-area-inset-top, 0px);
+            padding-right: env(safe-area-inset-right, 0px);
+            padding-bottom: env(safe-area-inset-bottom, 0px);
+            padding-left: env(safe-area-inset-left, 0px);
+        }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+        @keyframes fadeInScale {
+            from { opacity: 0; transform: translateY(6px) scale(0.99); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        .animate-fade-scale {
+            animation: fadeInScale 0.14s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        }
+        @keyframes pulseHighlight {
+            0% { background-color: rgba(59, 130, 246, 0.35); border-color: rgba(96, 165, 250, 0.65); }
+            100% { background-color: rgba(30, 41, 59, 0.6); border-color: rgba(51, 65, 85, 0.7); }
+        }
+        .item-row-flash {
+            animation: pulseHighlight 0.65s ease-out forwards;
+        }
+        @keyframes boot-bar {
+            0% { transform: translateX(-100%) scaleX(0.35); }
+            50% { transform: translateX(0%) scaleX(0.65); }
+            100% { transform: translateX(120%) scaleX(0.35); }
+        }
+        .boot-progress-bar { animation: boot-bar 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+    </style>
+</head>
+<body>
+    <div id="root">
+        <!-- 0ms Instant Boot Splash -->
+        <div style="flex:1;width:100%;height:100%;background:radial-gradient(circle at 50% 25%,#0f172a 0%,#020617 75%);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:calc(1.5rem + env(safe-area-inset-top, 0px)) 1.5rem calc(1.5rem + env(safe-area-inset-bottom, 0px));font-family:system-ui,-apple-system,sans-serif;color:#f8fafc;">
+            <div style="width:72px;height:72px;border-radius:20px;background:linear-gradient(135deg,#004459 0%,#26A9C8 100%);display:flex;flex-direction:column;align-items:center;justify-content:center;box-shadow:0 20px 45px rgba(38,169,200,0.28);margin-bottom:1.1rem;">
+                <span style="font-size:18px;font-weight:900;color:#fff;line-height:1;">KHQR</span>
+                <span style="margin-top:4px;font-size:8px;font-weight:900;color:#e0f2fe;letter-spacing:0.1em;">DISPLAY</span>
+            </div>
+            <h1 style="font-size:1.25rem;font-weight:800;margin:0 0 0.3rem 0;">Customer Display</h1>
+            <p id="display-boot-status" style="font-size:0.8rem;color:#94a3b8;margin:0 0 1.2rem 0;">Starting 0ms live display...</p>
+            <div style="width:200px;height:5px;background:rgba(51,65,85,0.7);border-radius:999px;overflow:hidden;">
+                <div class="boot-progress-bar" style="width:100%;height:100%;background:linear-gradient(90deg,#26A9C8,#10b981);border-radius:999px;"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Non-Blocking JSX Source (Compiled once & cached in IndexedDB for 0ms repeat startup) -->
+    <script id="display-app-jsx" type="text/plain">
+        const { useState, useEffect, useMemo, useRef, useCallback } = React;
+
+        // ====================================================================
+        // 1. FIREBASE INITIALIZATION (EXACT MATCH WITH POS WORKSPACE pos2027-0101)
+        // ====================================================================
+        const _k1 = "AIzaSyBamL7vk";
+        const _k2 = "9oq4_lxIFgtTH";
+        const _k3 = "tLrLMabne3b4A";
+
+        const firebaseConfig = {
+            apiKey: _k1 + _k2 + _k3,
+            authDomain: "pos2027-0101.firebaseapp.com",
+            projectId: "pos2027-0101",
+            storageBucket: "pos2027-0101.firebasestorage.app",
+            messagingSenderId: "11803390205",
+            appId: "1:11803390205:web:40960c7af1ab4574434e94",
+            measurementId: "G-8EMQCKQLEJ"
+        };
+
+        if (!firebase.apps.length) {
+            firebase.initializeApp(firebaseConfig);
+        }
+        const auth = firebase.auth();
+        const db = firebase.firestore();
+
+        try {
+            if (typeof firebase.firestore.setLogLevel === 'function') {
+                firebase.firestore.setLogLevel('silent');
+            }
+        } catch (e) {}
+
+        // Use native WebChannel streaming (lowest possible push latency; auto-detects long polling only if blocked)
+        db.settings({
+            experimentalAutoDetectLongPolling: true,
+            merge: true
+        });
+
+        // ====================================================================
+        // 2. EMVCo DYNAMIC KHQR & <1ms VECTOR SVG QR RENDERER ENGINE
+        // ====================================================================
+        const DisplayKHQREngine = {
+            _qrCache: new Map(),
+
+            crc16(str) {
+                let crc = 0xFFFF;
+                for (let i = 0; i < str.length; i++) {
+                    crc ^= (str.charCodeAt(i) & 0xFF) << 8;
+                    for (let j = 0; j < 8; j++) {
+                        if ((crc & 0x8000) !== 0) crc = ((crc << 1) ^ 0x1021) & 0xFFFF;
+                        else crc = (crc << 1) & 0xFFFF;
+                    }
+                }
+                return crc.toString(16).toUpperCase().padStart(4, '0');
+            },
+
+            parseTLV(payload) {
+                const result = [];
+                if (!payload || typeof payload !== 'string') return result;
+                let idx = 0;
+                while (idx + 4 <= payload.length) {
+                    const tag = payload.slice(idx, idx + 2);
+                    const len = parseInt(payload.slice(idx + 2, idx + 4), 10);
+                    if (isNaN(len) || len < 0 || idx + 4 + len > payload.length) break;
+                    const value = payload.slice(idx + 4, idx + 4 + len);
+                    result.push({ tag, length: len, value });
+                    idx += 4 + len;
+                }
+                return result;
+            },
+
+            formatTLV(tag, value) {
+                const valStr = String(value ?? '');
+                return `${tag}${String(valStr.length).padStart(2, '0')}${valStr}`;
+            },
+
+            extractMerchantInfoFromEMV(emvPayload) {
+                const trimmedPayload = typeof emvPayload === 'string' ? emvPayload.trim() : '';
+                if (!trimmedPayload || !trimmedPayload.startsWith('000201')) {
+                    return { merchantName: null, merchantCity: null, mid: null };
+                }
+                const parsed = this.parseTLV(trimmedPayload);
+                const tag29Or30 = parsed.find(t => t.tag === '30' || t.tag === '29');
+                const tag59 = parsed.find(t => t.tag === '59');
+                const tag60 = parsed.find(t => t.tag === '60');
+                let mid = null;
+                if (tag29Or30 && tag29Or30.value) {
+                    const subTags = this.parseTLV(tag29Or30.value);
+                    const midSub02 = subTags.find(st => st.tag === '02');
+                    const midSub01 = subTags.find(st => st.tag === '01');
+                    const rawMid = (midSub02 && midSub02.value) ? midSub02.value : (midSub01 ? midSub01.value : null);
+                    if (rawMid) {
+                        const digits = String(rawMid).replace(/\D/g, '');
+                        mid = digits.length >= 9 ? digits : String(rawMid).trim();
+                    }
+                }
+                return {
+                    merchantName: tag59?.value ? String(tag59.value).trim() : null,
+                    merchantCity: tag60?.value ? String(tag60.value).trim() : null,
+                    mid
+                };
+            },
+
+            generateDynamicKHQR(basePayload, amountValue, invoiceNo = '', currency = 'KHR', customTimestamps = null) {
+                const trimmedBase = typeof basePayload === 'string' ? basePayload.trim() : '';
+                if (!trimmedBase || !trimmedBase.startsWith('000201')) return null;
+                const parsed = this.parseTLV(trimmedBase);
+                if (parsed.length < 4) return null;
+
+                const isUsd = String(currency || 'KHR').toUpperCase() === 'USD';
+                const targetCurrencyCode = isUsd ? '840' : '116';
+                const rawNum = Number(amountValue) || 0;
+                const formattedAmountStr = isUsd
+                    ? (rawNum > 0 ? rawNum.toFixed(2) : '')
+                    : (Math.round(rawNum) > 0 ? String(Math.round(rawNum)) : '');
+                const hasPositiveAmount = rawNum > 0 && formattedAmountStr.length > 0;
+                const cleanInvoice = String(invoiceNo || '').replace(/[^a-zA-Z0-9-]/g, '').slice(0, 20);
+
+                const nowRaw = (customTimestamps && Number(customTimestamps.createdAtMs) > 0)
+                    ? Math.floor(Number(customTimestamps.createdAtMs))
+                    : Date.now();
+                const nowMs = Math.min(nowRaw, Date.now()) - 20000;
+                const minExpMs = Date.now() + 15 * 60 * 1000;
+                const expMs = Math.max(
+                    minExpMs,
+                    (customTimestamps && Number(customTimestamps.expiresAtMs) > nowMs)
+                        ? Math.floor(Number(customTimestamps.expiresAtMs))
+                        : minExpMs
+                );
+
+                const tag99Value = this.formatTLV('00', String(nowMs)) + this.formatTLV('01', String(expMs));
+                const filtered = parsed.filter(t => t.tag !== '63' && t.tag !== '99' && String(t.value ?? '').length > 0);
+                const tagMap = new Map();
+
+                filtered.forEach(item => {
+                    if (item.tag === '01') {
+                        tagMap.set('01', hasPositiveAmount ? '12' : '11');
+                    } else if (item.tag === '53') {
+                        tagMap.set('53', targetCurrencyCode);
+                    } else if (item.tag === '54') {
+                        if (hasPositiveAmount) tagMap.set('54', formattedAmountStr);
+                        else tagMap.delete('54');
+                    } else if (item.tag === '62') {
+                        if (cleanInvoice) {
+                            const subTags = this.parseTLV(item.value).filter(st => st.tag !== '01' && String(st.value ?? '').length > 0);
+                            subTags.unshift({ tag: '01', value: cleanInvoice });
+                            tagMap.set('62', subTags.map(st => this.formatTLV(st.tag, st.value)).join(''));
+                        } else {
+                            tagMap.set('62', item.value);
+                        }
+                    } else {
+                        tagMap.set(item.tag, item.value);
+                    }
+                });
+
+                if (!tagMap.has('00')) tagMap.set('00', '01');
+                if (!tagMap.has('01')) tagMap.set('01', hasPositiveAmount ? '12' : '11');
+                if (!tagMap.has('53')) tagMap.set('53', targetCurrencyCode);
+                if (hasPositiveAmount) tagMap.set('54', formattedAmountStr);
+                if (cleanInvoice && !tagMap.has('62')) tagMap.set('62', this.formatTLV('01', cleanInvoice));
+                if (hasPositiveAmount) tagMap.set('99', tag99Value);
+
+                const sortedTags = Array.from(tagMap.entries())
+                    .filter(([tag, val]) => tag !== '63' && String(val ?? '').length > 0)
+                    .sort((a, b) => parseInt(a[0], 10) - parseInt(b[0], 10));
+
+                const bodyWithoutCrc = sortedTags.map(([tag, val]) => this.formatTLV(tag, val)).join('') + '6304';
+                return bodyWithoutCrc + this.crc16(bodyWithoutCrc);
+            },
+
+            // <1ms Resolution-Independent Vector SVG QR (zero PNG encoding delay, crisp on Retina/iPads)
+            renderInstantQRDataURL(payloadText, _sizePx = 640, marginModules = 4, ecLevel = 'M') {
+                const clean = String(payloadText || '').trim();
+                if (!clean) return '';
+                const effectiveEc = ['L', 'M', 'Q', 'H'].includes(String(ecLevel).toUpperCase())
+                    ? String(ecLevel).toUpperCase()
+                    : 'M';
+                const quietModules = Math.max(4, Math.floor(Number(marginModules) || 4));
+                const key = `svg__${clean}__${quietModules}__${effectiveEc}`;
+                if (this._qrCache.has(key)) return this._qrCache.get(key);
+
+                try {
+                    if (typeof window.qrcode === 'function') {
+                        const qr = window.qrcode(0, effectiveEc);
+                        qr.addData(clean);
+                        qr.make();
+                        const count = qr.getModuleCount();
+                        const total = count + quietModules * 2;
+                        const pathParts = [];
+                        for (let r = 0; r < count; r++) {
+                            const y = r + quietModules;
+                            let c = 0;
+                            while (c < count) {
+                                if (qr.isDark(r, c)) {
+                                    const startCol = c;
+                                    while (c < count && qr.isDark(r, c)) c++;
+                                    pathParts.push(`M${startCol + quietModules} ${y}h${c - startCol}v1h-${c - startCol}z`);
+                                } else {
+                                    c++;
+                                }
+                            }
+                        }
+                        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="${total}" height="${total}" shape-rendering="crispEdges"><rect width="${total}" height="${total}" fill="#FFFFFF"/><path fill="#000000" d="${pathParts.join('')}"/></svg>`;
+                        const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+                        if (this._qrCache.size > 120) {
+                            this._qrCache.delete(this._qrCache.keys().next().value);
+                        }
+                        this._qrCache.set(key, dataUrl);
+                        return dataUrl;
+                    }
+                } catch (e) {}
+                return '';
+            }
+        };
+
+        // ====================================================================
+        // 3. HARDWARE IDENTITY, GPS & SOUND ENGINE
+        // ====================================================================
+        const getOrCreateDisplayDeviceId = () => {
+            const storageKey = 'solaris_khqr_display_device_id';
+            try {
+                const params = new URLSearchParams(window.location.search);
+                const rawUrlDeviceId = (params.get('deviceId') || '').trim().toUpperCase();
+                if (rawUrlDeviceId) {
+                    const sanitizedUrlId = rawUrlDeviceId.replace(/[^A-Z0-9\-_]/g, '').slice(0, 40);
+                    if (sanitizedUrlId) {
+                        try { localStorage.setItem(storageKey, sanitizedUrlId); } catch (e) {}
+                        return sanitizedUrlId;
+                    }
+                }
+                const existing = (localStorage.getItem(storageKey) || '').trim().toUpperCase();
+                if (existing) return existing;
+                const randomHex = Array.from({ length: 6 }, () => '0123456789ABCDEF'[Math.floor(Math.random() * 16)]).join('');
+                const created = `SLR-DEV-${randomHex}`;
+                localStorage.setItem(storageKey, created);
+                return created;
+            } catch (e) {
+                return 'SLR-DEV-TEMP01';
+            }
+        };
+
+        const detectDeviceModelSummary = () => {
+            const ua = navigator.userAgent || '';
+            const w = window.screen?.width || window.innerWidth;
+            const h = window.screen?.height || window.innerHeight;
+            let platform = 'Counter Display';
+            if (/iPad/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) platform = 'iPad Display';
+            else if (/iPhone/i.test(ua)) platform = 'iPhone Display';
+            else if (/Android/i.test(ua)) platform = 'Android Display';
+            else if (/Windows/i.test(ua)) platform = 'Windows Display';
+            else if (/Macintosh/i.test(ua)) platform = 'Mac Display';
+            return `${platform} (${w}×${h})`;
+        };
+
+        const calculateHaversineDistance = (lat1, lon1, lat2, lon2) => {
+            const R = 6371;
+            const dLat = (lat2 - lat1) * (Math.PI / 180);
+            const dLon = (lon2 - lon1) * (Math.PI / 180);
+            const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+                      Math.cos(lat1 * (Math.PI / 180)) * Math.cos(lat2 * (Math.PI / 180)) *
+                      Math.sin(dLon / 2) * Math.sin(dLon / 2);
+            return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        };
+
+        let sharedAudioCtx = null;
+        const warmUpAudioContext = () => {
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                if (!sharedAudioCtx) sharedAudioCtx = new AudioCtx();
+                if (sharedAudioCtx.state === 'suspended') sharedAudioCtx.resume().catch(() => {});
+            } catch (e) {}
+        };
+        window.addEventListener('pointerdown', warmUpAudioContext, { once: true, passive: true });
+
+        const playDisplaySound = (type = 'item', isMuted = false) => {
+            if (isMuted) return;
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                if (!sharedAudioCtx) sharedAudioCtx = new AudioCtx();
+                if (sharedAudioCtx.state === 'suspended') sharedAudioCtx.resume().catch(() => {});
+                const ctx = sharedAudioCtx;
+                const now = ctx.currentTime;
+                const playTone = (freq, start, dur, gainVal = 0.1) => {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(freq, now + start);
+                    gain.gain.setValueAtTime(gainVal, now + start);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + start + dur);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(now + start);
+                    osc.stop(now + start + dur);
+                };
+                if (type === 'paid') {
+                    playTone(880, 0, 0.16, 0.16);
+                    playTone(1174.66, 0.13, 0.35, 0.18);
+                } else if (type === 'qr') {
+                    playTone(659.25, 0, 0.11, 0.12);
+                    playTone(880, 0.09, 0.2, 0.12);
+                } else {
+                    playTone(1046.5, 0, 0.06, 0.05);
+                }
+            } catch (e) {}
+        };
+
+        // ====================================================================
+        // 3B. BILL PAYMENT VOICE ANNOUNCEMENT ENGINE (KHMER DEFAULT / ENGLISH)
+        // ====================================================================
+        const PaymentVoiceAnnouncer = {
+            _audioEl: null,
+            _voicesReady: false,
+            _audioUnlocked: false,
+            _playbackToken: 0,
+            _onAutoplayBlocked: null,
+
+            _ensureAudioEl() {
+                if (!this._audioEl) {
+                    const el = new Audio();
+                    el.preload = 'auto';
+                    this._audioEl = el;
+                }
+                return this._audioEl;
+            },
+
+            unlockAudio() {
+                if (this._audioUnlocked) return;
+                this._audioUnlocked = true;
+                try {
+                    const el = this._ensureAudioEl();
+                    el.src = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+                    const p = el.play();
+                    if (p && typeof p.then === 'function') {
+                        p.then(() => { el.pause(); el.currentTime = 0; }).catch(() => { this._audioUnlocked = false; });
+                    }
+                } catch (e) {}
+            },
+
+            initVoices() {
+                try {
+                    if ('speechSynthesis' in window) {
+                        window.speechSynthesis.getVoices();
+                        if (!this._voicesReady) {
+                            this._voicesReady = true;
+                            window.speechSynthesis.onvoiceschanged = () => {
+                                try { window.speechSynthesis.getVoices(); } catch (e) {}
+                            };
+                        }
+                    }
+                } catch (e) {}
+            },
+
+            stop() {
+                this._playbackToken += 1;
+                try { if ('speechSynthesis' in window) window.speechSynthesis.cancel(); } catch (e) {}
+                try {
+                    if (this._audioEl) {
+                        this._audioEl.onended = null;
+                        this._audioEl.onerror = null;
+                        this._audioEl.pause();
+                        this._audioEl.currentTime = 0;
+                    }
+                } catch (e) {}
+            },
+
+            resolvePaidAmount(session) {
+                if (!session) return { currency: 'KHR', amount: 0 };
+                const aba = session.verifiedAbaPayload;
+                if (aba && Number(aba.amount) > 0) {
+                    return {
+                        currency: String(aba.currency || 'KHR').toUpperCase() === 'USD' ? 'USD' : 'KHR',
+                        amount: Number(aba.amount)
+                    };
+                }
+                const disp = String(session.amountDisplay || '').trim();
+                if (disp) {
+                    const isUsdDisp = disp.includes('$') || /USD/i.test(disp);
+                    const numeric = parseFloat(disp.replace(/[^0-9.]/g, ''));
+                    if (!isNaN(numeric) && numeric > 0) {
+                        return { currency: isUsdDisp ? 'USD' : 'KHR', amount: numeric };
+                    }
+                }
+                if (String(session.selectedCurrency || '').toUpperCase() === 'USD' && Number(session.amountUsd) > 0) {
+                    return { currency: 'USD', amount: Number(session.amountUsd) };
+                }
+                return { currency: 'KHR', amount: Math.round(Number(session.amountKhr) || 0) };
+            },
+
+            // Option B: Traditional Khmer Spoken Number Converter (ម៉ឺន / សែន / លាន — ABA SoundBox Style)
+            numberToKhmerWords(value) {
+                const n = Math.round(Math.abs(Number(value) || 0));
+                if (!isFinite(n) || n === 0) return 'សូន្យ';
+
+                const digits = ['សូន្យ', 'មួយ', 'ពីរ', 'បី', 'បួន', 'ប្រាំ', 'ប្រាំមួយ', 'ប្រាំពីរ', 'ប្រាំបី', 'ប្រាំបួន'];
+                const tens = ['', 'ដប់', 'ម្ភៃ', 'សាមសិប', 'សែសិប', 'ហាសិប', 'ហុកសិប', 'ចិតសិប', 'ប៉ែតសិប', 'កៅសិប'];
+
+                const readUnder100 = (num) => {
+                    if (num <= 0) return '';
+                    if (num < 10) return digits[num];
+                    const t = Math.floor(num / 10);
+                    const u = num % 10;
+                    return u > 0 ? `${tens[t]}${digits[u]}` : tens[t];
+                };
+
+                const readUnderMillion = (num) => {
+                    const parts = [];
+                    let rem = num;
+
+                    const saen = Math.floor(rem / 100000);
+                    if (saen > 0) parts.push(`${digits[saen]}សែន`);
+                    rem %= 100000;
+
+                    const meun = Math.floor(rem / 10000);
+                    if (meun > 0) parts.push(`${digits[meun]}ម៉ឺន`);
+                    rem %= 10000;
+
+                    const poan = Math.floor(rem / 1000);
+                    if (poan > 0) parts.push(`${digits[poan]}ពាន់`);
+                    rem %= 1000;
+
+                    const roy = Math.floor(rem / 100);
+                    const under100 = rem % 100;
+                    if (roy > 0 && under100 > 0) {
+                        parts.push(`${digits[roy]}រយ${readUnder100(under100)}`);
+                    } else if (roy > 0) {
+                        parts.push(`${digits[roy]}រយ`);
+                    } else if (under100 > 0) {
+                        parts.push(readUnder100(under100));
+                    }
+
+                    return parts.join(' ');
+                };
+
+                const convertRecursive = (num) => {
+                    if (num >= 1000000) {
+                        const millions = Math.floor(num / 1000000);
+                        const remainder = num % 1000000;
+                        const millionText = `${convertRecursive(millions)}លាន`;
+                        return remainder > 0 ? `${millionText} ${readUnderMillion(remainder)}` : millionText;
+                    }
+                    return readUnderMillion(num);
+                };
+
+                return convertRecursive(n);
+            },
+
+            buildAnnouncementText({ currency = 'KHR', amount = 0 }, lang = 'km') {
+                const isUsd = String(currency).toUpperCase() === 'USD';
+                const num = Math.max(0, Number(amount) || 0);
+                if (lang === 'en') {
+                    if (isUsd) {
+                        const totalCents = Math.round(num * 100);
+                        const d = Math.floor(totalCents / 100);
+                        const c = totalCents % 100;
+                        const usdText = d > 0 && c > 0
+                            ? `${d} ${d === 1 ? 'dollar' : 'dollars'} and ${c} ${c === 1 ? 'cent' : 'cents'}`
+                            : (d > 0 ? `${d} ${d === 1 ? 'dollar' : 'dollars'}` : `${c} ${c === 1 ? 'cent' : 'cents'}`);
+                        return `Payment received successfully, ${usdText}. Thank you!`;
+                    }
+                    return `Payment received successfully, ${Math.round(num).toLocaleString('en-US')} Riel. Thank you!`;
+                }
+                if (isUsd) {
+                    const totalCents = Math.round(num * 100);
+                    const d = Math.floor(totalCents / 100);
+                    const c = totalCents % 100;
+                    const dWords = d > 0 ? `${this.numberToKhmerWords(d)} ដុល្លារ` : '';
+                    const cWords = c > 0 ? `${this.numberToKhmerWords(c)} សេន` : '';
+                    const usdTextKm = dWords && cWords
+                        ? `${dWords} ${cWords}`
+                        : (dWords || cWords || 'សូន្យ ដុល្លារ');
+                    return `បានទទួលប្រាក់ចំនួន ${usdTextKm} ដោយជោគជ័យ។ សូមអរគុណ!`;
+                }
+                const khrWords = this.numberToKhmerWords(Math.round(num));
+                return `បានទទួលប្រាក់ចំនួន ${khrWords} រៀល ដោយជោគជ័យ។ សូមអរគុណ!`;
+            },
+
+            splitIntoTtsChunks(text, maxChars = 150) {
+                const clean = String(text || '').trim();
+                if (!clean) return [];
+                if (clean.length <= maxChars) return [clean];
+
+                const chunks = [];
+                const words = clean.split(/\s+/);
+                let current = '';
+                for (const word of words) {
+                    if (!word) continue;
+                    const candidate = current ? `${current} ${word}` : word;
+                    if (candidate.length <= maxChars) {
+                        current = candidate;
+                    } else {
+                        if (current) chunks.push(current);
+                        current = word.length <= maxChars ? word : word.slice(0, maxChars);
+                    }
+                }
+                if (current) chunks.push(current);
+                return chunks;
+            },
+
+            playCloudTTS(text, langCode = 'km', fallbackAmountObj = null) {
+                const token = this._playbackToken;
+                const tl = langCode === 'en' ? 'en' : 'km';
+                const chunks = this.splitIntoTtsChunks(text, 150);
+                if (chunks.length === 0) return false;
+
+                const playChunk = (chunkIdx) => {
+                    if (token !== this._playbackToken || chunkIdx >= chunks.length) return;
+                    const q = encodeURIComponent(chunks[chunkIdx]);
+                    const urls = [
+                        `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${tl}&q=${q}`,
+                        `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${tl}&q=${q}`
+                    ];
+
+                    const tryUrl = (idx) => {
+                        if (token !== this._playbackToken) return;
+                        if (idx >= urls.length) {
+                            if (chunkIdx === 0 && langCode !== 'en' && fallbackAmountObj) {
+                                this.speakNative(this.buildAnnouncementText(fallbackAmountObj, 'en'), 'en');
+                            }
+                            return;
+                        }
+                        try {
+                            const audio = this._ensureAudioEl();
+                            audio.onended = chunkIdx + 1 < chunks.length
+                                ? () => { if (token === this._playbackToken) playChunk(chunkIdx + 1); }
+                                : null;
+                            audio.onerror = () => { if (token === this._playbackToken) tryUrl(idx + 1); };
+                            audio.src = urls[idx];
+                            audio.volume = 1.0;
+                            const p = audio.play();
+                            if (p && typeof p.catch === 'function') {
+                                p.catch((err) => {
+                                    if (token !== this._playbackToken) return;
+                                    if (err && err.name === 'NotAllowedError') {
+                                        if (typeof this._onAutoplayBlocked === 'function') this._onAutoplayBlocked();
+                                        return;
+                                    }
+                                    tryUrl(idx + 1);
+                                });
+                            }
+                        } catch (e) { tryUrl(idx + 1); }
+                    };
+                    tryUrl(0);
+                };
+
+                playChunk(0);
+                return true;
+            },
+
+            speakNative(text, lang = 'en') {
+                try {
+                    if (!('speechSynthesis' in window)) return false;
+                    const voices = window.speechSynthesis.getVoices() || [];
+                    const isKhmer = lang !== 'en';
+                    const matchingVoice = isKhmer
+                        ? voices.find(v => /^km/i.test(v.lang) || /khmer|cambodia/i.test(v.name || ''))
+                        : (voices.find(v => /^en-US/i.test(v.lang)) || voices.find(v => /^en/i.test(v.lang)));
+                    if (isKhmer && !matchingVoice) return false;
+                    const utter = new SpeechSynthesisUtterance(text);
+                    utter.lang = matchingVoice?.lang || (isKhmer ? 'km-KH' : 'en-US');
+                    if (matchingVoice) utter.voice = matchingVoice;
+                    utter.rate = isKhmer ? 0.96 : 0.98;
+                    utter.volume = 1.0;
+                    window.speechSynthesis.speak(utter);
+                    return true;
+                } catch (e) { return false; }
+            },
+
+            speakText(text, lang = 'km', amountObj = null) {
+                if (!text) return;
+                this.stop();
+                const isKhmer = lang !== 'en';
+                if (this.speakNative(text, isKhmer ? 'km' : 'en')) return;
+                this.playCloudTTS(text, isKhmer ? 'km' : 'en', amountObj);
+            },
+
+            announcePayment(session, lang = 'km', isMuted = false) {
+                if (isMuted) return;
+                const amountObj = this.resolvePaidAmount(session);
+                if (!amountObj.amount || amountObj.amount <= 0) return;
+                this.speakText(this.buildAnnouncementText(amountObj, lang), lang, amountObj);
+            },
+
+            testVoice(lang = 'km') {
+                this.unlockAudio();
+                const sample = { currency: 'KHR', amount: 11550 };
+                this.speakText(this.buildAnnouncementText(sample, lang), lang, sample);
+            }
+        };
+        PaymentVoiceAnnouncer.initVoices();
+        window.addEventListener('pointerdown', () => {
+            PaymentVoiceAnnouncer.initVoices();
+            PaymentVoiceAnnouncer.unlockAudio();
+        }, { once: true, passive: true });
+
+        // ====================================================================
+        // 3C. LIGHTWEIGHT KEEP-AWAKE ENGINE (NATIVE WAKELOCK FIRST)
+        // ====================================================================
+        window.SolarisKeepAwakeManager = {
+            wakeLock: null,
+            isActive: false,
+            started: false,
+            listeners: new Set(),
+            subscribe(fn) {
+                this.listeners.add(fn);
+                try { fn(this.getState()); } catch (e) {}
+                return () => this.listeners.delete(fn);
+            },
+            notify() {
+                const state = this.getState();
+                this.listeners.forEach(fn => { try { fn(state); } catch (e) {} });
+            },
+            getState() {
+                const hasNativeLock = !!(this.wakeLock && !this.wakeLock.released);
+                return { isActive: hasNativeLock || this.isActive, mode: hasNativeLock ? 'WakeLock' : 'Standby' };
+            },
+            async engage() {
+                if (typeof navigator === 'undefined' || !('wakeLock' in navigator) || document.visibilityState !== 'visible') return false;
+                if (this.wakeLock && !this.wakeLock.released) { this.isActive = true; return true; }
+                try {
+                    const sentinel = await navigator.wakeLock.request('screen');
+                    this.wakeLock = sentinel;
+                    this.isActive = true;
+                    sentinel.addEventListener('release', () => {
+                        this.wakeLock = null;
+                        this.isActive = false;
+                        this.notify();
+                        if (document.visibilityState === 'visible') setTimeout(() => this.engage(), 500);
+                    });
+                    this.notify();
+                    return true;
+                } catch (e) {
+                    this.notify();
+                    return false;
+                }
+            },
+            start() {
+                if (this.started) { this.engage(); return; }
+                this.started = true;
+                this.engage();
+                const onWake = () => { if (document.visibilityState === 'visible') this.engage(); };
+                window.addEventListener('pointerdown', onWake, { passive: true });
+                document.addEventListener('visibilitychange', onWake);
+                window.addEventListener('focus', onWake);
+            }
+        };
+
+        // ====================================================================
+        // 4. REUSABLE MODALS
+        // ====================================================================
+        const Modal = ({ children, show, maxWidth = 'max-w-md' }) => {
+            if (!show) return null;
+            return (
+                <div className="fixed inset-0 z-50 flex items-center justify-center p-4 safe-screen bg-black/80 backdrop-blur-sm animate-fade-scale overflow-y-auto">
+                    <div className={`bg-slate-900 border border-slate-700 rounded-3xl shadow-2xl w-full ${maxWidth} flex flex-col overflow-hidden my-auto`}>
+                        {children}
+                    </div>
+                </div>
+            );
+        };
+        const ModalHeader = ({ title, onClose }) => (
+            <div className="px-5 py-4 border-b border-slate-800 flex justify-between items-center bg-slate-950/50">
+                <h3 className="text-lg font-bold text-white">{title}</h3>
+                <button type="button" onClick={onClose} className="text-slate-400 hover:text-white transition w-8 h-8 rounded-full bg-slate-800 flex items-center justify-center">
+                    <i className="fas fa-times"></i>
+                </button>
+            </div>
+        );
+        const ModalBody = ({ children }) => <div className="p-5 overflow-y-auto max-h-[70vh]">{children}</div>;
+
+        const InstallAppModal = ({ show, onClose, appName = 'KHQR Display' }) => {
+            const [pwaState, setPwaState] = useState(() => window.SolarisPWAManager ? window.SolarisPWAManager.getState() : { canInstallPrompt: false, isInstalled: false, isIOS: false });
+            useEffect(() => {
+                if (!window.SolarisPWAManager) return;
+                return window.SolarisPWAManager.subscribe(setPwaState);
+            }, []);
+            if (!show) return null;
+            return (
+                <Modal show={show} maxWidth="max-w-md">
+                    <ModalHeader title="Install Customer Display" onClose={onClose} />
+                    <ModalBody>
+                        <div className="space-y-4">
+                            <div className="flex items-center gap-4 bg-slate-800 p-4 rounded-xl border border-slate-700">
+                                <div className="w-14 h-14 rounded-xl bg-gradient-to-br from-blue-600 to-emerald-500 flex items-center justify-center shadow-lg shrink-0">
+                                    <i className="fas fa-tv text-white text-xl"></i>
+                                </div>
+                                <div>
+                                    <h4 className="text-base font-bold text-white">{appName}</h4>
+                                    <p className="text-xs text-slate-400 mt-1">Install for 1-tap full-screen kiosk access.</p>
+                                </div>
+                            </div>
+                            {pwaState.canInstallPrompt && (
+                                <button type="button" onClick={async () => {
+                                    if (window.SolarisPWAManager?.deferredPrompt) {
+                                        window.SolarisPWAManager.deferredPrompt.prompt();
+                                        await window.SolarisPWAManager.deferredPrompt.userChoice;
+                                        window.SolarisPWAManager.deferredPrompt = null;
+                                        window.SolarisPWAManager.notify();
+                                        onClose();
+                                    }
+                                }} className="w-full py-3 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl transition flex justify-center items-center gap-2">
+                                    <i className="fas fa-download"></i> Install Now
+                                </button>
+                            )}
+                            <div className="text-xs text-slate-400 space-y-2 bg-slate-950/50 p-4 rounded-xl border border-slate-800">
+                                <p><i className="fab fa-apple text-slate-300 mr-2"></i> iOS/iPad: Tap <b>Share</b> <i className="fas fa-arrow-up-from-bracket mx-1"></i> &gt; <b>Add to Home Screen</b>.</p>
+                                <p><i className="fab fa-android text-emerald-400 mr-2"></i> Android: Menu <i className="fas fa-ellipsis-vertical mx-1"></i> &gt; <b>Install app</b>.</p>
+                            </div>
+                            <button type="button" onClick={() => { window.SolarisPWAManager?.enterKioskFullscreen(); onClose(); }} className="w-full py-3 bg-slate-800 hover:bg-slate-700 text-white font-bold text-sm rounded-xl border border-slate-600 transition flex justify-center items-center gap-2">
+                                <i className="fas fa-expand"></i> Enter Full-Screen Now
+                            </button>
+                        </div>
+                    </ModalBody>
+                </Modal>
+            );
+        };
+
+        // ====================================================================
+        // 5. MAIN STANDALONE CUSTOMER DISPLAY APPLICATION (0ms LIVE SYNC)
+        // ====================================================================
+        function CustomerDisplayApp() {
+            const urlParams = useMemo(() => new URLSearchParams(window.location.search), []);
+            const urlShopId = urlParams.get('shopId') || '';
+            const urlShopName = urlParams.get('shopName') || '';
+            const urlDeviceId = (urlParams.get('deviceId') || '').trim().toUpperCase();
+
+            const [deviceId] = useState(() => getOrCreateDisplayDeviceId());
+
+            const [shops, setShops] = useState(() => {
+                try {
+                    const cached = localStorage.getItem('solaris_cached_shops_list');
+                    if (cached) {
+                        const parsed = JSON.parse(cached);
+                        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+                    }
+                } catch (e) {}
+                return [];
+            });
+            const [shopsLoading, setShopsLoading] = useState(true);
+            const [firestoreAuthError, setFirestoreAuthError] = useState('');
+            const [authUser, setAuthUser] = useState(null);
+            const [authReady, setAuthReady] = useState(false);
+
+            const [loginEmail, setLoginEmail] = useState('');
+            const [loginPassword, setLoginPassword] = useState('');
+            const [loginLoading, setLoginLoading] = useState(false);
+            const [loginError, setLoginError] = useState('');
+            const [manualShopIdInput, setManualShopIdInput] = useState('');
+
+            const [isDetectingLocation, setIsDetectingLocation] = useState(false);
+            const gpsAttemptedRef = useRef(false);
+            const [nearestShopOutsideRadius, setNearestShopOutsideRadius] = useState(null);
+
+            const [selectedShopId, setSelectedShopId] = useState(() => {
+                if (urlShopId) {
+                    try { localStorage.setItem('solaris_display_shop_id', urlShopId); } catch (e) {}
+                    return urlShopId;
+                }
+                return localStorage.getItem('solaris_display_shop_id') || '';
+            });
+            const [showSetupModal, setShowSetupModal] = useState(false);
+
+            const [sessionData, setSessionData] = useState(() => {
+                if (selectedShopId) {
+                    try {
+                        const local = localStorage.getItem(`solaris_khqr_display_session_${selectedShopId}`);
+                        if (local) return JSON.parse(local);
+                    } catch (e) {}
+                }
+                return null;
+            });
+            const [syncChannelBadge, setSyncChannelBadge] = useState('Standby');
+            const [lastLatencyMs, setLastLatencyMs] = useState(0);
+            const lastAcceptedStateRef = useRef({ seq: 0, updatedAt: 0, fp: '' });
+
+            const [registryState, setRegistryState] = useState({ devices: {}, blockedDeviceIds: [], revokedDevices: {} });
+
+            const [displayCurrency, setDisplayCurrency] = useState('KHR');
+            const [remainingSec, setRemainingSec] = useState(120);
+            const [clockStr, setClockStr] = useState('');
+            const [isOnline, setIsOnline] = useState(() => navigator.onLine);
+            const [isFullscreen, setIsFullscreen] = useState(false);
+            const [showInstallModal, setShowInstallModal] = useState(false);
+            const [showEnlargedQrModal, setShowEnlargedQrModal] = useState(false);
+            const [isMuted, setIsMuted] = useState(false);
+            const [voiceEnabled, setVoiceEnabled] = useState(() => {
+                try {
+                    const saved = localStorage.getItem('solaris_display_voice_enabled');
+                    return saved === null ? true : saved !== 'false';
+                } catch (e) { return true; }
+            });
+            const [voiceLang, setVoiceLang] = useState(() => {
+                try {
+                    const saved = localStorage.getItem('solaris_display_voice_lang');
+                    return saved === 'en' ? 'en' : 'km';
+                } catch (e) { return 'km'; }
+            });
+            const [paidDismissedToIdle, setPaidDismissedToIdle] = useState(false);
+            const [audioNeedsTapUnlock, setAudioNeedsTapUnlock] = useState(false);
+            const [keepAwakeState, setKeepAwakeState] = useState(() =>
+                window.SolarisKeepAwakeManager ? window.SolarisKeepAwakeManager.getState() : { isActive: false, mode: 'Standby' }
+            );
+
+            useEffect(() => {
+                PaymentVoiceAnnouncer._onAutoplayBlocked = () => setAudioNeedsTapUnlock(true);
+                const clearUnlockBanner = () => setAudioNeedsTapUnlock(false);
+                window.addEventListener('pointerdown', clearUnlockBanner, { passive: true });
+                return () => {
+                    PaymentVoiceAnnouncer._onAutoplayBlocked = null;
+                    window.removeEventListener('pointerdown', clearUnlockBanner);
+                };
+            }, []);
+
+            const cartScrollRef = useRef(null);
+            const prevStatusRef = useRef('IDLE');
+            const prevItemCountRef = useRef(0);
+            const lastAnnouncedKeyRef = useRef('');
+
+            const handleToggleVoiceEnabled = useCallback(() => {
+                setVoiceEnabled(prev => {
+                    const next = !prev;
+                    try { localStorage.setItem('solaris_display_voice_enabled', String(next)); } catch (e) {}
+                    if (!next) PaymentVoiceAnnouncer.stop();
+                    return next;
+                });
+            }, []);
+
+            const handleSetVoiceLang = useCallback((lang, playSample = false) => {
+                const nextLang = lang === 'en' ? 'en' : 'km';
+                setVoiceLang(nextLang);
+                try { localStorage.setItem('solaris_display_voice_lang', nextLang); } catch (e) {}
+                if (playSample) {
+                    setAudioNeedsTapUnlock(false);
+                    PaymentVoiceAnnouncer.testVoice(nextLang);
+                }
+            }, []);
+
+            // Clock-Skew-Safe Monotonic Guard + 0ms ReactDOM.flushSync Commit
+            const acceptIncomingSession = useCallback((payload, sourceLabel = 'Cloud Live', isImmediateLocal = false) => {
+                if (!payload || typeof payload !== 'object') return;
+                const incomingSeq = Number(payload.seq) || 0;
+                const incomingTs = Number(payload.updatedAt) || 0;
+                const prev = lastAcceptedStateRef.current;
+
+                // Reject strictly older packets; allow same-ms updates with higher seq or status/amount change
+                if (!isImmediateLocal) {
+                    if (incomingSeq > 0 && prev.seq > 0 && incomingSeq < prev.seq && incomingTs <= prev.updatedAt) {
+                        return;
+                    }
+                    if (incomingTs > 0 && prev.updatedAt > 0 && incomingTs < prev.updatedAt - 1500) {
+                        return;
+                    }
+                }
+
+                const compactFp = `${payload.status || ''}|${incomingSeq}|${incomingTs}|${payload.itemCount || 0}|${payload.amountKhr || 0}|${payload.selectedCurrency || ''}|${payload.invoiceNo || ''}`;
+                if (compactFp === prev.fp && !isImmediateLocal) {
+                    return;
+                }
+
+                lastAcceptedStateRef.current = {
+                    seq: Math.max(prev.seq, incomingSeq),
+                    updatedAt: Math.max(prev.updatedAt, incomingTs),
+                    fp: compactFp
+                };
+
+                const sentTs = Number(payload.sentAt || payload.updatedAt || 0);
+                const latency = sentTs > 0 ? Math.max(0, Math.min(9999, Date.now() - sentTs)) : 0;
+
+                const commitUpdate = () => {
+                    setSessionData(payload);
+                    if (payload.selectedCurrency) {
+                        setDisplayCurrency(payload.selectedCurrency);
+                    }
+                    setSyncChannelBadge(sourceLabel);
+                    setLastLatencyMs(isImmediateLocal ? 0 : latency);
+                };
+
+                if (typeof ReactDOM !== 'undefined' && typeof ReactDOM.flushSync === 'function') {
+                    try {
+                        ReactDOM.flushSync(commitUpdate);
+                        return;
+                    } catch (e) {}
+                }
+                commitUpdate();
+            }, []);
+
+            useEffect(() => {
+                if (!window.SolarisKeepAwakeManager) return;
+                window.SolarisKeepAwakeManager.start();
+                return window.SolarisKeepAwakeManager.subscribe(setKeepAwakeState);
+            }, []);
+
+            useEffect(() => {
+                const updateClock = () => setClockStr(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+                updateClock();
+                const t = setInterval(updateClock, 1000);
+                const onOnline = () => {
+                    setIsOnline(true);
+                    if (typeof db.enableNetwork === 'function') db.enableNetwork().catch(() => {});
+                };
+                const onOffline = () => setIsOnline(false);
+                const onFs = () => setIsFullscreen(!!(document.fullscreenElement || document.webkitFullscreenElement));
+                window.addEventListener('online', onOnline);
+                window.addEventListener('offline', onOffline);
+                document.addEventListener('fullscreenchange', onFs);
+                document.addEventListener('webkitfullscreenchange', onFs);
+                return () => {
+                    clearInterval(t);
+                    window.removeEventListener('online', onOnline);
+                    window.removeEventListener('offline', onOffline);
+                    document.removeEventListener('fullscreenchange', onFs);
+                    document.removeEventListener('webkitfullscreenchange', onFs);
+                };
+            }, []);
+
+            // Step 1: Bootstrap Firebase Auth (Fast Local Persistence)
+            useEffect(() => {
+                let isMounted = true;
+                auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL).catch(() => {});
+                const unsubAuth = auth.onAuthStateChanged(async (user) => {
+                    if (!isMounted) return;
+                    if (user) {
+                        setAuthUser(user);
+                        setAuthReady(true);
+                        setFirestoreAuthError('');
+                    } else {
+                        try {
+                            const anonCred = await auth.signInAnonymously();
+                            if (isMounted) { setAuthUser(anonCred.user); setAuthReady(true); }
+                        } catch (e) {
+                            if (isMounted) setAuthReady(true);
+                        }
+                    }
+                });
+                return () => { isMounted = false; unsubAuth(); };
+            }, []);
+
+            // Step 2: Load Branches from Firestore `shops`
+            useEffect(() => {
+                if (!authReady) return;
+                setShopsLoading(true);
+                const fallbackTimer = setTimeout(() => setShopsLoading(false), 2500);
+
+                const unsub = db.collection('shops').onSnapshot(snap => {
+                    clearTimeout(fallbackTimer);
+                    const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                    if (list.length > 0) {
+                        setShops(list);
+                        try { localStorage.setItem('solaris_cached_shops_list', JSON.stringify(list)); } catch (e) {}
+                    }
+                    setShopsLoading(false);
+                    setFirestoreAuthError('');
+                    if (!selectedShopId && list.length === 1) {
+                        setSelectedShopId(list[0].id);
+                        try { localStorage.setItem('solaris_display_shop_id', list[0].id); } catch (e) {}
+                    }
+                }, err => {
+                    clearTimeout(fallbackTimer);
+                    setShopsLoading(false);
+                    if (err?.code === 'permission-denied' || /insufficient permissions/i.test(err?.message || '')) {
+                        setFirestoreAuthError('PERMISSION_DENIED');
+                    } else {
+                        setFirestoreAuthError(err?.message || 'Unable to reach cloud branch list.');
+                    }
+                });
+
+                return () => { clearTimeout(fallbackTimer); unsub(); };
+            }, [authReady, authUser?.uid]);
+
+            // Auto-detect nearest branch via GPS (if unpaired)
+            useEffect(() => {
+                if (!selectedShopId && shops.length > 0 && !shopsLoading && !gpsAttemptedRef.current) {
+                    const hasCoords = shops.some(s => s.latitude && s.longitude);
+                    if (hasCoords && navigator.geolocation) {
+                        gpsAttemptedRef.current = true;
+                        setIsDetectingLocation(true);
+                        navigator.geolocation.getCurrentPosition(
+                            (pos) => {
+                                const { latitude, longitude } = pos.coords;
+                                let nearest = null, minDist = Infinity;
+                                shops.forEach(s => {
+                                    if (s.latitude && s.longitude) {
+                                        const d = calculateHaversineDistance(latitude, longitude, parseFloat(s.latitude), parseFloat(s.longitude));
+                                        if (d < minDist) { minDist = d; nearest = s; }
+                                    }
+                                });
+                                if (nearest) {
+                                    if (minDist <= 1.0) {
+                                        setSelectedShopId(nearest.id);
+                                        try { localStorage.setItem('solaris_display_shop_id', nearest.id); } catch (e) {}
+                                    } else {
+                                        setNearestShopOutsideRadius({ shop: nearest, distance: minDist });
+                                    }
+                                }
+                                setIsDetectingLocation(false);
+                            },
+                            () => setIsDetectingLocation(false),
+                            { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+                        );
+                    }
+                }
+            }, [shops, selectedShopId, shopsLoading]);
+
+            const handleDisplayStaffLogin = async (e) => {
+                e.preventDefault();
+                if (!loginEmail.trim() || !loginPassword) return;
+                setLoginLoading(true);
+                setLoginError('');
+                try {
+                    await auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL);
+                    const cred = await auth.signInWithEmailAndPassword(loginEmail.trim(), loginPassword);
+                    setAuthUser(cred.user);
+                    setFirestoreAuthError('');
+                    setLoginPassword('');
+                } catch (err) {
+                    setLoginError('Invalid email or password. Please use a valid POS staff/admin login.');
+                } finally {
+                    setLoginLoading(false);
+                }
+            };
+
+            const handleSelectBranch = (shopId) => {
+                lastAcceptedStateRef.current = { seq: 0, updatedAt: 0, fp: '' };
+                setSelectedShopId(shopId);
+                try { localStorage.setItem('solaris_display_shop_id', shopId); } catch (e) {}
+            };
+
+            const currentShopObj = useMemo(() => shops.find(s => s.id === selectedShopId) || null, [shops, selectedShopId]);
+
+            // ================================================================
+            // CHANNEL 0 & A: 0ms DIRECT WINDOW POSTMESSAGE + BROADCASTCHANNEL + LOCALSTORAGE
+            // ================================================================
+            useEffect(() => {
+                const handleWindowMessage = (ev) => {
+                    const msg = ev?.data;
+                    if (!msg) return;
+                    if (msg.type === 'POS_SHOPS_SYNC' && Array.isArray(msg.shops) && msg.shops.length > 0) {
+                        setShops(msg.shops);
+                        setShopsLoading(false);
+                        try { localStorage.setItem('solaris_cached_shops_list', JSON.stringify(msg.shops)); } catch (e) {}
+                    }
+                    if (msg.type === 'POS_DISPLAY_SESSION' && msg.payload) {
+                        const incomingShopId = msg.payload.shopId;
+                        if (!selectedShopId && incomingShopId) {
+                            setSelectedShopId(incomingShopId);
+                            try { localStorage.setItem('solaris_display_shop_id', incomingShopId); } catch (e) {}
+                        }
+                        if (!selectedShopId || incomingShopId === selectedShopId) {
+                            acceptIncomingSession(msg.payload, '0ms Direct', true);
+                        }
+                    }
+                };
+                window.addEventListener('message', handleWindowMessage);
+
+                let displayBus = null;
+                if (typeof BroadcastChannel !== 'undefined') {
+                    try {
+                        displayBus = new BroadcastChannel('solaris_khqr_display_bus');
+                        displayBus.onmessage = (ev) => {
+                            const msg = ev?.data;
+                            if (!msg) return;
+                            if (msg.type === 'POS_SHOPS_SYNC' && Array.isArray(msg.shops) && msg.shops.length > 0) {
+                                setShops(msg.shops);
+                                setShopsLoading(false);
+                                try { localStorage.setItem('solaris_cached_shops_list', JSON.stringify(msg.shops)); } catch (e) {}
+                            }
+                            if (msg.type === 'POS_DISPLAY_SESSION' && msg.payload) {
+                                const incomingShopId = msg.payload.shopId;
+                                if (!selectedShopId && incomingShopId) {
+                                    setSelectedShopId(incomingShopId);
+                                    try { localStorage.setItem('solaris_display_shop_id', incomingShopId); } catch (e) {}
+                                }
+                                if (!selectedShopId || incomingShopId === selectedShopId) {
+                                    acceptIncomingSession(msg.payload, '0ms Local Bus', true);
+                                }
+                            }
+                        };
+                    } catch (e) {}
+                }
+
+                // Handshake with retry so POS Terminal responds even if it finishes booting 500ms after Display
+                const requestSync = () => {
+                    const req = { type: 'REQUEST_POS_SYNC', deviceId, shopId: selectedShopId || '' };
+                    try { if (window.opener && !window.opener.closed) window.opener.postMessage(req, '*'); } catch (e) {}
+                    try { if (displayBus) displayBus.postMessage(req); } catch (e) {}
+                };
+                requestSync();
+                const retry1 = setTimeout(requestSync, 600);
+                const retry2 = setTimeout(requestSync, 1800);
+
+                const handleStorageEvent = (e) => {
+                    if (e.key === 'solaris_cached_shops_list' && e.newValue) {
+                        try {
+                            const parsed = JSON.parse(e.newValue);
+                            if (Array.isArray(parsed) && parsed.length > 0) {
+                                setShops(parsed);
+                                setShopsLoading(false);
+                            }
+                        } catch (err) {}
+                    }
+                    if (e.key && e.key.startsWith('solaris_khqr_display_session_') && e.newValue) {
+                        const keyShopId = e.key.replace('solaris_khqr_display_session_', '');
+                        if (!selectedShopId || keyShopId === selectedShopId) {
+                            try {
+                                const parsed = JSON.parse(e.newValue);
+                                if (parsed) {
+                                    if (!selectedShopId && keyShopId) {
+                                        setSelectedShopId(keyShopId);
+                                        try { localStorage.setItem('solaris_display_shop_id', keyShopId); } catch (err) {}
+                                    }
+                                    acceptIncomingSession(parsed, '0ms Local Bus', true);
+                                }
+                            } catch (err) {}
+                        }
+                    }
+                };
+                window.addEventListener('storage', handleStorageEvent);
+
+                return () => {
+                    clearTimeout(retry1);
+                    clearTimeout(retry2);
+                    window.removeEventListener('message', handleWindowMessage);
+                    if (displayBus) displayBus.close();
+                    window.removeEventListener('storage', handleStorageEvent);
+                };
+            }, [selectedShopId, deviceId, acceptIncomingSession]);
+
+            // ================================================================
+            // CHANNEL B: REAL-TIME CLOUD FIRESTORE STREAM (CROSS-DEVICE TABLETS)
+            // ================================================================
+            useEffect(() => {
+                if (!selectedShopId || !authReady) return;
+                const docRef = db.collection('system_settings').doc(`khqr_display_${selectedShopId}`);
+
+                const unsub = docRef.onSnapshot(snap => {
+                    if (snap.exists) {
+                        const data = snap.data() || {};
+                        acceptIncomingSession(data, 'Cloud Live', false);
+                        if (data.shopId && data.shopName) {
+                            setShops(prev => {
+                                if (prev.some(s => s.id === data.shopId)) return prev;
+                                const updated = [...prev, { id: data.shopId, name: data.shopName }];
+                                try { localStorage.setItem('solaris_cached_shops_list', JSON.stringify(updated)); } catch (e) {}
+                                return updated;
+                            });
+                        }
+                    } else {
+                        setSessionData(prev => prev || { status: 'IDLE', shopId: selectedShopId, shopName: urlShopName || undefined });
+                    }
+                }, err => {
+                    if (err?.code === 'permission-denied') {
+                        setFirestoreAuthError('PERMISSION_DENIED');
+                    }
+                });
+
+                // Wake Firestore socket immediately when tablet screen wakes or tab regains focus
+                const onVisible = () => {
+                    if (document.visibilityState === 'visible' && navigator.onLine) {
+                        if (typeof db.enableNetwork === 'function') db.enableNetwork().catch(() => {});
+                        docRef.get({ source: 'server' }).then(s => {
+                            if (s.exists) acceptIncomingSession(s.data() || {}, 'Cloud Live', false);
+                        }).catch(() => {});
+                    }
+                };
+                document.addEventListener('visibilitychange', onVisible);
+
+                return () => {
+                    unsub();
+                    document.removeEventListener('visibilitychange', onVisible);
+                };
+            }, [selectedShopId, authReady, authUser?.uid, urlShopName, acceptIncomingSession]);
+
+            // ================================================================
+            // SECURITY REGISTRY SUBSCRIPTION + 60-SECOND DEVICE HEARTBEAT
+            // ================================================================
+            useEffect(() => {
+                if (!authReady) return;
+                const unsub = db.collection('system_settings').doc('khqr_devices_registry').onSnapshot(snap => {
+                    if (snap.exists) {
+                        const d = snap.data() || {};
+                        setRegistryState({
+                            devices: d.devices || {},
+                            blockedDeviceIds: Array.isArray(d.blockedDeviceIds) ? d.blockedDeviceIds : [],
+                            revokedDevices: d.revokedDevices || {}
+                        });
+                    }
+                }, () => {});
+                return () => unsub();
+            }, [authReady, authUser?.uid]);
+
+            useEffect(() => {
+                if (!selectedShopId || !authReady || !authUser) return;
+                const sendHeartbeat = () => {
+                    const devEntry = registryState.devices?.[deviceId] || {};
+                    const isBlocked = (registryState.blockedDeviceIds || []).includes(deviceId) || !!registryState.revokedDevices?.[deviceId];
+                    if (devEntry.status === 'REVOKED' || devEntry.remoteLock || isBlocked) return;
+                    const shopName = currentShopObj?.name || sessionData?.shopName || urlShopName || 'Paired Branch';
+                    db.collection('system_settings').doc('khqr_devices_registry').set({
+                        devices: {
+                            [deviceId]: {
+                                deviceId,
+                                shopId: selectedShopId,
+                                shopName,
+                                deviceModel: detectDeviceModelSummary(),
+                                status: 'ONLINE',
+                                lastSeenAt: Date.now()
+                            }
+                        },
+                        updatedAt: Date.now()
+                    }, { merge: true }).catch(() => {});
+                };
+                sendHeartbeat();
+                const hbTimer = setInterval(sendHeartbeat, 60 * 1000);
+                return () => clearInterval(hbTimer);
+            }, [selectedShopId, authReady, authUser?.uid, deviceId, currentShopObj?.name]);
+
+            const isDeviceLockedOrRevoked = useMemo(() => {
+                const blockedIds = Array.isArray(registryState.blockedDeviceIds) ? registryState.blockedDeviceIds : [];
+                const myDev = registryState.devices?.[deviceId];
+                const myRevoked = registryState.revokedDevices?.[deviceId];
+                const branchRevokedList = Array.isArray(sessionData?.revokedDevices) ? sessionData.revokedDevices : [];
+                return !!(
+                    blockedIds.includes(deviceId) ||
+                    blockedIds.includes('ALL') ||
+                    myDev?.status === 'REVOKED' ||
+                    myDev?.remoteLock === true ||
+                    !!myRevoked ||
+                    branchRevokedList.includes(deviceId) ||
+                    sessionData?.status === 'REVOKED' ||
+                    sessionData?.remoteLock === true
+                );
+            }, [registryState, deviceId, sessionData]);
+
+            const lockReasonText = useMemo(() => {
+                return registryState.devices?.[deviceId]?.lockReason ||
+                       registryState.revokedDevices?.[deviceId]?.reason ||
+                       sessionData?.lockReason ||
+                       'This Customer Display has been remotely locked by an Administrator.';
+            }, [registryState, deviceId, sessionData]);
+
+            useEffect(() => {
+                if (sessionData?.status === 'PAID') {
+                    setPaidDismissedToIdle(false);
+                    const dismissMs = (voiceEnabled && !isMuted) ? 5500 : 4000;
+                    const timer = setTimeout(() => setPaidDismissedToIdle(true), dismissMs);
+                    return () => clearTimeout(timer);
+                } else {
+                    setPaidDismissedToIdle(false);
+                }
+            }, [sessionData?.status, sessionData?.paidAt, sessionData?.updatedAt, voiceEnabled, isMuted]);
+
+            const currentStatus = isDeviceLockedOrRevoked
+                ? 'REVOKED'
+                : (paidDismissedToIdle && sessionData?.status === 'PAID')
+                    ? 'IDLE'
+                    : (sessionData?.status || 'IDLE');
+            const isIdle = currentStatus === 'IDLE';
+
+            const shopKhqrCfg = currentShopObj?.khqrConfig || {};
+            const resolvedShopName = sessionData?.shopName || currentShopObj?.brandingName || currentShopObj?.name || urlShopName || 'POS Terminal';
+            const resolvedExchangeRate = Math.max(100, Number(sessionData?.exchangeRate || shopKhqrCfg.exchangeRate || 4000));
+
+            const cartItems = isIdle ? [] : (Array.isArray(sessionData?.items) ? sessionData.items : []);
+            const totalItemQty = isIdle ? 0 : (Number(sessionData?.itemCount) || cartItems.reduce((sum, item) => sum + (Number(item.quantity) || 1), 0));
+            const subtotalKhr = isIdle ? 0 : (Number(sessionData?.subtotalKhr) || cartItems.reduce((sum, item) => sum + ((Number(item.price) || 0) * (Number(item.quantity) || 1)), 0));
+            const discountKhr = isIdle ? 0 : (Number(sessionData?.discountKhr) || 0);
+            const voidCreditKhr = isIdle ? 0 : (Number(sessionData?.voidCreditKhr) || 0);
+            const isSplitPayment = !isIdle && Boolean(sessionData?.isSplitPayment);
+            const splitCashKhr = isSplitPayment ? (Number(sessionData?.splitCashKhr) || 0) : 0;
+            const amountKhr = isIdle
+                ? 0
+                : (sessionData?.amountKhr !== undefined && sessionData?.amountKhr !== null
+                    ? (Number(sessionData.amountKhr) || 0)
+                    : Math.max(0, subtotalKhr - discountKhr - voidCreditKhr));
+            const amountUsd = isIdle
+                ? '0.00'
+                : (Number(sessionData?.amountUsd) > 0
+                    ? Number(sessionData.amountUsd).toFixed(2)
+                    : (amountKhr / resolvedExchangeRate).toFixed(2));
+
+            const baseEmvPayload = sessionData?.baseEmvPayload || shopKhqrCfg.baseEmvPayload || '';
+            const staticQrImage = sessionData?.staticQrImage || shopKhqrCfg.staticQrImage || '';
+            const accountName = sessionData?.accountName || shopKhqrCfg.accountName || resolvedShopName || 'MERCHANT';
+            const khrAccount = sessionData?.khrAccount || shopKhqrCfg.khrAccount || '';
+            const usdAccount = sessionData?.usdAccount || shopKhqrCfg.usdAccount || '';
+
+            const emvInfo = useMemo(() => DisplayKHQREngine.extractMerchantInfoFromEMV(baseEmvPayload), [baseEmvPayload]);
+            const displayMid = emvInfo.mid || 'N/A';
+
+            // Audio Chime, Payment Voice Announcement & Instant Zero-Lag Scroll
+            useEffect(() => {
+                let voiceTimer = null;
+                if (currentStatus === 'PAID') {
+                    const paidKey = `${sessionData?.paidAt || sessionData?.updatedAt || ''}_${sessionData?.invoiceNo || ''}_${sessionData?.trxId || ''}`;
+                    if (prevStatusRef.current !== 'PAID') {
+                        playDisplaySound('paid', isMuted);
+                    }
+                    if (voiceEnabled && !isMuted && paidKey && lastAnnouncedKeyRef.current !== paidKey) {
+                        lastAnnouncedKeyRef.current = paidKey;
+                        voiceTimer = setTimeout(() => {
+                            PaymentVoiceAnnouncer.announcePayment(sessionData, voiceLang, isMuted);
+                        }, 260);
+                    }
+                } else if (currentStatus === 'ACTIVE' && prevStatusRef.current !== 'ACTIVE') {
+                    playDisplaySound('qr', isMuted);
+                } else if (currentStatus === 'CART' && totalItemQty > prevItemCountRef.current) {
+                    playDisplaySound('item', isMuted);
+                }
+
+                prevStatusRef.current = currentStatus;
+                prevItemCountRef.current = totalItemQty;
+
+                if (currentStatus === 'CART' && cartScrollRef.current) {
+                    cartScrollRef.current.scrollTop = cartScrollRef.current.scrollHeight;
+                }
+
+                return () => { if (voiceTimer) clearTimeout(voiceTimer); };
+            }, [currentStatus, totalItemQty, isMuted, voiceEnabled, voiceLang, sessionData?.paidAt, sessionData?.updatedAt, sessionData?.invoiceNo, sessionData?.trxId]);
+
+            // <1ms Vector SVG Dynamic KHQR Image
+            const activeQrImageUrl = useMemo(() => {
+                if (currentStatus !== 'ACTIVE') return '';
+                const targetAmt = displayCurrency === 'USD' ? Number(amountUsd) : Number(amountKhr);
+                const dynamicPayload = DisplayKHQREngine.generateDynamicKHQR(
+                    baseEmvPayload,
+                    targetAmt,
+                    sessionData?.invoiceNo || '',
+                    displayCurrency,
+                    { createdAtMs: sessionData?.initiatedAt, expiresAtMs: sessionData?.expiresAt }
+                );
+                const fallbackDirectEmv = String(
+                    sessionData?.dynamicEmvPayload || sessionData?.emvPayload || sessionData?.khqrString || sessionData?.qrString || ''
+                ).trim();
+                const finalEmvPayload = dynamicPayload || (fallbackDirectEmv.startsWith('000201') ? fallbackDirectEmv : '');
+                if (finalEmvPayload) {
+                    return DisplayKHQREngine.renderInstantQRDataURL(finalEmvPayload, 640, 4, 'M');
+                }
+                return staticQrImage;
+            }, [currentStatus, displayCurrency, amountUsd, amountKhr, baseEmvPayload, staticQrImage, sessionData?.invoiceNo, sessionData?.initiatedAt, sessionData?.expiresAt, sessionData?.dynamicEmvPayload, sessionData?.emvPayload, sessionData?.khqrString, sessionData?.qrString]);
+
+            useEffect(() => {
+                if (currentStatus !== 'ACTIVE' || !activeQrImageUrl) {
+                    setShowEnlargedQrModal(false);
+                    return;
+                }
+                if (!showEnlargedQrModal) return;
+                const onKeyDown = (e) => { if (e.key === 'Escape') setShowEnlargedQrModal(false); };
+                window.addEventListener('keydown', onKeyDown);
+                return () => window.removeEventListener('keydown', onKeyDown);
+            }, [currentStatus, activeQrImageUrl, showEnlargedQrModal]);
+
+            useEffect(() => {
+                if (currentStatus !== 'ACTIVE' || !sessionData?.expiresAt) {
+                    setRemainingSec(120);
+                    return;
+                }
+                const tick = () => setRemainingSec(Math.max(0, Math.ceil((sessionData.expiresAt - Date.now()) / 1000)));
+                tick();
+                const timer = setInterval(tick, 1000);
+                return () => clearInterval(timer);
+            }, [currentStatus, sessionData?.expiresAt]);
+
+            const toggleFullScreen = () => {
+                if (!document.fullscreenElement) window.SolarisPWAManager?.enterKioskFullscreen();
+                else window.SolarisPWAManager?.exitKioskFullscreen();
+            };
+
+            // LOCKED / REVOKED SCREEN
+            if (currentStatus === 'REVOKED') {
+                return (
+                    <div className="flex-1 w-full h-full min-h-0 bg-red-950 overflow-y-auto safe-screen select-none">
+                        <div className="min-h-full flex items-center justify-center p-6 text-center">
+                            <div className="max-w-md w-full bg-slate-950/90 border-2 border-red-500 rounded-3xl p-8 shadow-2xl space-y-4 animate-fade-scale">
+                                <div className="w-20 h-20 rounded-full bg-red-600/20 border-2 border-red-500 text-red-400 flex items-center justify-center mx-auto">
+                                    <i className="fas fa-shield-halved text-4xl"></i>
+                                </div>
+                                <h1 className="text-2xl font-black text-white uppercase tracking-wide">Display Locked</h1>
+                                <p className="text-sm text-red-200 leading-relaxed">{lockReasonText}</p>
+                                <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 font-mono text-xs text-slate-400">
+                                    Device ID: <strong className="text-red-400">{deviceId}</strong>
+                                </div>
+                                <p className="text-[11px] text-slate-500">
+                                    Contact an administrator to restore this device from Settings &rarr; KHR Display Security.
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+
+            // INITIAL BRANCH PAIRING SETUP SCREEN
+            if (!selectedShopId || showSetupModal || (firestoreAuthError === 'PERMISSION_DENIED' && !sessionData)) {
+                return (
+                    <div className="flex-1 w-full h-full min-h-0 bg-slate-950 overflow-y-auto safe-screen">
+                        <div className="min-h-full flex items-center justify-center p-4">
+                            <div className="bg-slate-900 border border-slate-700 rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-2xl space-y-5 animate-fade-scale my-auto">
+                                <div className="text-center">
+                                    <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-blue-600 to-emerald-500 text-white flex items-center justify-center mx-auto mb-3 shadow-lg">
+                                        <i className="fas fa-tv text-2xl"></i>
+                                    </div>
+                                    <h1 className="text-xl sm:text-2xl font-black text-white">Customer Display Setup</h1>
+                                    <p className="text-xs text-slate-400 mt-1">Pair this screen with your POS Terminal branch.</p>
+                                </div>
+
+                                <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-3 flex items-center justify-between gap-2 text-xs">
+                                    <div className="min-w-0">
+                                        <span className="text-slate-400 font-semibold block">Hardware Device ID:</span>
+                                        {urlDeviceId && (
+                                            <span className="text-[10px] text-sky-400 font-bold">
+                                                <i className="fas fa-link mr-1"></i>Assigned via Admin Link
+                                            </span>
+                                        )}
+                                    </div>
+                                    <span className="font-mono font-black text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-lg border border-emerald-500/30 shrink-0">
+                                        {deviceId}
+                                    </span>
+                                </div>
+
+                                <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-3.5 space-y-2.5">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <div className="flex items-center gap-2">
+                                            <span className="w-7 h-7 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center">
+                                                <i className="fas fa-bullhorn text-xs"></i>
+                                            </span>
+                                            <div>
+                                                <div className="text-xs font-black text-white">Payment Voice Announcement</div>
+                                                <div className="text-[10px] text-slate-400">Announces received bill amount automatically</div>
+                                            </div>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => handleToggleVoiceEnabled()}
+                                            className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase border transition ${
+                                                voiceEnabled
+                                                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                                    : 'bg-slate-800 text-slate-400 border-slate-700'
+                                            }`}
+                                        >
+                                            {voiceEnabled ? 'ON' : 'OFF'}
+                                        </button>
+                                    </div>
+
+                                    <div className="flex items-center gap-2">
+                                        <div className="grid grid-cols-2 gap-1.5 flex-1 bg-slate-900 p-1 rounded-xl border border-slate-800">
+                                            <button
+                                                type="button"
+                                                onClick={() => handleSetVoiceLang('km', false)}
+                                                className={`py-1.5 rounded-lg text-[11px] font-black transition ${voiceLang === 'km' ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}
+                                            >
+                                                🇰🇭 ខ្មែរ (Default)
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleSetVoiceLang('en', false)}
+                                                className={`py-1.5 rounded-lg text-[11px] font-black transition ${voiceLang === 'en' ? 'bg-blue-600 text-white shadow' : 'text-slate-400 hover:text-white'}`}
+                                            >
+                                                🇺🇸 English
+                                            </button>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => handleSetVoiceLang(voiceLang, true)}
+                                            className="px-3 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 text-[11px] font-black transition flex items-center gap-1.5 shrink-0"
+                                        >
+                                            <i className="fas fa-play text-[10px]"></i>
+                                            <span>Test</span>
+                                        </button>
+                                    </div>
+                                </div>
+
+                                {(firestoreAuthError === 'PERMISSION_DENIED' || (shops.length === 0 && !shopsLoading)) && (
+                                    <form onSubmit={handleDisplayStaffLogin} className="bg-slate-950/90 border border-amber-500/40 rounded-2xl p-4 space-y-3">
+                                        <div className="flex items-start gap-2.5">
+                                            <i className="fas fa-shield-halved text-amber-400 mt-0.5"></i>
+                                            <div>
+                                                <div className="text-xs font-black text-amber-300 uppercase tracking-wider">1-Time Cloud Authorization</div>
+                                                <p className="text-[11px] text-slate-400 mt-0.5">Sign in once with your POS account to unlock live cross-device sync.</p>
+                                            </div>
+                                        </div>
+                                        {loginError && (
+                                            <div className="p-2 rounded-xl bg-red-500/15 border border-red-500/40 text-red-300 text-[11px] font-bold">
+                                                <i className="fas fa-exclamation-circle mr-1"></i>{loginError}
+                                            </div>
+                                        )}
+                                        <div className="space-y-2">
+                                            <input type="email" required value={loginEmail} onChange={e => setLoginEmail(e.target.value)} placeholder="POS Staff / Admin Email" className="w-full bg-slate-900 text-white px-3.5 py-2.5 rounded-xl border border-slate-700 focus:border-blue-500 outline-none text-xs font-semibold" />
+                                            <input type="password" required value={loginPassword} onChange={e => setLoginPassword(e.target.value)} placeholder="Password" className="w-full bg-slate-900 text-white px-3.5 py-2.5 rounded-xl border border-slate-700 focus:border-blue-500 outline-none text-xs font-semibold" />
+                                        </div>
+                                        <button type="submit" disabled={loginLoading} className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs shadow-lg transition flex items-center justify-center gap-2 disabled:opacity-50">
+                                            {loginLoading ? <i className="fas fa-spinner fa-spin"></i> : <i className="fas fa-unlock-keyhole"></i>}
+                                            <span>{loginLoading ? 'Authorizing...' : 'Sign In & Load Branches'}</span>
+                                        </button>
+                                    </form>
+                                )}
+
+                                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                                    <div className="flex items-center justify-between">
+                                        <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                                            Select Branch ({shops.length})
+                                        </label>
+                                        {authUser && !authUser.isAnonymous && (
+                                            <span className="text-[10px] text-emerald-400 font-semibold truncate max-w-[170px]">
+                                                <i className="fas fa-check-circle mr-1"></i>{authUser.email}
+                                            </span>
+                                        )}
+                                    </div>
+
+                                    {isDetectingLocation ? (
+                                        <div className="text-center py-6 text-slate-400 text-xs bg-slate-950/50 rounded-2xl border border-slate-800">
+                                            <i className="fas fa-location-crosshairs fa-spin mr-2 text-emerald-400"></i> Detecting nearest branch...
+                                        </div>
+                                    ) : shopsLoading && shops.length === 0 ? (
+                                        <div className="text-center py-6 text-slate-400 text-xs bg-slate-950/50 rounded-2xl border border-slate-800">
+                                            <i className="fas fa-spinner fa-spin mr-2 text-blue-400"></i> Connecting to cloud branches...
+                                        </div>
+                                    ) : shops.length > 0 ? (
+                                        <>
+                                            {nearestShopOutsideRadius && (
+                                                <div className="bg-emerald-500/10 border border-emerald-500/40 rounded-2xl p-3 space-y-2 mb-2">
+                                                    <div className="text-xs text-emerald-200">
+                                                        Nearest branch: <strong>{nearestShopOutsideRadius.shop.name}</strong> ({nearestShopOutsideRadius.distance.toFixed(1)} km away)
+                                                    </div>
+                                                    <button type="button" onClick={() => handleSelectBranch(nearestShopOutsideRadius.shop.id)} className="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs">
+                                                        Pair with {nearestShopOutsideRadius.shop.name}
+                                                    </button>
+                                                </div>
+                                            )}
+                                            {shops.map(s => (
+                                                <button key={s.id} type="button" onClick={() => { handleSelectBranch(s.id); setShowSetupModal(false); }} className={`w-full p-3.5 rounded-2xl border text-left transition flex items-center justify-between ${selectedShopId === s.id ? 'bg-blue-600/20 border-blue-500 text-white shadow-lg' : 'bg-slate-800/70 hover:bg-slate-800 border-slate-700 text-slate-200'}`}>
+                                                    <div>
+                                                        <div className="font-bold text-sm">{s.name}</div>
+                                                        <div className="text-[11px] text-slate-400">{s.location || `Branch ID: ${s.mappedShop || s.id}`}</div>
+                                                    </div>
+                                                    <i className={`fas ${selectedShopId === s.id ? 'fa-check-circle text-blue-400' : 'fa-chevron-right text-slate-500'}`}></i>
+                                                </button>
+                                            ))}
+                                        </>
+                                    ) : (
+                                        <div className="bg-slate-950/60 border border-slate-800 rounded-2xl p-3.5 space-y-2">
+                                            <div className="text-[11px] text-slate-400">Enter your <strong>Branch ID</strong> directly (or open POS Terminal on this device to auto-pair):</div>
+                                            <div className="flex gap-2">
+                                                <input type="text" value={manualShopIdInput} onChange={e => setManualShopIdInput(e.target.value.trim())} placeholder="Paste Shop ID..." className="flex-1 bg-slate-900 text-white px-3 py-2 rounded-xl border border-slate-700 text-xs font-mono outline-none focus:border-blue-500" />
+                                                <button type="button" onClick={() => { if (manualShopIdInput) { handleSelectBranch(manualShopIdInput); setShowSetupModal(false); } }} className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-black text-xs">Pair</button>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+
+                                {selectedShopId && (
+                                    <button type="button" onClick={() => setShowSetupModal(false)} className="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-black text-sm shadow-lg transition">
+                                        Launch Customer Display
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
+
+            // MAIN LIVE CUSTOMER DISPLAY INTERFACE
+            return (
+                <div className="flex-1 w-full h-full min-h-0 bg-slate-950 text-white flex flex-col overflow-hidden select-none">
+                    {/* TOP STATUS BAR (Safe-Area Aware for PWA Add-to-Home-Screen & Full-Screen) */}
+                    <header className="safe-header bg-slate-900/95 border-b border-slate-800 shrink-0 sticky top-0 z-30">
+                        <div className="h-14 sm:h-16 px-3 sm:px-6 flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-3 min-w-0">
+                                <div
+                                    onDoubleClick={() => setShowSetupModal(true)}
+                                    className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-700 flex items-center justify-center text-white font-black text-sm shadow-md cursor-pointer shrink-0"
+                                    title="Double-tap to change branch"
+                                >
+                                    POS
+                                </div>
+                                <div className="min-w-0">
+                                    <div className="flex items-center gap-2">
+                                        <h1 className="text-sm sm:text-base font-black text-white truncate">{resolvedShopName}</h1>
+                                        <span className={`w-2 h-2 rounded-full shrink-0 ${isOnline ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`}></span>
+                                        <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-mono font-bold text-emerald-300">
+                                            <i className={`fas ${syncChannelBadge.includes('0ms') ? 'fa-bolt text-amber-400' : 'fa-cloud text-sky-400'}`}></i>
+                                            {syncChannelBadge}{syncChannelBadge !== 'Standby' ? ` (${lastLatencyMs}ms)` : ''}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={() => window.SolarisKeepAwakeManager?.engage()}
+                                            className={`hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold transition ${
+                                                keepAwakeState.isActive
+                                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                                                    : 'bg-amber-500/20 text-amber-300 border-amber-500/40 animate-pulse cursor-pointer'
+                                            }`}
+                                        >
+                                            <i className={`fas ${keepAwakeState.isActive ? 'fa-sun text-amber-300' : 'fa-moon text-amber-400'}`}></i>
+                                            <span>{keepAwakeState.isActive ? 'Always Awake' : 'Tap: Keep Awake'}</span>
+                                        </button>
+                                    </div>
+                                    <div className="text-[10px] sm:text-xs text-slate-400 font-mono truncate">
+                                        {deviceId} • Rate: $1 = ៛{resolvedExchangeRate.toLocaleString()}
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="hidden md:flex items-center gap-2">
+                                {currentStatus === 'CART' && (
+                                    <span className="px-3.5 py-1 rounded-full bg-blue-500/20 border border-blue-500/40 text-blue-300 text-xs font-black uppercase tracking-wider flex items-center gap-2">
+                                        <span className="w-2 h-2 rounded-full bg-blue-400 animate-ping"></span>
+                                        {sessionData?.checkoutStage === 'CASH_PAYMENT' ? 'Cashier Finalizing Payment' : 'Live Order in Progress'}
+                                    </span>
+                                )}
+                                {currentStatus === 'ACTIVE' && (
+                                    <span className="px-3.5 py-1 rounded-full bg-red-500/20 border border-red-500/40 text-red-300 text-xs font-black uppercase tracking-wider flex items-center gap-2">
+                                        <span className="w-2 h-2 rounded-full bg-red-400 animate-ping"></span>
+                                        {isSplitPayment ? 'Scan KHQR for Split Balance' : 'Scan ABA KHQR to Pay'}
+                                    </span>
+                                )}
+                                {currentStatus === 'PAID' && (
+                                    <span className="px-3.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs font-black uppercase tracking-wider flex items-center gap-2">
+                                        <i className="fas fa-check-circle text-emerald-400"></i>
+                                        Payment Verified
+                                    </span>
+                                )}
+                                {currentStatus === 'IDLE' && (
+                                    <span className="px-3 py-1 rounded-full bg-slate-800 border border-slate-700 text-slate-400 text-xs font-bold">
+                                        Ready for Next Customer
+                                    </span>
+                                )}
+                            </div>
+
+                            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                                {audioNeedsTapUnlock && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            warmUpAudioContext();
+                                            PaymentVoiceAnnouncer.unlockAudio();
+                                            setAudioNeedsTapUnlock(false);
+                                            PaymentVoiceAnnouncer.testVoice(voiceLang);
+                                        }}
+                                        className="h-8 sm:h-9 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[11px] flex items-center gap-1.5 animate-pulse shadow-lg"
+                                    >
+                                        <i className="fas fa-volume-up"></i>
+                                        <span>Tap to Enable Voice</span>
+                                    </button>
+                                )}
+
+                                <div className="hidden sm:flex items-center px-2.5 h-8 sm:h-9 rounded-xl bg-slate-800/80 border border-slate-700 font-mono text-xs font-bold text-slate-300">
+                                    {clockStr}
+                                </div>
+
+                                <button
+                                    type="button"
+                                    onClick={() => handleSetVoiceLang(voiceLang === 'km' ? 'en' : 'km', true)}
+                                    className="h-8 sm:h-9 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-black text-slate-200 transition flex items-center gap-1"
+                                    title="Switch payment voice language (Khmer / English)"
+                                >
+                                    <span>{voiceLang === 'km' ? '🇰🇭 KM' : '🇺🇸 EN'}</span>
+                                </button>
+
+                                <button
+                                    type="button"
+                                    onClick={() => setIsMuted(prev => !prev)}
+                                    className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl border flex items-center justify-center transition ${
+                                        isMuted ? 'bg-red-500/15 border-red-500/40 text-red-400' : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-emerald-400'
+                                    }`}
+                                    title={isMuted ? 'Unmute audio & voice' : 'Mute audio & voice'}
+                                >
+                                    <i className={`fas ${isMuted ? 'fa-volume-xmark' : 'fa-volume-high'} text-xs sm:text-sm`}></i>
+                                </button>
+
+                                <button
+                                    type="button"
+                                    onClick={() => setShowInstallModal(true)}
+                                    className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-400 flex items-center justify-center transition"
+                                    title="Install as Kiosk App"
+                                >
+                                    <i className="fas fa-download text-xs sm:text-sm"></i>
+                                </button>
+
+                                <button
+                                    type="button"
+                                    onClick={toggleFullScreen}
+                                    className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 flex items-center justify-center transition"
+                                    title={isFullscreen ? 'Exit Full-Screen' : 'Enter Full-Screen'}
+                                >
+                                    <i className={`fas ${isFullscreen ? 'fa-compress' : 'fa-expand'} text-xs sm:text-sm`}></i>
+                                </button>
+
+                                <button
+                                    type="button"
+                                    onClick={() => setShowSetupModal(true)}
+                                    className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 flex items-center justify-center transition"
+                                    title="Display & Branch Settings"
+                                >
+                                    <i className="fas fa-sliders text-xs sm:text-sm"></i>
+                                </button>
+                            </div>
+                        </div>
+                    </header>
+
+                    {/* MAIN DYNAMIC CONTENT AREA */}
+                    <main className="flex-1 min-h-0 flex flex-col overflow-hidden relative safe-bottom">
+                        {/* STATE 1: LIVE CART ORDER ITEMIZATION SCREEN */}
+                        {currentStatus === 'CART' && (
+                            <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-4 sm:gap-5 p-4 sm:p-6 overflow-hidden animate-fade-scale">
+                                <div className="flex-1 min-h-0 bg-slate-900/80 border border-slate-800 rounded-3xl flex flex-col overflow-hidden shadow-xl">
+                                    <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-900/95 shrink-0">
+                                        <div className="flex items-center gap-3">
+                                            <div className="w-10 h-10 rounded-xl bg-blue-600/20 border border-blue-500/40 text-blue-400 flex items-center justify-center">
+                                                <i className="fas fa-shopping-basket text-lg"></i>
+                                            </div>
+                                            <div>
+                                                <h2 className="text-base sm:text-lg font-black text-white leading-tight">Your Order • បញ្ជីទំនិញ</h2>
+                                                <p className="text-xs text-slate-400">
+                                                    {totalItemQty} {totalItemQty === 1 ? 'item' : 'items'} in cart
+                                                </p>
+                                            </div>
+                                        </div>
+                                        {sessionData?.customerName && (
+                                            <div className="px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-300 text-xs font-bold flex items-center gap-2">
+                                                <i className="fas fa-crown text-amber-400"></i>
+                                                <span className="truncate max-w-[160px]">{sessionData.customerName}</span>
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    <div ref={cartScrollRef} className="flex-1 min-h-0 overflow-y-auto p-4 space-y-2.5 no-scrollbar">
+                                        {cartItems.length > 0 ? (
+                                            cartItems.map((item, idx) => {
+                                                const qty = Number(item.quantity) || 1;
+                                                const unitPrice = Number(item.price) || 0;
+                                                const lineTotal = unitPrice * qty;
+                                                return (
+                                                    <div
+                                                        key={item.productId || item.code || idx}
+                                                        className={`flex items-center justify-between gap-3 p-3.5 rounded-2xl border transition ${
+                                                            idx === cartItems.length - 1
+                                                                ? 'item-row-flash bg-slate-800/80 border-blue-500/40'
+                                                                : 'bg-slate-800/50 border-slate-700/70'
+                                                        }`}
+                                                    >
+                                                        <div className="flex items-center gap-3 min-w-0">
+                                                            <div className="w-9 h-9 rounded-xl bg-slate-900 border border-slate-700 text-blue-400 font-mono font-black text-sm flex items-center justify-center shrink-0">
+                                                                {qty}×
+                                                            </div>
+                                                            <div className="min-w-0">
+                                                                <div className="font-bold text-sm sm:text-base text-white truncate">
+                                                                    {item.name || 'Item'}
+                                                                </div>
+                                                                <div className="text-xs font-mono text-slate-400">
+                                                                    ៛{unitPrice.toLocaleString()} each
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                        <div className="text-right shrink-0">
+                                                            <div className="font-mono font-black text-base sm:text-lg text-emerald-400">
+                                                                ៛{lineTotal.toLocaleString()}
+                                                            </div>
+                                                            <div className="font-mono text-[11px] text-slate-400">
+                                                                ${(lineTotal / resolvedExchangeRate).toFixed(2)}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })
+                                        ) : (
+                                            <div className="h-full flex flex-col items-center justify-center text-slate-500 py-10">
+                                                <i className="fas fa-barcode text-4xl mb-3 opacity-40"></i>
+                                                <p className="text-sm font-semibold">Scanning items...</p>
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+
+                                <div className="w-full lg:w-80 xl:w-96 bg-slate-900/90 border border-slate-800 rounded-3xl p-5 flex flex-col justify-between gap-4 shrink-0 shadow-xl">
+                                    <div className="space-y-4">
+                                        <div className="border-b border-slate-800 pb-3">
+                                            <span className="text-[11px] font-black uppercase tracking-wider text-blue-400 block">Order Summary</span>
+                                            <h3 className="text-lg font-black text-white">សរុបទឹកប្រាក់</h3>
+                                        </div>
+
+                                        <div className="space-y-2.5 text-sm">
+                                            <div className="flex justify-between text-slate-300">
+                                                <span>Subtotal ({totalItemQty} items)</span>
+                                                <span className="font-mono font-bold">៛{subtotalKhr.toLocaleString()}</span>
+                                            </div>
+                                            {discountKhr > 0 && (
+                                                <div className="flex justify-between text-emerald-400">
+                                                    <span>Discount • បញ្ចុះតម្លៃ</span>
+                                                    <span className="font-mono font-bold">-៛{discountKhr.toLocaleString()}</span>
+                                                </div>
+                                            )}
+                                            {voidCreditKhr > 0 && (
+                                                <div className="flex justify-between text-sky-400">
+                                                    <span>Exchange Credit</span>
+                                                    <span className="font-mono font-bold">-៛{voidCreditKhr.toLocaleString()}</span>
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-center space-y-1.5">
+                                            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Total Payable</div>
+                                            <div className="text-3xl sm:text-4xl font-black text-emerald-400 font-mono">
+                                                ៛{amountKhr.toLocaleString()}
+                                            </div>
+                                            <div className="text-base font-mono font-bold text-sky-400">
+                                                ≈ ${amountUsd} USD
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div className="bg-blue-500/10 border border-blue-500/30 rounded-2xl p-3.5 text-center">
+                                        <div className="text-xs font-black text-blue-300 flex items-center justify-center gap-2">
+                                            <i className="fas fa-qrcode text-red-400"></i>
+                                            <span>
+                                                {sessionData?.checkoutStage === 'CASH_PAYMENT'
+                                                    ? 'Finalizing Cash Payment...'
+                                                    : 'KHQR will appear automatically at checkout'}
+                                            </span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* STATE 2: ACTIVE ABA KHQR CHECKOUT SCREEN */}
+                        {currentStatus === 'ACTIVE' && (
+                            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 animate-fade-scale">
+                                <div className="min-h-full w-full flex flex-col lg:flex-row items-center justify-center gap-6">
+                                    <div className="w-full max-w-md lg:w-80 xl:w-96 flex flex-col gap-4 shrink-0">
+                                        <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-5 space-y-4 shadow-xl">
+                                            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                                                <div>
+                                                    <span className="text-[11px] font-black uppercase tracking-wider text-red-400 block">Please Scan to Pay</span>
+                                                    <h2 className="text-lg font-black text-white">ស្កេន QR ដើម្បីបង់ប្រាក់</h2>
+                                                </div>
+                                                <div className={`px-3 py-1.5 rounded-xl font-mono text-xs font-black border flex items-center gap-1.5 ${remainingSec <= 30 ? 'bg-red-500/20 text-red-300 border-red-500/40 animate-pulse' : 'bg-slate-800 text-emerald-400 border-slate-700'}`}>
+                                                    <i className="far fa-clock"></i>
+                                                    <span>{remainingSec > 0 ? `${String(Math.floor(remainingSec / 60)).padStart(2, '0')}:${String(remainingSec % 60).padStart(2, '0')}` : 'EXPIRED'}</span>
+                                                </div>
+                                            </div>
+
+                                            {isSplitPayment && splitCashKhr > 0 && (
+                                                <div className="bg-purple-500/15 border border-purple-500/35 rounded-xl px-3 py-2 text-xs flex items-center justify-between">
+                                                    <span className="text-purple-200 font-bold">Cash Paid: ៛{splitCashKhr.toLocaleString()}</span>
+                                                    <span className="text-sky-300 font-black">KHQR Balance</span>
+                                                </div>
+                                            )}
+
+                                            <div>
+                                                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Tap to Switch QR Currency (KHR / USD)</label>
+                                                <div className="grid grid-cols-2 gap-2 bg-slate-950 p-1.5 rounded-2xl border border-slate-800">
+                                                    <button type="button" onClick={() => setDisplayCurrency('KHR')} className={`py-2.5 rounded-xl text-xs font-black transition ${displayCurrency === 'KHR' ? 'bg-[#004459] text-white shadow-lg border border-sky-400/30' : 'text-slate-400 hover:text-white'}`}>
+                                                        🇰🇭 KHR (៛)
+                                                    </button>
+                                                    <button type="button" onClick={() => setDisplayCurrency('USD')} className={`py-2.5 rounded-xl text-xs font-black transition ${displayCurrency === 'USD' ? 'bg-[#26A9C8] text-white shadow-lg' : 'text-slate-400 hover:text-white'}`}>
+                                                        🇺🇸 USD ($)
+                                                    </button>
+                                                </div>
+                                            </div>
+
+                                            <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-center space-y-1">
+                                                <div className="text-[11px] font-bold uppercase text-slate-400">Amount to Pay ({displayCurrency})</div>
+                                                {displayCurrency === 'KHR' ? (
+                                                    <>
+                                                        <div className="text-3xl sm:text-4xl font-black text-emerald-400 font-mono">៛{amountKhr.toLocaleString()}</div>
+                                                        <div className="text-xs font-mono text-sky-400 font-bold">≈ ${amountUsd} USD</div>
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <div className="text-3xl sm:text-4xl font-black text-sky-400 font-mono">${amountUsd}</div>
+                                                        <div className="text-xs font-mono text-emerald-400 font-bold">≈ ៛{amountKhr.toLocaleString()} KHR</div>
+                                                    </>
+                                                )}
+                                            </div>
+
+                                            {cartItems.length > 0 && (
+                                                <div className="border-t border-slate-800 pt-3">
+                                                    <div className="text-[11px] font-bold uppercase text-slate-400 mb-2 flex justify-between">
+                                                        <span>Order Summary ({totalItemQty} items)</span>
+                                                        {sessionData?.invoiceNo && <span className="font-mono text-slate-500">{sessionData.invoiceNo}</span>}
+                                                    </div>
+                                                    <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1 text-xs">
+                                                        {cartItems.map((item, i) => (
+                                                            <div key={item.productId || i} className="flex justify-between text-slate-300">
+                                                                <span className="truncate pr-2">{item.quantity}× {item.name}</span>
+                                                                <span className="font-mono font-bold text-slate-200 shrink-0">៛{((Number(item.price) || 0) * (Number(item.quantity) || 1)).toLocaleString()}</span>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    {/* Official ABA PAY Standee Card (<1ms Vector SVG QR) */}
+                                    <div className="w-full max-w-[360px] rounded-[26px] overflow-hidden shadow-[0_25px_70px_rgba(0,68,89,0.65)] bg-[#004459] p-[7px] relative select-none border border-[#005a75] shrink-0">
+                                        <div className="bg-white w-full h-full relative pt-5 pb-4 px-5 flex flex-col items-center overflow-hidden rounded-[19px]" style={{ clipPath: 'polygon(20px 0, 100% 0, 100% 100%, 0 100%, 0 20px)' }}>
+                                            <div className="flex items-center justify-center tracking-tight leading-none">
+                                                <span className="text-[32px] font-black text-[#004861] tracking-[0.04em]">ABA</span>
+                                                <span className="inline-block w-[5px] h-[13px] bg-[#D9232E] -mt-4 mx-[3px] rounded-[1px]"></span>
+                                                <span className="text-[32px] font-black text-[#26A9C8] tracking-[0.06em] ml-1">PAY</span>
+                                            </div>
+                                            <div className="text-[13px] italic font-medium text-stone-800 mt-1 mb-2.5 tracking-wide">Scan. Pay. Done.</div>
+
+                                            <div className="mb-2.5 px-3.5 py-1 rounded-full bg-stone-100 border border-stone-200 flex items-center gap-2 shadow-inner">
+                                                {displayCurrency === 'KHR' ? (
+                                                    <>
+                                                        <span className="text-sm font-black text-[#004861]">{amountKhr.toLocaleString()} ៛</span>
+                                                        <span className="text-stone-300">•</span>
+                                                        <span className="text-xs font-bold text-[#26A9C8]">≈ ${amountUsd}</span>
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <span className="text-sm font-black text-[#26A9C8]">${amountUsd}</span>
+                                                        <span className="text-stone-300">•</span>
+                                                        <span className="text-xs font-bold text-[#004861]">≈ {amountKhr.toLocaleString()} ៛</span>
+                                                    </>
+                                                )}
+                                            </div>
+
+                                            <div className="relative my-1 flex flex-col items-center justify-center">
+                                                <div
+                                                    role={activeQrImageUrl ? 'button' : undefined}
+                                                    tabIndex={activeQrImageUrl ? 0 : undefined}
+                                                    onClick={() => activeQrImageUrl && setShowEnlargedQrModal(true)}
+                                                    onKeyDown={(e) => { if (activeQrImageUrl && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setShowEnlargedQrModal(true); } }}
+                                                    className={`relative w-52 h-52 sm:w-56 sm:h-56 flex items-center justify-center bg-white rounded-xl overflow-hidden ${activeQrImageUrl ? 'cursor-pointer transition-transform active:scale-[0.985]' : ''}`}
+                                                >
+                                                    {activeQrImageUrl ? (
+                                                        <>
+                                                            <img
+                                                                src={activeQrImageUrl}
+                                                                alt="ABA KHQR Code"
+                                                                decoding="sync"
+                                                                draggable={false}
+                                                                className="w-52 h-52 sm:w-56 sm:h-56 object-contain"
+                                                            />
+                                                            {baseEmvPayload && (
+                                                                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                                                                    <div className="w-7 h-7 rounded-full bg-white p-[2px] shadow-sm flex items-center justify-center">
+                                                                        <div className="w-full h-full rounded-full bg-[#E1232E] flex items-center justify-center">
+                                                                            <svg viewBox="0 0 36 36" className="w-3.5 h-3.5 text-white">
+                                                                                <rect x="9.5" y="9.5" width="17" height="17" rx="1.5" fill="none" stroke="currentColor" strokeWidth="2.4" />
+                                                                                <rect x="9.5" y="9.5" width="17" height="17" rx="1.5" fill="none" stroke="currentColor" strokeWidth="2.4" transform="rotate(45 18 18)" />
+                                                                                <path d="M20.5 14.8 A 4.2 4.2 0 1 0 20.5 21.2" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+                                                                            </svg>
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+                                                            )}
+                                                        </>
+                                                    ) : (
+                                                        <div className="w-52 h-52 sm:w-56 sm:h-56 rounded-xl border-2 border-dashed border-stone-300 flex flex-col items-center justify-center text-stone-400 p-4 text-center text-xs">
+                                                            <i className="fas fa-qrcode text-3xl mb-2 opacity-40"></i>
+                                                            <span>KHQR Not Configured for Branch</span>
+                                                        </div>
+                                                    )}
+                                                </div>
+
+                                                {activeQrImageUrl && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setShowEnlargedQrModal(true)}
+                                                        className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-stone-100 hover:bg-sky-50 text-[#004861] hover:text-[#26A9C8] border border-stone-200 hover:border-sky-300 text-[11px] font-extrabold tracking-wide transition active:scale-95"
+                                                    >
+                                                        <i className="fas fa-expand-alt text-[10px]"></i>
+                                                        <span>Enlarge QR • ពង្រីក QR</span>
+                                                    </button>
+                                                )}
+                                            </div>
+
+                                            <div className="mt-2 text-center z-10">
+                                                <div className="text-[15px] font-extrabold text-stone-800 tracking-wide uppercase leading-snug">
+                                                    {String(accountName).toUpperCase()}
+                                                </div>
+                                                <div className="text-[10.5px] font-bold text-stone-500 mt-0.5 tracking-wider">MID: {displayMid}</div>
+                                                {(khrAccount || usdAccount) && (
+                                                    <div className="text-[10px] font-mono font-bold text-stone-400 mt-0.5">
+                                                        {displayCurrency === 'USD' ? `USD: ${usdAccount || 'N/A'}` : `KHR: ${khrAccount || 'N/A'}`}
+                                                    </div>
+                                                )}
+                                            </div>
+
+                                            <div className="w-full mt-4 pt-2.5 flex items-end justify-start gap-3 z-10 pr-10 border-t border-stone-100">
+                                                <div className="flex flex-col items-start pr-3 border-r border-stone-300">
+                                                    <span className="text-[7.5px] italic text-stone-500 leading-none mb-0.5">Member of</span>
+                                                    <span className="text-[13px] font-black tracking-wider text-[#E1232E] leading-none">KHQR</span>
+                                                </div>
+                                                <div className="flex flex-col items-start">
+                                                    <span className="text-[7.5px] italic text-stone-500 leading-none mb-0.5">Accepted here</span>
+                                                    <div className="flex items-center gap-1">
+                                                        <div className="h-[17px] px-1.5 rounded-[3px] bg-[#26A9C8] text-white flex items-center justify-center text-[6.5px] font-black tracking-wider">ABA PAY</div>
+                                                        <div className="h-[17px] px-1.5 rounded-[3px] bg-white border border-stone-200 flex items-center justify-center text-[6.5px] font-black italic text-[#1A1F71]">all banks</div>
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            <div className="absolute -bottom-8 -right-8 w-24 h-24 pointer-events-none z-0">
+                                                <div className="w-full h-full rounded-[22px] border-[12px] border-[#D9232E] transform rotate-[18deg] flex items-center justify-center">
+                                                    <div className="w-10 h-10 rounded-[10px] bg-[#D9232E]"></div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {showEnlargedQrModal && activeQrImageUrl && (
+                                    <div
+                                        onClick={() => setShowEnlargedQrModal(false)}
+                                        className="fixed inset-0 z-50 bg-slate-950/92 backdrop-blur-md flex items-center justify-center p-4 safe-screen overflow-y-auto animate-fade-scale"
+                                    >
+                                        <div
+                                            onClick={(e) => e.stopPropagation()}
+                                            className="bg-white text-slate-900 rounded-[28px] max-w-[400px] w-full p-5 sm:p-6 shadow-[0_30px_90px_rgba(0,0,0,0.85)] border-2 border-slate-200 flex flex-col items-center text-center relative my-auto"
+                                        >
+                                            <div className="w-full flex items-center justify-between mb-3">
+                                                <div className="flex items-center gap-2">
+                                                    <span className="px-2.5 py-0.5 rounded-md bg-[#E1232E] text-white text-[11px] font-black tracking-wider">KHQR</span>
+                                                    <span className={`px-2.5 py-0.5 rounded-md font-mono text-xs font-black ${remainingSec <= 30 ? 'bg-red-100 text-red-700 animate-pulse' : 'bg-slate-100 text-slate-700'}`}>
+                                                        {remainingSec > 0 ? `${String(Math.floor(remainingSec / 60)).padStart(2, '0')}:${String(remainingSec % 60).padStart(2, '0')}` : 'EXPIRED'}
+                                                    </span>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setShowEnlargedQrModal(false)}
+                                                    className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center transition active:scale-95"
+                                                >
+                                                    <i className="fas fa-times text-sm"></i>
+                                                </button>
+                                            </div>
+
+                                            <div className="w-full bg-slate-50 border border-slate-200 rounded-2xl p-3 mb-3.5">
+                                                <div className="flex items-center justify-center gap-1.5 mb-1.5">
+                                                    <button type="button" onClick={() => setDisplayCurrency('KHR')} className={`px-3 py-1 rounded-lg text-[11px] font-black transition ${displayCurrency === 'KHR' ? 'bg-[#004459] text-white' : 'bg-white text-slate-500 border border-slate-200'}`}>
+                                                        KHR (៛)
+                                                    </button>
+                                                    <button type="button" onClick={() => setDisplayCurrency('USD')} className={`px-3 py-1 rounded-lg text-[11px] font-black transition ${displayCurrency === 'USD' ? 'bg-[#26A9C8] text-white' : 'bg-white text-slate-500 border border-slate-200'}`}>
+                                                        USD ($)
+                                                    </button>
+                                                </div>
+                                                {displayCurrency === 'KHR' ? (
+                                                    <div className="text-2xl sm:text-3xl font-black text-[#004861] font-mono leading-tight">
+                                                        {amountKhr.toLocaleString()} ៛ <span className="text-xs font-bold text-[#26A9C8]">(≈ ${amountUsd})</span>
+                                                    </div>
+                                                ) : (
+                                                    <div className="text-2xl sm:text-3xl font-black text-[#26A9C8] font-mono leading-tight">
+                                                        ${amountUsd} <span className="text-xs font-bold text-[#004861]">(≈ {amountKhr.toLocaleString()} ៛)</span>
+                                                    </div>
+                                                )}
+                                            </div>
+
+                                            <div className="bg-white p-1.5 rounded-2xl border border-slate-200 shadow-inner flex items-center justify-center">
+                                                <img
+                                                    src={activeQrImageUrl}
+                                                    alt="Enlarged Unobstructed KHQR Code"
+                                                    decoding="sync"
+                                                    draggable={false}
+                                                    className="w-[320px] h-[320px] max-w-[78vw] max-h-[78vw] object-contain block"
+                                                />
+                                            </div>
+
+                                            <div className="mt-3 text-center">
+                                                <div className="text-sm font-black text-slate-900 uppercase tracking-wide">
+                                                    {String(accountName).toUpperCase()}
+                                                </div>
+                                                <div className="text-[11px] font-semibold text-slate-500 mt-0.5">
+                                                    ABA • ACLEDA • Bakong • Wing • Canadia • All KHQR Apps
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        {/* STATE 3: CELEBRATORY PAID / THANK YOU SCREEN */}
+                        {currentStatus === 'PAID' && (
+                            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 animate-fade-scale">
+                                <div className="min-h-full flex items-center justify-center">
+                                    <div className="bg-white text-slate-900 rounded-[2.2rem] max-w-md w-full p-6 sm:p-8 shadow-[0_25px_80px_rgba(16,185,129,0.45)] border-4 border-emerald-400 text-center relative overflow-hidden">
+                                        <div className="relative w-24 h-24 mx-auto mb-4 flex items-center justify-center">
+                                            <div className="absolute inset-0 rounded-full bg-emerald-400/25 animate-ping"></div>
+                                            <div className="relative w-20 h-20 rounded-full bg-gradient-to-br from-emerald-400 to-emerald-600 text-white flex items-center justify-center shadow-lg border-4 border-white">
+                                                <i className="fas fa-check text-4xl"></i>
+                                            </div>
+                                        </div>
+                                        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-black uppercase tracking-widest mb-2">
+                                            <i className="fas fa-shield-check"></i>
+                                            <span>Payment Verified</span>
+                                        </div>
+                                        <h2 className="text-3xl sm:text-4xl font-black text-slate-900 tracking-tight">Thank You! 🙏✨</h2>
+                                        <p className="text-sm font-black text-amber-600 mt-1">សូមអរគុណចំពោះការគាំទ្រ!</p>
+
+                                        <div className="mt-5 bg-slate-50 rounded-2xl p-4 border border-slate-200 text-left space-y-2.5 text-xs sm:text-sm">
+                                            <div className="flex justify-between items-center border-b border-slate-200 pb-2.5">
+                                                <span className="font-bold text-slate-400 uppercase text-[11px]">Amount Paid</span>
+                                                <span className="text-2xl font-black text-emerald-600 font-mono">
+                                                    {sessionData?.amountDisplay || `៛${amountKhr.toLocaleString()}`}
+                                                </span>
+                                            </div>
+                                            {sessionData?.payerDisplay && (
+                                                <div className="flex justify-between items-center">
+                                                    <span className="text-slate-500 font-semibold">Paid By</span>
+                                                    <span className="font-black text-slate-900 truncate max-w-[210px]">{sessionData.payerDisplay}</span>
+                                                </div>
+                                            )}
+                                            {sessionData?.invoiceNo && (
+                                                <div className="flex justify-between items-center">
+                                                    <span className="text-slate-500 font-semibold">Invoice No.</span>
+                                                    <span className="font-mono font-bold text-slate-800">{sessionData.invoiceNo}</span>
+                                                </div>
+                                            )}
+                                            {sessionData?.apv && (
+                                                <div className="flex justify-between items-center">
+                                                    <span className="text-slate-500 font-semibold">ABA APV</span>
+                                                    <span className="font-mono font-black text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded">{sessionData.apv}</span>
+                                                </div>
+                                            )}
+                                        </div>
+
+                                        <button
+                                            type="button"
+                                            onClick={() => PaymentVoiceAnnouncer.announcePayment(sessionData, voiceLang, false)}
+                                            className="mt-4 inline-flex items-center gap-2 px-4 py-2 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-black transition active:scale-95"
+                                        >
+                                            <i className="fas fa-volume-high text-emerald-600"></i>
+                                            <span>{voiceLang === 'km' ? 'ស្តាប់ម្តងទៀត (ខ្មែរ)' : 'Replay Voice (EN)'}</span>
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* STATE 4: IDLE / WELCOME SCREEN */}
+                        {currentStatus === 'IDLE' && (
+                            <div className="flex-1 min-h-0 overflow-y-auto relative animate-fade-scale">
+                                <div className="pointer-events-none absolute inset-0 overflow-hidden">
+                                    <div className="absolute -top-32 -left-32 w-96 h-96 bg-blue-600/10 rounded-full blur-3xl"></div>
+                                    <div className="absolute -bottom-32 -right-32 w-96 h-96 bg-emerald-600/10 rounded-full blur-3xl"></div>
+                                </div>
+                                <div className="min-h-full flex flex-col items-center justify-center p-6 text-center relative z-10">
+                                    <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-[2rem] bg-gradient-to-br from-blue-600 via-indigo-700 to-slate-900 border-2 border-blue-400/40 shadow-2xl flex flex-col items-center justify-center mb-6">
+                                        <i className="fas fa-store text-3xl sm:text-4xl text-white mb-1"></i>
+                                        <span className="text-[9px] font-black uppercase tracking-widest text-emerald-300">WELCOME</span>
+                                    </div>
+
+                                    <h2 className="text-3xl sm:text-5xl font-black text-white tracking-tight mb-2">{resolvedShopName}</h2>
+                                    <p className="text-base sm:text-xl font-bold text-amber-400 mb-2">សូមស្វាគមន៍មកកាន់ហាងយើងខ្ញុំ 🙏</p>
+                                    <p className="text-xs sm:text-sm text-slate-400 max-w-md leading-relaxed">
+                                        Your order items and dynamic ABA KHQR payment code will appear on this screen automatically as the cashier rings up your ticket.
+                                    </p>
+
+                                    <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+                                        <div className="px-4 py-2.5 rounded-2xl bg-slate-900/90 border border-slate-800 flex items-center gap-2.5 text-xs font-bold text-slate-300">
+                                            <i className="fas fa-shopping-basket text-blue-400"></i>
+                                            <span>Live Order Itemization</span>
+                                        </div>
+                                        <div className="px-4 py-2.5 rounded-2xl bg-slate-900/90 border border-slate-800 flex items-center gap-2.5 text-xs font-bold text-slate-300">
+                                            <i className="fas fa-qrcode text-red-400"></i>
+                                            <span>Instant ABA KHQR Checkout</span>
+                                        </div>
+                                        <div className="px-4 py-2.5 rounded-2xl bg-slate-900/90 border border-slate-800 flex items-center gap-2.5 text-xs font-bold text-slate-300">
+                                            <i className="fas fa-crown text-amber-400"></i>
+                                            <span>Loyalty Points Rewards</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                    </main>
+
+                    <InstallAppModal
+                        show={showInstallModal}
+                        onClose={() => setShowInstallModal(false)}
+                        appName={resolvedShopName}
+                    />
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<CustomerDisplayApp />);
+    </script>
+
+    <!-- ========================================================================
+         0ms FAST BOOT ENGINE (IndexedDB Compiled JS Cache — Skips Babel on Repeat Loads)
+         ======================================================================== -->
+    <script>
+    (function () {
+        const DB_NAME = 'SolarisDisplayBootCache_v1';
+        const STORE = 'bundles';
+        const REC_ID = 'khqr_display_compiled';
+
+        const setStatus = (msg) => {
+            const el = document.getElementById('display-boot-status');
+            if (el) el.textContent = msg;
+        };
+
+        const hashSource = (str) => {
+            let h1 = 0x811c9dc5, h2 = 0x01000193;
+            for (let i = 0; i < str.length; i++) {
+                const c = str.charCodeAt(i);
+                h1 ^= c; h1 = Math.imul(h1, 0x01000193);
+                h2 ^= (c + (i & 255)); h2 = Math.imul(h2, 0x85ebca6b);
+            }
+            return 'd1_' + str.length + '_' + (h1 >>> 0).toString(36) + '_' + (h2 >>> 0).toString(36);
+        };
+
+        const openDB = () => new Promise((resolve) => {
+            if (typeof indexedDB === 'undefined') { resolve(null); return; }
+            let done = false;
+            const fin = (v) => { if (!done) { done = true; resolve(v); } };
+            const t = setTimeout(() => fin(null), 1200);
+            try {
+                const req = indexedDB.open(DB_NAME, 1);
+                req.onupgradeneeded = (e) => {
+                    if (!e.target.result.objectStoreNames.contains(STORE)) e.target.result.createObjectStore(STORE, { keyPath: 'id' });
+                };
+                req.onsuccess = (e) => { clearTimeout(t); fin(e.target.result); };
+                req.onerror = () => { clearTimeout(t); fin(null); };
+            } catch (e) { clearTimeout(t); fin(null); }
+        });
+
+        const readCache = async (key) => {
+            const idb = await openDB();
+            if (!idb) return null;
+            return new Promise((resolve) => {
+                let done = false;
+                const fin = (v) => { if (!done) { done = true; resolve(v); } };
+                const t = setTimeout(() => fin(null), 1200);
+                try {
+                    const req = idb.transaction(STORE, 'readonly').objectStore(STORE).get(REC_ID);
+                    req.onsuccess = () => { clearTimeout(t); const r = req.result; fin(r && r.key === key && r.code ? r.code : null); };
+                    req.onerror = () => { clearTimeout(t); fin(null); };
+                } catch (e) { clearTimeout(t); fin(null); }
+            });
+        };
+
+        const writeCache = async (key, code) => {
+            const idb = await openDB();
+            if (!idb) return;
+            try { idb.transaction(STORE, 'readwrite').objectStore(STORE).put({ id: REC_ID, key, code, updatedAt: Date.now() }); } catch (e) {}
+        };
+
+        const runCompiled = (code) => {
+            const s = document.createElement('script');
+            s.textContent = code;
+            document.body.appendChild(s);
+        };
+
+        const boot = async () => {
+            try {
+                const srcEl = document.getElementById('display-app-jsx');
+                const raw = srcEl ? (srcEl.textContent || '') : '';
+                const key = hashSource(raw);
+
+                if (!window.React) {
+                    await window.SolarisDisplayLoader.loadScriptWithFallback([
+                        'https://cdn.jsdelivr.net/npm/react@18.2.0/umd/react.production.min.js'
+                    ], () => !!window.React);
+                }
+                if (!window.ReactDOM) {
+                    await window.SolarisDisplayLoader.loadScriptWithFallback([
+                        'https://cdn.jsdelivr.net/npm/react-dom@18.2.0/umd/react-dom.production.min.js'
+                    ], () => !!window.ReactDOM);
+                }
+
+                const cached = await readCache(key);
+                if (cached) {
+                    setStatus('Launching Customer Display...');
+                    runCompiled(cached);
+                    return;
+                }
+
+                setStatus('First-time setup • Optimizing display...');
+                await window.SolarisDisplayLoader.loadScriptWithFallback([
+                    'https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.24.7/babel.min.js',
+                    'https://cdn.jsdelivr.net/npm/@babel/standalone@7.24.7/babel.min.js'
+                ], () => !!(window.Babel && window.Babel.transform), 20000);
+
+                const out = window.Babel.transform(raw, { presets: ['react'], compact: true, comments: false });
+                if (out && out.code) {
+                    writeCache(key, out.code);
+                    runCompiled(out.code);
+                }
+            } catch (err) {
+                setStatus('Startup interrupted — please reload');
+            }
+        };
+
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', boot, { once: true });
+        } else {
+            boot();
+        }
+    })();
+    </script>
+</body>
+</html>
