@@ -14,6 +14,8 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="Solaris Store">
     <meta name="application-name" content="Solaris Store">
+    <link rel="icon" type="image/jpeg" href="https://i.imgur.com/MDriOG9.jpeg">
+    <link rel="apple-touch-icon" href="https://i.imgur.com/MDriOG9.jpeg">
 
     <!-- Edge Preconnects -->
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
@@ -34,6 +36,7 @@
     <script>
         (function () {
             const ua = navigator.userAgent || '';
+            const APP_LOGO_URL = 'https://i.imgur.com/MDriOG9.jpeg';
             const listeners = new Set();
             const scheduleIdle = (fn, fallbackMs) => ('requestIdleCallback' in window)
                 ? requestIdleCallback(fn, { timeout: fallbackMs + 1000 })
@@ -50,7 +53,7 @@
                 isInIframe: (() => { try { return window.self !== window.top; } catch (e) { return true; } })(),
                 manifestReady: false,
                 swRegistered: false,
-                appIconDataUrl: ''
+                appIconDataUrl: APP_LOGO_URL
             };
 
             const notify = () => {
@@ -69,12 +72,25 @@
                 init(appName) {
                     const cleanName = String(appName || 'Solaris Store').trim();
                     document.title = `${cleanName} — Online Store & Omnichannel Platform`;
+                    state.appIconDataUrl = APP_LOGO_URL;
                     scheduleIdle(() => {
                         try {
                             const letter = cleanName.charAt(0).toUpperCase() || 'S';
                             const svgIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2563eb"/><stop offset="100%" stop-color="#0f172a"/></linearGradient></defs><rect width="192" height="192" rx="44" fill="url(#g)"/><text x="96" y="122" font-family="Inter,system-ui,sans-serif" font-size="92" font-weight="900" fill="#ffffff" text-anchor="middle">${letter}</text></svg>`;
-                            const iconUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgIcon)}`;
-                            state.appIconDataUrl = iconUrl;
+                            const fallbackSvgUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgIcon)}`;
+
+                            const ensureHeadIcon = (rel, type) => {
+                                let el = document.querySelector(`link[rel="${rel}"]`);
+                                if (!el) {
+                                    el = document.createElement('link');
+                                    el.rel = rel;
+                                    if (type) el.type = type;
+                                    document.head.appendChild(el);
+                                }
+                                el.href = APP_LOGO_URL;
+                            };
+                            ensureHeadIcon('icon', 'image/jpeg');
+                            ensureHeadIcon('apple-touch-icon', '');
 
                             const manifest = {
                                 name: cleanName,
@@ -84,8 +100,9 @@
                                 background_color: '#f8fafc',
                                 theme_color: '#f8fafc',
                                 icons: [
-                                    { src: iconUrl, sizes: '192x192', type: 'image/svg+xml', purpose: 'any maskable' },
-                                    { src: iconUrl, sizes: '512x512', type: 'image/svg+xml', purpose: 'any maskable' }
+                                    { src: APP_LOGO_URL, sizes: '192x192', type: 'image/jpeg', purpose: 'any maskable' },
+                                    { src: APP_LOGO_URL, sizes: '512x512', type: 'image/jpeg', purpose: 'any maskable' },
+                                    { src: fallbackSvgUrl, sizes: '192x192', type: 'image/svg+xml', purpose: 'any' }
                                 ]
                             };
                             const manifestUrl = URL.createObjectURL(new Blob([JSON.stringify(manifest)], { type: 'application/manifest+json' }));
@@ -304,7 +321,7 @@
                     }
                     h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
                     h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-                    return `v99m5_react_${str.length}_${(h2 >>> 0).toString(16)}${(h1 >>> 0).toString(16)}`;
+                    return `v99n2_react_${str.length}_${(h2 >>> 0).toString(16)}${(h1 >>> 0).toString(16)}`;
                 },
 
                 async _readCompiledCache(key) {
@@ -574,6 +591,12 @@
 <body class="bg-slate-50 text-slate-900 overflow-x-hidden selection:bg-blue-600 selection:text-white">
     <!-- Minimal Centered Circular Percentage Boot Overlay -->
     <div id="solaris-boot-overlay" class="solaris-boot-overlay">
+        <img
+            src="https://i.imgur.com/MDriOG9.jpeg"
+            alt="Store Logo"
+            onerror="this.style.display='none'"
+            style="width:68px;height:68px;border-radius:18px;object-fit:cover;box-shadow:0 10px 25px rgba(15,23,42,0.14);border:2px solid #ffffff;background:#ffffff;"
+        />
         <div class="solaris-cycle-ring" role="progressbar" aria-label="Application loading progress">
             <svg viewBox="0 0 64 64" class="solaris-cycle-svg" id="solaris-boot-svg">
                 <defs>
@@ -601,6 +624,8 @@
     // =========================================================================
     // 1. CONFIGURATION & CONSTANTS
     // =========================================================================
+    const SOLARIS_APP_LOGO_URL = 'https://i.imgur.com/MDriOG9.jpeg';
+
     const SOLARIS_FIREBASE_CONFIG = {
          apiKey: "AIzaSyBamL7vk9oq4_lxIFgtTHtLrLMabne3b4A",
   authDomain: "pos2027-0101.firebaseapp.com",
@@ -1648,6 +1673,31 @@
                     );
                 })}
             </div>
+        );
+    });
+
+    const BrandLogo = memo(({
+        sizeClass = 'w-9 h-9 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl',
+        fallbackIcon = 'fa-store',
+        fallbackClass = 'bg-blue-600/15 text-blue-600',
+        alt = 'Store Logo',
+        borderClass = 'border border-white/25 shadow-sm'
+    }) => {
+        const [failed, setFailed] = useState(false);
+        if (failed) {
+            return (
+                <div className={`${sizeClass} ${fallbackClass} flex items-center justify-center shrink-0`}>
+                    <i className={`fas ${fallbackIcon}`}></i>
+                </div>
+            );
+        }
+        return (
+            <img
+                src={SOLARIS_APP_LOGO_URL}
+                alt={alt}
+                onError={() => setFailed(true)}
+                className={`${sizeClass} object-cover shrink-0 bg-white ${borderClass}`}
+            />
         );
     });
 
@@ -3187,9 +3237,12 @@
                             {/* Top Row (Mobile/Tablet) / Left Brand with Integrated Live Connection Status (Desktop) */}
                             <div className="flex items-center justify-start gap-2.5 w-full min-w-0">
                                 <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-                                    <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl bg-white/15 backdrop-blur border border-white/20 flex items-center justify-center shrink-0 shadow-sm">
-                                        <i className={`fas ${greetingMeta.icon} ${greetingMeta.iconColor} text-sm sm:text-base`}></i>
-                                    </div>
+                                    <BrandLogo
+                                        sizeClass="w-9 h-9 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl"
+                                        fallbackIcon={`${greetingMeta.icon} ${greetingMeta.iconColor} text-sm sm:text-base`}
+                                        fallbackClass="bg-white/15 backdrop-blur border border-white/20 shadow-sm"
+                                        alt={appName || activeShopName || 'Store Logo'}
+                                    />
                                     <div className="min-w-0">
                                         <div className="text-[11px] sm:text-xs font-bold text-white/80 leading-tight truncate">
                                             {greetingMeta.label}
@@ -10843,9 +10896,12 @@
                                     className="flex items-center gap-2.5 sm:gap-3 min-w-0"
                                     title={`${appName} • ${statusBadgeMeta.text}`}
                                 >
-                                    <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl bg-white/15 backdrop-blur border border-white/20 flex items-center justify-center shrink-0 shadow-sm">
-                                        <i className={`fas ${greetingMeta.icon} ${greetingMeta.iconColor} text-sm sm:text-base`}></i>
-                                    </div>
+                                    <BrandLogo
+                                        sizeClass="w-9 h-9 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl"
+                                        fallbackIcon={`${greetingMeta.icon} ${greetingMeta.iconColor} text-sm sm:text-base`}
+                                        fallbackClass="bg-white/15 backdrop-blur border border-white/20 shadow-sm"
+                                        alt={appName}
+                                    />
                                     <div className="min-w-0">
                                         <div className="text-[11px] sm:text-xs font-bold text-white/80 leading-tight truncate">
                                             {greetingMeta.label}
@@ -11536,10 +11592,14 @@
                         <div className="space-y-4">
                             {authMode !== 'employee' || !employeeProfile ? (
                                 <div className={`max-w-md mx-auto p-6 rounded-3xl border space-y-4 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-                                    <div className="text-center space-y-1">
-                                        <div className="w-12 h-12 rounded-2xl bg-blue-600/15 text-blue-600 flex items-center justify-center mx-auto">
-                                            <i className="fas fa-user-shield text-xl"></i>
-                                        </div>
+                                    <div className="text-center space-y-1.5">
+                                        <BrandLogo
+                                            sizeClass="w-14 h-14 rounded-2xl mx-auto"
+                                            fallbackIcon="fa-user-shield text-xl"
+                                            fallbackClass="bg-blue-600/15 text-blue-600"
+                                            alt={appName}
+                                            borderClass="border border-slate-200/80 dark:border-slate-700 shadow-md"
+                                        />
                                         <h2 className="font-black text-base">POS Back Office Login</h2>
                                         <p className="text-xs opacity-65">Sign in with your authorized employee account.</p>
                                     </div>
@@ -12645,24 +12705,35 @@
                     )}
                 </main>
 
-                {/* Subtle Footer with POS Staff Access */}
-                <footer className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 pb-24 md:pb-6 pt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] opacity-65">
-                    <span>© {new Date().getFullYear()} {appName} • Live Branch Commerce</span>
-                    <button
-                        type="button"
-                        onClick={() => {
-                            if (authMode === 'employee' && employeeProfile) {
-                                setActiveView(activeView === 'pos_queue' ? 'store' : 'pos_queue');
-                            } else {
-                                setLoginError('');
-                                setShowStaffLoginModal(true);
-                            }
-                        }}
-                        className="inline-flex items-center gap-1.5 font-bold hover:text-blue-600 transition"
-                    >
-                        <i className="fas fa-user-shield text-[10px]"></i>
-                        <span>{authMode === 'employee' && employeeProfile ? (activeView === 'pos_queue' ? 'Back to Storefront' : 'POS Back Office') : 'Staff Login'}</span>
-                    </button>
+                {/* Subtle Centered Footer (Click Copyright Year 2027 for POS Back Office Access) */}
+                <footer className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 pb-24 md:pb-6 pt-2 flex items-center justify-center text-center text-[11px] opacity-65">
+                    <span className="inline-flex items-center justify-center gap-2 flex-wrap">
+                        <BrandLogo
+                            sizeClass="w-5 h-5 rounded-md"
+                            fallbackIcon="fa-store text-[10px]"
+                            alt={appName}
+                            borderClass="border border-slate-300/60 dark:border-slate-700"
+                        />
+                        <span>
+                            ©{' '}
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    if (authMode === 'employee' && employeeProfile) {
+                                        setActiveView(activeView === 'pos_queue' ? 'store' : 'pos_queue');
+                                    } else {
+                                        setLoginError('');
+                                        setShowStaffLoginModal(true);
+                                    }
+                                }}
+                                aria-label="Copyright 2027"
+                                className="inline p-0 m-0 bg-transparent border-0 font-inherit text-inherit cursor-pointer hover:underline focus:outline-none"
+                            >
+                                2027
+                            </button>{' '}
+                            {appName} • Live Branch Commerce
+                        </span>
+                    </span>
                 </footer>
 
                 {/* Mobile Sticky Bottom Bar (Catalog / Ticket Cart / Instant Checkout) */}
@@ -12781,9 +12852,13 @@
                 <ModalShell open={Boolean(loginAlertProduct)} onClose={handleCloseLoginAlert} dark={dark} maxWidth="sm:max-w-sm">
                     {loginAlertProduct && (
                         <div className="space-y-4 text-center">
-                            <div className="w-12 h-12 rounded-2xl bg-blue-600/15 text-blue-600 flex items-center justify-center mx-auto">
-                                <i className="fas fa-user-lock text-xl"></i>
-                            </div>
+                            <BrandLogo
+                                sizeClass="w-14 h-14 rounded-2xl mx-auto"
+                                fallbackIcon="fa-user-lock text-xl"
+                                fallbackClass="bg-blue-600/15 text-blue-600"
+                                alt={appName}
+                                borderClass="border border-slate-200/80 dark:border-slate-700 shadow-md"
+                            />
                             <div className="space-y-1">
                                 <h3 className="font-black text-base">Sign In to Order</h3>
                                 <p className="text-xs opacity-75">
@@ -12805,10 +12880,18 @@
                 {/* Customer Authentication & Profile Modal */}
                 <ModalShell open={showCustomerAuthModal} onClose={closeCustomerAuth} dark={dark} maxWidth="sm:max-w-md">
                     <div className="flex items-center justify-between gap-2">
-                        <h3 className="font-black text-base">
-                            {customerAuthTab === 'profile' ? 'Customer Profile' : customerAuthTab === 'register' ? 'Create Account' : 'Customer Sign In'}
-                        </h3>
-                        <button type="button" onClick={closeCustomerAuth} className="w-8 h-8 rounded-xl bg-slate-500/10 flex items-center justify-center">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                            <BrandLogo
+                                sizeClass="w-8 h-8 rounded-xl"
+                                fallbackIcon="fa-user text-xs"
+                                alt={appName}
+                                borderClass="border border-slate-200/80 dark:border-slate-700 shadow-xs"
+                            />
+                            <h3 className="font-black text-base truncate">
+                                {customerAuthTab === 'profile' ? 'Customer Profile' : customerAuthTab === 'register' ? 'Create Account' : 'Customer Sign In'}
+                            </h3>
+                        </div>
+                        <button type="button" onClick={closeCustomerAuth} className="w-8 h-8 rounded-xl bg-slate-500/10 flex items-center justify-center shrink-0">
                             <i className="fas fa-times text-xs"></i>
                         </button>
                     </div>
@@ -12983,9 +13066,17 @@
 
                 {/* POS Staff Login Modal */}
                 <ModalShell open={showStaffLoginModal} onClose={() => setShowStaffLoginModal(false)} dark={dark} maxWidth="sm:max-w-sm">
-                    <div className="flex items-center justify-between">
-                        <h3 className="font-black text-base">POS Staff Sign In</h3>
-                        <button type="button" onClick={() => setShowStaffLoginModal(false)} className="w-8 h-8 rounded-xl bg-slate-500/10 flex items-center justify-center">
+                    <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                            <BrandLogo
+                                sizeClass="w-8 h-8 rounded-xl"
+                                fallbackIcon="fa-user-shield text-xs"
+                                alt={appName}
+                                borderClass="border border-slate-200/80 dark:border-slate-700 shadow-xs"
+                            />
+                            <h3 className="font-black text-base truncate">POS Staff Sign In</h3>
+                        </div>
+                        <button type="button" onClick={() => setShowStaffLoginModal(false)} className="w-8 h-8 rounded-xl bg-slate-500/10 flex items-center justify-center shrink-0">
                             <i className="fas fa-times text-xs"></i>
                         </button>
                     </div>
@@ -13123,11 +13214,13 @@
                 <ModalShell open={showInstallModal} onClose={() => setShowInstallModal(false)} dark={dark}>
                     <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
-                            {pwaState.appIconDataUrl ? (
-                                <img src={pwaState.appIconDataUrl} alt={appName} className="w-11 h-11 rounded-2xl shadow-md border border-slate-200/50 shrink-0" />
-                            ) : (
-                                <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-700 text-white flex items-center justify-center shrink-0 shadow-md"><i className="fas fa-mobile-screen-button text-lg"></i></div>
-                            )}
+                            <BrandLogo
+                                sizeClass="w-12 h-12 rounded-2xl"
+                                fallbackIcon="fa-mobile-screen-button text-lg"
+                                fallbackClass="bg-gradient-to-br from-blue-600 to-indigo-700 text-white shadow-md"
+                                alt={appName}
+                                borderClass="border border-slate-200/70 dark:border-slate-700 shadow-md"
+                            />
                             <div className="min-w-0">
                                 <h3 className="font-black text-base leading-tight truncate">Install {appName}</h3>
                                 <div className="text-[11px] opacity-65">Add to Home Screen for instant app launch</div>
