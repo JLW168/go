@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JLW App Center</title>
+    
+    <!-- PWA Manifest Link -->
+    <link rel="manifest" href="./manifest.json">
+    <meta name="theme-color" content="#0f172a">
+    
+    <!-- iOS Specific Meta Tags -->
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <!-- Ensures correct name on Home Screen -->
+    <meta name="apple-mobile-web-app-title" content="Mrg Center">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    
+    <!-- Custom Apple Touch Icon -->
+    <link rel="apple-touch-icon" href="https://i.imgur.com/pXIH89h.jpeg">
+    <link rel="icon" type="image/png" href="https://i.imgur.com/pXIH89h.jpeg">
+
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Google Fonts: Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    
+    <style>
+        /* Base styles for the body in dark theme */
+        body {
+            font-family: "Inter", sans-serif;
+            background-color: #0f172a; /* slate-900 */
+            color: #cbd5e1; /* slate-300 */
+        }
+
+        /* Active navigation item styling */
+        .nav-item.active {
+            color: #3b82f6; /* blue-500 */
+            transform: translateY(-3px);
+        }
+        .nav-item.active .nav-text {
+            font-weight: 600;
+        }
+
+        /* Transition for nav items */
+        .nav-item {
+            transition: color 0.2s ease-in-out, transform 0.2s ease-in-out;
+        }
+        .nav-item:hover {
+            color: #f1f5f9; /* slate-100 */
+        }
+
+        /* Hide scrollbars on the iframe container */
+        .app-view iframe {
+            -ms-overflow-style: none;  /* IE and Edge */
+            scrollbar-width: none;  /* Firefox */
+        }
+        .app-view iframe::-webkit-scrollbar {
+            display: none; /* Chrome, Safari, and Opera */
+        }
+        
+        /* Full-screen app container */
+        .app-container {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            background-color: #0f172a; /* slate-900 */
+        }
+        
+        /* Loading spinner animation */
+        .spinner {
+            border: 4px solid rgba(255, 255, 255, 0.3);
+            border-radius: 50%;
+            border-top: 4px solid #3b82f6; /* blue-500 */
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        /* Media query for larger screens */
+        @media (min-width: 768px) {
+            .app-container {
+                max-width: 100vw;
+                max-height: 100vh;
+                margin: 0;
+                border-radius: 0;
+                box-shadow: none;
+            }
+        }
+    </style>
+</head>
+<body class="h-full bg-slate-900 flex items-center justify-center p-0">
+
+    <div class="app-container">
+        <!-- Main Content Area -->
+        <main class="flex-grow relative">
+            <!-- Home Screen -->
+            <div id="home-view" class="app-view absolute inset-0 p-4 sm:p-6 flex flex-col items-center justify-center text-center overflow-y-auto">
+                <div class="max-w-md bg-slate-800/50 border border-slate-700 rounded-lg shadow-lg p-8">
+                    <!-- Updated home screen logo to match icons -->
+                    <img src="https://i.imgur.com/pXIH89h.jpeg" alt="JLW App Center Logo" class="w-40 h-40 object-cover rounded-3xl mx-auto mb-5 shadow-lg">
+                    <h2 class="text-2xl font-extrabold text-slate-100 mb-2">JLW Mrg App Center</h2>
+                    <p class="text-base text-slate-300">សូមស្វាគមន៍មកកាន់មជ្ឈមណ្ឌលកម្មវិធី! នៅទីនេះ អ្នកនឹងឃើញបន្តំនៃកម្មវិធីជាច្រើន​ដូចជារ​ កម្មីការគ្រប់គ្រងលំហូរសាច់ប្រាក់​ កម្មវិធីបញ្ជាទិញទំនិញ ប្រព័ន្ធគ្រប់គ្រងធនធានមនុស្ស​​​ កម្មវីធីរបាការណ៍សម្រាប់បុគ្គិលគិតលុយ​ និងកម្មវីធីការតាមដានការងារប្រចាំថ្ងៃ។ សូមប្រើកម្មវិធីនីមួយៗ និងធ្វើឱ្យលំហូរការងាររបស់អ្នកកាន់តែមានប្រសិទ្ធភាព​និង​ទំនួលខុសត្រូវខ្ពស់​。</p>
+                </div>
+            </div>
+
+            <!-- Application Views -->
+            <div id="app1-view" class="app-view hidden absolute inset-0 flex items-center justify-center text-slate-400">
+                <div class="loading-container text-center">
+                    <div class="spinner mx-auto mb-4"></div>
+                    <p class="text-lg">Loading CashFlow...</p>
+                </div>
+                <iframe data-src="https://jlw168.github.io/App-Center/CashFlow.html" frameborder="0" class="w-full h-full hidden" title="CashFlow Manager Application"></iframe>
+            </div>
+
+            <div id="app2-view" class="app-view hidden absolute inset-0 flex items-center justify-center text-slate-400">
+                <div class="loading-container text-center">
+                    <div class="spinner mx-auto mb-4"></div>
+                    <p class="text-lg">Loading PO...</p>
+                </div>
+                <iframe data-src="https://jlw168.github.io/POS/" frameborder="0" class="w-full h-full hidden" title="Purchase Order Application"></iframe>
+            </div>
+
+            <div id="app3-view" class="app-view hidden absolute inset-0 flex items-center justify-center text-slate-400">
+                <div class="loading-container text-center">
+                    <div class="spinner mx-auto mb-4"></div>
+                    <p class="text-lg">Loading HR System...</p>
+                </div>
+                <iframe data-src="https://jlw168.github.io/App-Center/SmartHRsystem.html" frameborder="0" class="w-full h-full hidden" title="HR Management System Application"></iframe>
+            </div>
+
+            <!-- Solaris Cafe (SLR) App View -->
+            <div id="app7-view" class="app-view hidden absolute inset-0 flex items-center justify-center text-slate-400">
+                <div class="loading-container text-center">
+                    <div class="spinner mx-auto mb-4"></div>
+                    <p class="text-lg">Loading Solaris Cafe...</p>
+                </div>
+                <iframe data-src="https://jlw168.github.io/App-Center/SLR.html" frameborder="0" class="w-full h-full hidden" title="Solaris Cafe Application"></iframe>
+            </div>
+
+            <div id="app6-view" class="app-view hidden absolute inset-0 flex items-center justify-center text-slate-400">
+                <div class="loading-container text-center">
+                    <div class="spinner mx-auto mb-4"></div>
+                    <p class="text-lg">Loading VAT...</p>
+                </div>
+                <iframe data-src="https://jlw168.github.io/App-Center/VAT-gov.html" frameborder="0" class="w-full h-full hidden" title="VAT Application"></iframe>
+            </div>
+        </main>
+
+        <!-- Bottom Navigation Bar -->
+        <nav class="bg-slate-800/50 p-1 flex-shrink-0 border-t border-slate-700">
+            <ul class="flex justify-around items-center h-14">
+                <li><a href="#" class="nav-item flex flex-col items-center p-1 text-slate-400" data-target="home-view"><svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L1 12h3v8h6v-6h4v6h6v-8h3L12 2z"></path></svg><span class="text-xs font-medium nav-text">Home</span></a></li>
+                <li><a href="#" class="nav-item flex flex-col items-center p-1 text-slate-400" data-target="app1-view"><svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M3,6H21V18H3V6M12,9A3,3 0 0,1 15,12A3,3 0 0,1 12,15A3,3 0 0,1 9,12A3,3 0 0,1 12,9M2,4A2,2 0 0,1 4,2H20A2,2 0 0,1 22,4V20A2,2 0 0,1 20,22H4A2,2 0 0,1 2,20V4Z"></path></svg><span class="text-xs font-medium nav-text">CashFlow</span></a></li>
+                <li><a href="#" class="nav-item flex flex-col items-center p-1 text-slate-400" data-target="app2-view"><svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M19 3H5c-1.11 0-2 .89-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5a2 2 0 0 0-2-2m-2 14H7v-2h10v2m0-4H7v-2h10v2m0-4H7V7h10v2Z"/></svg><span class="text-xs font-medium nav-text">PO</span></a></li>
+                <li><a href="#" class="nav-item flex flex-col items-center p-1 text-slate-400" data-target="app3-view"><svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M12,5A3,3 0 0,1 15,8A3,3 0 0,1 12,11A3,3 0 0,1 9,8A3,3 0 0,1 12,5M12,19.2C9.5,19.2 7.29,17.92 6,16C6,14 10,12.9 12,12.9C14,12.9 18,14 18,16C16.71,17.92 14.5,19.2 12,19.2Z"/></svg><span class="text-xs font-medium nav-text">HR</span></a></li>
+                
+                <!-- Solaris Cafe (SLR) Nav Item - Placed perfectly between HR (app3) and VAT (app6) -->
+                <li><a href="#" class="nav-item flex flex-col items-center p-1 text-slate-400" data-target="app7-view"><svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M2,21H20V19H2V21M20,8H18V5H20V8M20,3H4v10A4,4 0 0,0 8,17H14A4,4 0 0,0 18,13V10H20A2,2 0 0,0 22,8V5A2,2 0 0,0 20,3M16,13A2,2 0 0,1 14,15H8A2,2 0 0,1 6,13V5H16V13Z"/></svg><span class="text-xs font-medium nav-text">SLR</span></a></li>
+                
+                <li><a href="#" class="nav-item flex flex-col items-center p-1 text-slate-400" data-target="app6-view"><svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm0 2v4h10V4H7zm3 6h4v2h-4v-2zm-3 4h4v2H7v-2zm0 4h4v2H7v-2zm6-4h4v6h-4v-6z"/></svg><span class="text-xs font-medium nav-text">VAT</span></a></li>
+            </ul>
+        </nav>
+    </div>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', () => {
+            const navItems = document.querySelectorAll('.nav-item');
+            const appViews = document.querySelectorAll('.app-view');
+
+            const handleNavClick = (event) => {
+                event.preventDefault();
+                const clickedItem = event.currentTarget;
+                const targetId = clickedItem.dataset.target;
+
+                navItems.forEach(item => item.classList.remove('active'));
+                clickedItem.classList.add('active');
+                
+                appViews.forEach(view => {
+                    view.classList.add('hidden');
+                });
+
+                const targetView = document.getElementById(targetId);
+                if (targetView) {
+                    targetView.classList.remove('hidden');
+
+                    const iframe = targetView.querySelector('iframe');
+                    const loadingContainer = targetView.querySelector('.loading-container');
+
+                    if (iframe && !iframe.src) {
+                        if (loadingContainer) loadingContainer.classList.remove('hidden');
+                        iframe.classList.add('hidden');
+
+                        iframe.onload = () => {
+                            if (loadingContainer) loadingContainer.classList.add('hidden');
+                            iframe.classList.remove('hidden');
+                        };
+                        
+                        iframe.src = iframe.dataset.src;
+                    }
+                }
+            };
+
+            navItems.forEach(item => {
+                item.addEventListener('click', handleNavClick);
+            });
+
+            document.querySelector('.nav-item[data-target="home-view"]').click();
+        });
+    </script>
+</body>
+</html>
