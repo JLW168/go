@@ -2400,6 +2400,8 @@
         const itemCount = (order.items || []).reduce((sum, it) => sum + (Number(it.quantity) || 1), 0);
         const orderNote = String(order.notes || '').trim();
         const deliveryAddr = String(order.deliveryAddress || '').trim();
+        const uniqueOffsetKhr = Math.max(0, Math.round(Number(order.khqrUniqueOffsetKHR) || 0));
+        const otherDiscountKhr = Math.max(0, Math.round((Number(order.discountKHR) || 0) - uniqueOffsetKhr));
 
         return (
             <ModalShell open={Boolean(order)} onClose={onClose} dark={dark} maxWidth="sm:max-w-md">
@@ -2571,10 +2573,19 @@
                                     <span>+{formatKHR(order.deliveryFeeKHR)}</span>
                                 </div>
                             )}
-                            {Number(order.discountKHR) > 0 && (
+                            {otherDiscountKhr > 0 && (
                                 <div className="flex justify-between text-[11px] text-emerald-600 font-semibold">
                                     <span>Discount</span>
-                                    <span>-{formatKHR(order.discountKHR)}</span>
+                                    <span>-{formatKHR(otherDiscountKhr)}</span>
+                                </div>
+                            )}
+                            {uniqueOffsetKhr > 0 && (
+                                <div className="flex justify-between text-[11px] text-emerald-600 dark:text-emerald-400 font-bold">
+                                    <span className="flex items-center gap-1">
+                                        <i className="fas fa-bolt text-[9px]"></i>
+                                        <span>KHQR Unique-Match Discount</span>
+                                    </span>
+                                    <span className="tabular-nums">-{formatKHR(uniqueOffsetKhr)}</span>
                                 </div>
                             )}
                             <div className="flex items-baseline justify-between pt-1">
@@ -4533,6 +4544,7 @@
                 inMemoryAbaPayments: new Map(),
                 processedTrxIdsMemory: initialClaimedTrxSet,
                 activeKhqrIntents: new Map(),
+                _claimingTrxIds: new Set(),
                 _subscribers: new Set(),
                 _firestoreUnsub: null,
                 _idleDisconnectTimer: null,
@@ -4549,66 +4561,67 @@
                             ...existing,
                             ...normalized,
                             claimedByOrderId: existing.claimedByOrderId || normalized.claimedByOrderId || null,
-                            claimedByInvoiceNo: existing.claimedByInvoiceNo || normalized.claimedByInvoiceNo || null
+                            claimedByInvoiceNo: existing.claimedByInvoiceNo || normalized.claimedByInvoiceNo || null,
+                            parsedAba: {
+                                ...(existing.parsedAba || {}),
+                                ...(normalized.parsedAba || {})
+                            }
                         }
                         : normalized;
 
-                    this.inMemoryAbaPayments.set(trxId, merged);
-
-                    // Enforce lightweight client ring-buffer cap
-                    if (this.inMemoryAbaPayments.size > MAX_CLIENT_MEMORY_PAYMENTS) {
-                        const oldestKeys = Array.from(this.inMemoryAbaPayments.entries())
-                            .sort((a, b) => (Number(a[1].date) || 0) - (Number(b[1].date) || 0))
-                            .slice(0, this.inMemoryAbaPayments.size - MAX_CLIENT_MEMORY_PAYMENTS)
-                            .map(([k]) => k);
-                        oldestKeys.forEach((k) => this.inMemoryAbaPayments.delete(k));
+                    if (this.processedTrxIdsMemory.has(trxId) && !merged.claimedByOrderId) {
+                        merged.claimedByOrderId = 'CLAIMED';
                     }
 
-                    if (notifyNow && !merged.claimedByOrderId && !this.processedTrxIdsMemory.has(trxId)) {
+                    this.inMemoryAbaPayments.set(trxId, merged);
+                    if (this.inMemoryAbaPayments.size > MAX_CLIENT_MEMORY_PAYMENTS) {
+                        const firstKey = this.inMemoryAbaPayments.keys().next().value;
+                        if (firstKey) this.inMemoryAbaPayments.delete(firstKey);
+                    }
+                    if (notifyNow) {
                         this.notifySubscribers(merged);
                     }
                     return merged;
                 },
 
-                notifySubscribers(incomingEntry) {
+                notifySubscribers(entry = null) {
                     this._subscribers.forEach((fn) => {
-                        try { fn(incomingEntry); } catch (e) {}
+                        try { fn(entry); } catch (e) {}
                     });
-                },
-
-                _ensureFirestoreFallbackListener() {
-                    if (this._firestoreUnsub || !b2cDb) return;
-                    // Only attach live Firestore listener when at least one active chat disables Smart Firebase Bypass
-                    const anyCloudEnabled = Array.from(bypassDbByChatMap.values()).some((bypass) => bypass === false);
-                    if (!anyCloudEnabled) return;
-                    try {
-                        this._firestoreUnsub = b2cDb
-                            .collection('aba_payments')
-                            .orderBy('receivedAt', 'desc')
-                            .limit(25)
-                            .onSnapshot((snap) => {
-                                snap.docChanges().forEach((chg) => {
-                                    if (chg.type === 'added' || chg.type === 'modified') {
-                                        const raw = { id: chg.doc.id, trxId: chg.doc.id, ...(chg.doc.data() || {}) };
-                                        this.ingestPayment(raw, 'Firestore Live', true);
-                                    }
-                                });
-                            }, () => {});
-                    } catch (e) {}
                 },
 
                 subscribe(fn, chatId = '') {
                     if (typeof fn !== 'function') return () => {};
-                    clearTimeout(this._idleDisconnectTimer);
-                    this._idleDisconnectTimer = null;
                     this._subscribers.add(fn);
-                    renderBridge.connect(chatId);
-                    this._ensureFirestoreFallbackListener();
+                    if (this._idleDisconnectTimer) {
+                        clearTimeout(this._idleDisconnectTimer);
+                        this._idleDisconnectTimer = null;
+                    }
+                    const cleanChat = String(chatId || '').trim();
+                    if (cleanChat) engine.allowChatId(cleanChat, engine.shouldBypassFirebaseDb(cleanChat));
+                    renderBridge.connect(cleanChat);
+
+                    if (b2cDb && !engine.shouldBypassFirebaseDb(cleanChat) && !this._firestoreUnsub) {
+                        try {
+                            this._firestoreUnsub = b2cDb.collection('aba_payments')
+                                .orderBy('receivedAt', 'desc')
+                                .limit(25)
+                                .onSnapshot((snap) => {
+                                    snap.docChanges().forEach((chg) => {
+                                        if (chg.type === 'added' || chg.type === 'modified') {
+                                            const d = { id: chg.doc.id, trxId: chg.doc.id, ...(chg.doc.data() || {}) };
+                                            this.ingestPayment(d, 'Firestore aba_payments', true);
+                                        }
+                                    });
+                                }, () => {});
+                        } catch (e) {}
+                    }
 
                     return () => {
                         this._subscribers.delete(fn);
                         if (this._subscribers.size === 0) {
                             this._idleDisconnectTimer = setTimeout(() => {
+                                this._idleDisconnectTimer = null;
                                 if (this._subscribers.size === 0) {
                                     renderBridge.disconnect();
                                     if (this._firestoreUnsub) {
@@ -4616,9 +4629,84 @@
                                         this._firestoreUnsub = null;
                                     }
                                 }
-                            }, 12000);
+                            }, 8000);
                         }
                     };
+                },
+
+                async tryClaimTrxAtomically(trxId, claimMeta = {}) {
+                    const cleanTrx = String(trxId || '').trim();
+                    if (!cleanTrx) return { ok: false, reason: 'missing_trx_id' };
+
+                    const memEntry = this.inMemoryAbaPayments.get(cleanTrx);
+                    if (
+                        this.processedTrxIdsMemory.has(cleanTrx) ||
+                        this._claimingTrxIds.has(cleanTrx) ||
+                        memEntry?.claimedByOrderId
+                    ) {
+                        return { ok: false, reason: 'already_claimed_local' };
+                    }
+
+                    this._claimingTrxIds.add(cleanTrx);
+                    try {
+                        if (!b2cDb) {
+                            return { ok: true, source: 'local_no_db' };
+                        }
+
+                        const lockRef = b2cDb.collection('aba_claimed_trx').doc(cleanTrx);
+                        const nowMs = Date.now();
+                        const sessionId = String(claimMeta.sessionId || '').trim();
+
+                        const txResult = await withTimeout(
+                            b2cDb.runTransaction(async (tx) => {
+                                const snap = await tx.get(lockRef);
+                                if (snap.exists) {
+                                    const existing = snap.data() || {};
+                                    if (sessionId && existing.sessionId === sessionId) {
+                                        return { ok: true, idempotent: true, source: 'firestore_tx' };
+                                    }
+                                    return {
+                                        ok: false,
+                                        reason: 'already_claimed_remote',
+                                        claimedByOrderNo: existing.orderNo || 'OTHER_ORDER'
+                                    };
+                                }
+                                tx.set(lockRef, {
+                                    trxId: cleanTrx,
+                                    orderNo: String(claimMeta.orderNo || 'CLAIMED').trim(),
+                                    shopId: String(claimMeta.shopId || '').trim(),
+                                    sessionId: sessionId || null,
+                                    amount: Number(claimMeta.amount) || 0,
+                                    currency: String(claimMeta.currency || 'KHR').toUpperCase(),
+                                    apv: String(claimMeta.apv || '').trim() || null,
+                                    payerName: String(claimMeta.payerName || '').trim() || null,
+                                    claimedAtMs: nowMs,
+                                    claimedAt: firebase.firestore.FieldValue.serverTimestamp()
+                                });
+                                return { ok: true, source: 'firestore_tx' };
+                            }),
+                            7000,
+                            'Atomic KHQR Trx Claim'
+                        );
+
+                        if (txResult && !txResult.ok) {
+                            this.processedTrxIdsMemory.add(cleanTrx);
+                            persistClaimedTrxId(cleanTrx);
+                            if (memEntry) {
+                                memEntry.claimedByOrderId = txResult.claimedByOrderNo || 'CLAIMED_OTHER';
+                            }
+                        }
+                        return txResult;
+                    } catch (err) {
+                        const code = String(err?.code || '').toLowerCase();
+                        console.warn('[Solaris PayWay] Atomic trx claim fallback:', code || err?.message || err);
+                        if (code === 'permission-denied' || code === 'unavailable' || code === 'timeout') {
+                            return { ok: true, source: 'fallback_guard', warning: code || 'network' };
+                        }
+                        return { ok: false, reason: 'claim_tx_failed', error: err?.message || 'Claim lock failed' };
+                    } finally {
+                        this._claimingTrxIds.delete(cleanTrx);
+                    }
                 },
 
                 markTrxProcessed(trxId, orderId = 'CLAIMED', invoiceNo = '') {
@@ -4667,6 +4755,149 @@
                         delete shared[key];
                         writeSharedIntentsToStorage(shared);
                     }
+                },
+
+                // Phase 2A: Cloud Active-Intent Registry (b2c_khqr_intents) with Dual-Currency Safe Micro-Amount Offset
+                _makeCloudIntentDocId(shopId, billRef) {
+                    const s = String(shopId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+                    const b = String(billRef || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+                    return `${s}__${b}`.slice(0, 120);
+                },
+
+                async reserveUniqueCloudIntent({ shopId = '', billRef = '', baseKhr = 0, exchangeRate = 4000, expiresAtMs = 0 } = {}) {
+                    const cleanShopId = String(shopId || '').trim();
+                    const cleanBillRef = String(billRef || '').trim();
+                    const cleanBaseKhr = Math.round(Number(baseKhr) || 0);
+                    const rate = Math.max(100, Number(exchangeRate) || 4000);
+                    const stepKhr = Math.max(10, Math.round(rate * 0.01));
+                    const nowServerMs = engine.getServerNowMs();
+                    const safeExpiresAtMs = Number(expiresAtMs) > nowServerMs
+                        ? Math.round(Number(expiresAtMs))
+                        : (nowServerMs + 180000);
+
+                    const fallbackResult = (warning = '') => ({
+                        ok: true,
+                        fallback: true,
+                        offsetKhr: 0,
+                        finalKhr: cleanBaseKhr,
+                        finalUsd: Number((cleanBaseKhr / rate).toFixed(2)),
+                        stepKhr,
+                        intentDocId: '',
+                        ...(warning ? { warning } : {})
+                    });
+
+                    if (!cleanShopId || !cleanBillRef || cleanBaseKhr <= stepKhr || !b2cDb) {
+                        return fallbackResult(!b2cDb ? 'no_db' : 'invalid_input');
+                    }
+
+                    const intentDocId = this._makeCloudIntentDocId(cleanShopId, cleanBillRef);
+
+                    try {
+                        const usedKhrSet = new Set();
+                        const usedUsdSet = new Set();
+
+                        // 1. Seed with any active local / cross-tab intents at the same branch
+                        const shared = pruneSharedIntents(readSharedIntentsFromStorage(), nowServerMs);
+                        Object.entries(shared).forEach(([key, intent]) => {
+                            if (!intent || key === cleanBillRef) return;
+                            if (String(intent.shopId || '').trim() !== cleanShopId) return;
+                            const khr = Math.round(Number(intent.expectedKhr) || 0);
+                            if (khr > 0) {
+                                usedKhrSet.add(khr);
+                                usedUsdSet.add((khr / rate).toFixed(2));
+                            }
+                        });
+
+                        // 2. Query active Firestore intents for this branch
+                        const snap = await withTimeout(
+                            b2cDb.collection('b2c_khqr_intents').where('shopId', '==', cleanShopId).get(),
+                            4500,
+                            'Fetch Active KHQR Intents'
+                        );
+                        snap.docs.forEach((doc) => {
+                            const d = doc.data() || {};
+                            if (doc.id === intentDocId || String(d.billRef || '').trim() === cleanBillRef) return;
+                            if (d.status === 'released') return;
+                            const exp = Number(d.expiresAtMs) || 0;
+                            if (exp > 0 && exp <= (nowServerMs - 5000)) return;
+                            const khr = Math.round(Number(d.expectedKhr) || 0);
+                            if (khr > 0) {
+                                usedKhrSet.add(khr);
+                                const usdVal = Number(d.expectedUsd) > 0 ? Number(d.expectedUsd) : (khr / rate);
+                                usedUsdSet.add(usdVal.toFixed(2));
+                            }
+                        });
+
+                        // 3. Pick smallest unused downward micro-discount step (0, -40 KHR, -80 KHR, ...)
+                        let chosenOffsetKhr = 0;
+                        let chosenKhr = cleanBaseKhr;
+                        let chosenUsdKey = (cleanBaseKhr / rate).toFixed(2);
+                        const maxSlots = Math.min(25, Math.floor((cleanBaseKhr - 100) / stepKhr));
+
+                        for (let slot = 0; slot <= maxSlots; slot++) {
+                            const candOffset = slot * stepKhr;
+                            const candKhr = cleanBaseKhr - candOffset;
+                            if (candKhr < 100) break;
+                            const candUsdKey = (candKhr / rate).toFixed(2);
+                            if (!usedKhrSet.has(candKhr) && !usedUsdSet.has(candUsdKey)) {
+                                chosenOffsetKhr = candOffset;
+                                chosenKhr = candKhr;
+                                chosenUsdKey = candUsdKey;
+                                break;
+                            }
+                        }
+
+                        // 4. Persist active intent in Firestore + local registry
+                        await withTimeout(
+                            b2cDb.collection('b2c_khqr_intents').doc(intentDocId).set({
+                                id: intentDocId,
+                                shopId: cleanShopId,
+                                billRef: cleanBillRef,
+                                baseKhr: cleanBaseKhr,
+                                offsetKhr: chosenOffsetKhr,
+                                expectedKhr: chosenKhr,
+                                expectedUsd: Number(chosenUsdKey),
+                                exchangeRate: rate,
+                                status: 'active',
+                                expiresAtMs: safeExpiresAtMs,
+                                updatedAtMs: Date.now(),
+                                updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                            }, { merge: true }),
+                            4500,
+                            'Save Cloud KHQR Intent'
+                        );
+
+                        this.registerKhqrIntent(cleanBillRef, {
+                            expectedKhr: chosenKhr,
+                            shopId: cleanShopId,
+                            initiatedAt: nowServerMs,
+                            expiresAt: safeExpiresAtMs,
+                            offsetKhr: chosenOffsetKhr
+                        });
+
+                        return {
+                            ok: true,
+                            fallback: false,
+                            offsetKhr: chosenOffsetKhr,
+                            finalKhr: chosenKhr,
+                            finalUsd: Number(chosenUsdKey),
+                            stepKhr,
+                            intentDocId
+                        };
+                    } catch (err) {
+                        const reason = err?.code || err?.message || 'cloud_intent_unavailable';
+                        console.warn('[Solaris PayWay] Cloud KHQR intent fallback:', reason);
+                        return fallbackResult(reason);
+                    }
+                },
+
+                releaseCloudIntent(shopId = '', billRef = '') {
+                    if (billRef) this.unregisterKhqrIntent(billRef);
+                    const cleanShopId = String(shopId || '').trim();
+                    const cleanBillRef = String(billRef || '').trim();
+                    if (!b2cDb || !cleanShopId || !cleanBillRef) return;
+                    const intentDocId = this._makeCloudIntentDocId(cleanShopId, cleanBillRef);
+                    b2cDb.collection('b2c_khqr_intents').doc(intentDocId).delete().catch(() => {});
                 },
 
                 broadcastCustomerDisplaySession(shopId, payload) {
@@ -4728,13 +4959,14 @@
 
                     if (expectedKhr <= 0 || paidAmount <= 0) return false;
 
+                    const isStrictAmount = Boolean(order.strictAmountMatch);
                     let amountMatches = false;
                     if (paidCurrency === 'KHR') {
-                        const khrTolerance = expectedKhr >= 500 ? 100 : 0;
+                        const khrTolerance = isStrictAmount ? 0 : (expectedKhr >= 500 ? 100 : 0);
                         amountMatches = Math.abs(Math.round(paidAmount) - expectedKhr) <= khrTolerance;
                     } else {
                         const computedUsd = expectedKhr / rate;
-                        const usdTolerance = 0.02;
+                        const usdTolerance = isStrictAmount ? 0.005 : 0.02;
                         amountMatches =
                             Math.abs(paidAmount - expectedUsd) <= usdTolerance ||
                             Math.abs(paidAmount - computedUsd) <= usdTolerance;
@@ -5042,6 +5274,7 @@
         const isMountedRef = useRef(true);
         const toastTimerRef = useRef(null);
         const hasAutoConfirmedRef = useRef(false);
+        const isClaimingTrxRef = useRef(false);
         const isPollingInFlightRef = useRef(false);
         const pollCounterRef = useRef(0);
         const wasKhqrExpiredRef = useRef(false);
@@ -5102,6 +5335,8 @@
         const [qrVersion, setQrVersion] = useState(1);
         const qrBillRef = useMemo(() => (qrVersion > 1 ? `${billRef}-R${qrVersion}` : billRef), [billRef, qrVersion]);
         const [savedQrMeta, setSavedQrMeta] = useState(null);
+        const [uniqueOffsetKhr, setUniqueOffsetKhr] = useState(0);
+        const [cloudIntentFallback, setCloudIntentFallback] = useState(false);
         const preExistingTrxIdsRef = useRef(new Set());
 
         useEffect(() => {
@@ -5417,7 +5652,12 @@
         const splitKhqrAmount = isSplitMethod ? Math.max(0, Math.round(netTotal - splitCashAmount)) : (method === 'KHQR' ? netTotal : 0);
         const isSplitReady = isSplitMethod && splitCashAmount > 0 && splitKhqrAmount > 0;
         const isKhqrLiveActive = (method === 'KHQR' && netTotal > 0) || isSplitReady;
-        const khqrDueKhr = isSplitMethod ? splitKhqrAmount : netTotal;
+        const baseKhqrDueKhr = isSplitMethod ? splitKhqrAmount : netTotal;
+        const appliedUniqueOffsetKhr = (b2cMode && isKhqrLiveActive && !isSplitMethod && uniqueOffsetKhr > 0 && uniqueOffsetKhr < baseKhqrDueKhr)
+            ? Math.round(uniqueOffsetKhr)
+            : 0;
+        const khqrDueKhr = Math.max(0, baseKhqrDueKhr - appliedUniqueOffsetKhr);
+        const effectiveNetTotal = Math.max(0, netTotal - appliedUniqueOffsetKhr);
         const isDeliveryOrder = fulfilmentType === 'delivery';
         const trimmedDeliveryAddress = String(deliveryAddress || '').trim();
         const isMissingDeliveryAddress = isDeliveryOrder && trimmedDeliveryAddress.length === 0;
@@ -5544,8 +5784,9 @@
         const canPay = !isBelowVoidCredit && !isMissingDeliveryAddress && !isKhqrVerificationPending && (method === 'KHQR' ? true : (isSplitMethod ? isSplitReady : totalTendered >= netTotal));
 
         // Atomic KHQR verification timer session (prevents stale Cash-mode timestamps & auto-stops at 0:00)
+        // Anchored on baseKhqrDueKhr so applying a unique micro-amount offset never resets the countdown timer
         const activeKhqrSessionKey = isKhqrLiveActive
-            ? `${method}_${Math.round(Number(khqrDueKhr) || 0)}`
+            ? `${method}_${Math.round(Number(baseKhqrDueKhr) || 0)}`
             : '';
         const isKhqrTimerReady = Boolean(
             isKhqrLiveActive &&
@@ -5715,37 +5956,17 @@
             }, 3400);
         }, []);
 
-        const playVerifiedChime = useCallback(() => {
-            try {
-                const AudioCtx = window.AudioContext || window.webkitAudioContext;
-                if (!AudioCtx) return;
-                const ctx = new AudioCtx();
-                const now = ctx.currentTime;
-                [880, 1318.5].forEach((freq, idx) => {
-                    const osc = ctx.createOscillator();
-                    const gain = ctx.createGain();
-                    osc.type = 'sine';
-                    osc.frequency.setValueAtTime(freq, now + idx * 0.11);
-                    gain.gain.setValueAtTime(0.001, now + idx * 0.11);
-                    gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.11 + 0.02);
-                    gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.11 + 0.28);
-                    osc.connect(gain);
-                    gain.connect(ctx.destination);
-                    osc.start(now + idx * 0.11);
-                    osc.stop(now + idx * 0.11 + 0.3);
-                });
-                setTimeout(() => { try { ctx.close(); } catch (e) {} }, 600);
-            } catch (e) {}
-        }, []);
-
-        // Initialize atomic KHQR verification timer window whenever KHQR becomes active or due amount changes
+        // Initialize atomic KHQR verification timer window & Cloud Active-Intent unique micro-amount offset
         useEffect(() => {
             if (!isKhqrLiveActive || !activeKhqrSessionKey) {
                 setKhqrWindow({ sessionKey: '', initiatedAt: 0, expiresAt: 0, graceExpiresAt: 0, strictSessionStart: false });
                 setRemainingGraceSec(0);
-                window.SolarisPayWayVerifier?.unregisterKhqrIntent?.(billRef);
+                setUniqueOffsetKhr(0);
+                setCloudIntentFallback(false);
+                window.SolarisPayWayVerifier?.releaseCloudIntent?.(effectiveShop?.id || '', billRef);
                 return;
             }
+            let cancelled = false;
             const nowMs = window.SolarisKHQREngine?.getServerNowMs?.() || Date.now();
             const expMs = nowMs + validDurationSec * 1000;
             const graceExpMs = expMs + SETTLEMENT_GRACE_SEC * 1000;
@@ -5760,19 +5981,41 @@
             preExistingTrxIdsRef.current = existingIds;
             setQrVersion(1);
             setSavedQrMeta(null);
+            setUniqueOffsetKhr(0);
+            setCloudIntentFallback(false);
             setKhqrWindow({ sessionKey: activeKhqrSessionKey, initiatedAt: nowMs, expiresAt: expMs, graceExpiresAt: graceExpMs, strictSessionStart: false });
             setRemainingValidSec(validDurationSec);
             setRemainingGraceSec(SETTLEMENT_GRACE_SEC);
             window.SolarisPayWayVerifier?.registerKhqrIntent?.(billRef, {
-                expectedKhr: khqrDueKhr,
+                expectedKhr: baseKhqrDueKhr,
                 shopId: effectiveShop?.id || '',
                 initiatedAt: nowMs,
                 expiresAt: graceExpMs
             });
+
+            if (b2cMode && !isSplitMethod && effectiveShop?.id && typeof window.SolarisPayWayVerifier?.reserveUniqueCloudIntent === 'function') {
+                window.SolarisPayWayVerifier.reserveUniqueCloudIntent({
+                    shopId: effectiveShop.id,
+                    billRef,
+                    baseKhr: baseKhqrDueKhr,
+                    exchangeRate: validRate,
+                    expiresAtMs: graceExpMs
+                }).then((res) => {
+                    if (cancelled || !isMountedRef.current) return;
+                    setCloudIntentFallback(Boolean(res?.fallback));
+                    if (res?.ok && Number(res.offsetKhr) > 0 && Number(res.offsetKhr) < baseKhqrDueKhr) {
+                        setUniqueOffsetKhr(Math.round(Number(res.offsetKhr)));
+                    }
+                }).catch(() => {
+                    if (!cancelled && isMountedRef.current) setCloudIntentFallback(true);
+                });
+            }
+
             return () => {
-                window.SolarisPayWayVerifier?.unregisterKhqrIntent?.(billRef);
+                cancelled = true;
+                window.SolarisPayWayVerifier?.releaseCloudIntent?.(effectiveShop?.id || '', billRef);
             };
-        }, [isKhqrLiveActive, activeKhqrSessionKey, validDurationSec, billRef, khqrDueKhr, effectiveShop?.id]);
+        }, [isKhqrLiveActive, activeKhqrSessionKey, validDurationSec, billRef, baseKhqrDueKhr, effectiveShop?.id, b2cMode, isSplitMethod, validRate]);
 
         // Tick KHQR countdown timer & post-expiry bank settlement grace window every second
         useEffect(() => {
@@ -5821,8 +6064,23 @@
                 initiatedAt: nextInitiated,
                 expiresAt: nextGraceExpires
             });
+            if (b2cMode && !isSplitMethod && effectiveShop?.id && typeof window.SolarisPayWayVerifier?.reserveUniqueCloudIntent === 'function') {
+                window.SolarisPayWayVerifier.reserveUniqueCloudIntent({
+                    shopId: effectiveShop.id,
+                    billRef,
+                    baseKhr: baseKhqrDueKhr,
+                    exchangeRate: validRate,
+                    expiresAtMs: nextGraceExpires
+                }).then((res) => {
+                    if (!isMountedRef.current) return;
+                    setCloudIntentFallback(Boolean(res?.fallback));
+                    if (res?.ok && Number(res.offsetKhr) >= 0 && Number(res.offsetKhr) < baseKhqrDueKhr) {
+                        setUniqueOffsetKhr(Math.round(Number(res.offsetKhr)));
+                    }
+                }).catch(() => {});
+            }
             triggerToast('New KHQR regenerated — previous QR codes are now invalid.');
-        }, [isKhqrLiveActive, activeKhqrSessionKey, verifiedAbaPayload, validDurationSec, billRef, khqrDueKhr, effectiveShop?.id, triggerToast]);
+        }, [isKhqrLiveActive, activeKhqrSessionKey, verifiedAbaPayload, validDurationSec, billRef, khqrDueKhr, baseKhqrDueKhr, effectiveShop?.id, b2cMode, isSplitMethod, validRate, triggerToast]);
 
         const handleSaveKhqrToGallery = useCallback(async () => {
             if (savingKhqrImage) return;
@@ -6066,12 +6324,40 @@
                     khqrExpiresAt,
                     strictSessionStart: Boolean(khqrWindow.strictSessionStart),
                     strictExpiryCutoff: true,
+                    strictAmountMatch: Boolean(b2cMode && !isSplitMethod),
                     khqrCustomerRef: apvRefInput,
                     excludedTrxIds: preExistingTrxIdsRef.current
                 },
                 effectiveShop
             );
         };
+
+        const playVerifiedChime = useCallback(() => {
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                const ctx = new AudioCtx();
+                const now = ctx.currentTime;
+                const tones = [
+                    { freq: 880, start: 0, dur: 0.12 },
+                    { freq: 1318.5, start: 0.11, dur: 0.22 }
+                ];
+                tones.forEach(({ freq, start, dur }) => {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(freq, now + start);
+                    gain.gain.setValueAtTime(0.001, now + start);
+                    gain.gain.exponentialRampToValueAtTime(0.14, now + start + 0.02);
+                    gain.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(now + start);
+                    osc.stop(now + start + dur + 0.02);
+                });
+                setTimeout(() => { try { ctx.close(); } catch (_) {} }, 500);
+            } catch (e) {}
+        }, []);
 
         const handleDismissCollisionCandidate = useCallback((candidate) => {
             const tid = String(candidate?.trxId || '').trim();
@@ -6100,18 +6386,28 @@
                 }
             }
             setApvRefInput(text);
-        }, [triggerToast]);
+        }, [playVerifiedChime, triggerToast]);
 
         const handleAutoVerifiedMatch = async (parsedAba, forceConfirm = false) => {
-            if (hasAutoConfirmedRef.current) return;
+            if (hasAutoConfirmedRef.current || isClaimingTrxRef.current) return;
             if (!hasOwnOpenShift && !isPaywayAutoVerifyEnabled) return;
             if (isBelowVoidCredit) return;
             if (isSplitMethod && !isSplitReady) return;
-            if (!forceConfirm && (!apvRefInput || apvRefInput.trim().length < 3)) {
+            const hasManualApv = Boolean(apvRefInput && apvRefInput.trim().length >= 3);
+            if (!forceConfirm && !hasManualApv) {
                 const hasCollision = typeof window.SolarisPayWayVerifier?.hasSimultaneousAmountCollision === 'function'
                     ? window.SolarisPayWayVerifier.hasSimultaneousAmountCollision(khqrDueKhr, billRef, effectiveShop?.id || '')
                     : false;
-                if (hasCollision) {
+                let matchingUnclaimedCount = 0;
+                if (window.SolarisPayWayVerifier?.inMemoryAbaPayments?.size > 1) {
+                    window.SolarisPayWayVerifier.inMemoryAbaPayments.forEach((entry) => {
+                        if (!entry?.claimedByOrderId && entry?.parsedAba?.isValid && checkCandidateAbaMatch(entry.parsedAba)) {
+                            matchingUnclaimedCount += 1;
+                        }
+                    });
+                }
+                const requireSafetyPrompt = hasCollision || matchingUnclaimedCount > 1;
+                if (requireSafetyPrompt) {
                     setCollisionCandidateAba(parsedAba);
                     playVerifiedChime();
                     return;
@@ -6125,11 +6421,40 @@
             const receivedTrxId = String(parsedAba?.trxId || parsedAba?.apv || billRef || '').trim();
             const resolvedApv = String(parsedAba?.apv || apvRefInput || '').trim();
 
-            // Lock transaction immediately so no parallel poll or tab can double-claim it
+            // Phase 1 Concurrent Safety Guard: Atomically claim aba_claimed_trx/{trxId} before confirming order
+            if (receivedTrxId && typeof window.SolarisPayWayVerifier?.tryClaimTrxAtomically === 'function') {
+                isClaimingTrxRef.current = true;
+                try {
+                    const claimRes = await window.SolarisPayWayVerifier.tryClaimTrxAtomically(receivedTrxId, {
+                        orderNo: billRef,
+                        shopId: effectiveShop?.id || '',
+                        sessionId: `${billRef}_${khqrInitiatedAt}`,
+                        amount: receivedAmount,
+                        currency: receivedCurrency,
+                        apv: resolvedApv,
+                        payerName: parsedAba?.payerName || ''
+                    });
+                    if (!isMountedRef.current || hasAutoConfirmedRef.current) return;
+                    if (claimRes && !claimRes.ok) {
+                        preExistingTrxIdsRef.current.add(receivedTrxId);
+                        setCollisionCandidateAba(prev => (prev?.trxId === receivedTrxId ? null : prev));
+                        if (forceConfirm) {
+                            triggerToast('This bank transaction was already claimed by another order.');
+                        } else {
+                            setTimeout(() => checkLiveNowRef.current?.(false), 120);
+                        }
+                        return;
+                    }
+                } finally {
+                    isClaimingTrxRef.current = false;
+                }
+            }
+
+            // Lock transaction locally & on Render listener so no parallel poll or tab can double-claim it
             if (receivedTrxId) {
                 window.SolarisPayWayVerifier?.markTrxProcessed?.(receivedTrxId, billRef, billRef);
             }
-            window.SolarisPayWayVerifier?.unregisterKhqrIntent?.(billRef);
+            window.SolarisPayWayVerifier?.releaseCloudIntent?.(effectiveShop?.id || '', billRef);
 
             setCollisionCandidateAba(null);
             setVerifiedAbaPayload(parsedAba);
@@ -6160,29 +6485,31 @@
             setAutoSubmitStatus('submitting');
 
             if (effectiveShop?.id && hasOwnOpenShift) {
-                window.SolarisPayWayVerifier.broadcastCustomerDisplaySession(effectiveShop.id, {
-                    status: 'PAID',
-                    sessionId: `${billRef}_${khqrInitiatedAt}`,
-                    cashierId: userProfile.uid,
-                    shiftId: activeShift.id,
-                    invoiceNo: billRef,
-                    amountKhr: Number(netTotal || 0),
-                    amountUsd: Number((netTotal / validRate).toFixed(2)),
-                    isSplitPayment: isSplitMethod,
-                    splitCashKhr: isSplitMethod ? splitCashAmount : 0,
-                    splitKhqrKhr: Number(khqrDueKhr || 0),
-                    payerDisplay: `${parsedAba.payerName || 'ABA Customer'} (${parsedAba.maskedAccount || '*ABA'})`,
-                    amountDisplay: parsedAba.currency === 'KHR'
-                        ? `${Number(parsedAba.amount).toLocaleString()} KHR`
-                        : `${Number(parsedAba.amount).toFixed(2)} USD`,
-                    apv: String(parsedAba.apv || 'VERIFIED'),
-                    trxId: String(parsedAba.trxId || ''),
-                    verifiedAbaPayload: parsedAba,
-                    paidAt: window.SolarisKHQREngine?.getServerNowMs?.() || Date.now()
-                });
+                try {
+                    window.SolarisPayWayVerifier.broadcastCustomerDisplaySession(effectiveShop.id, {
+                        status: 'PAID',
+                        sessionId: `${billRef}_${khqrInitiatedAt}`,
+                        cashierId: userProfile.uid,
+                        shiftId: activeShift.id,
+                        invoiceNo: billRef,
+                        amountKhr: Number(netTotal || 0),
+                        amountUsd: Number((netTotal / validRate).toFixed(2)),
+                        isSplitPayment: isSplitMethod,
+                        splitCashKhr: isSplitMethod ? splitCashAmount : 0,
+                        splitKhqrKhr: Number(khqrDueKhr || 0),
+                        payerDisplay: `${parsedAba.payerName || 'ABA Customer'} (${parsedAba.maskedAccount || '*ABA'})`,
+                        amountDisplay: parsedAba.currency === 'KHR'
+                            ? `${Number(parsedAba.amount).toLocaleString()} KHR`
+                            : `${Number(parsedAba.amount).toFixed(2)} USD`,
+                        apv: String(parsedAba.apv || 'VERIFIED'),
+                        trxId: String(parsedAba.trxId || ''),
+                        verifiedAbaPayload: parsedAba,
+                        paidAt: window.SolarisKHQREngine?.getServerNowMs?.() || Date.now()
+                    });
+                } catch (e) {}
             }
 
-            // 0ms Instant Order Completion (zero artificial sleep before submitting ticket)
+            // 0ms Instant Auto-Submit Ticket Order upon successful KHQR verification
             try {
                 const submitResult = await onConfirm({
                     method: isSplitMethod ? 'Split (Cash + KHQR)' : 'KHQR',
@@ -6190,13 +6517,15 @@
                     splitCashAmount: isSplitMethod ? splitCashAmount : 0,
                     splitKhqrAmount: Number(khqrDueKhr || 0),
                     invoiceNo: billRef,
-                    tendered: netTotal,
+                    tendered: effectiveNetTotal,
                     tenderedUSD: isSplitMethod ? usdAmount : 0,
                     tenderedKHR: isSplitMethod ? khrAmount : 0,
                     exchangeRate: validRate,
                     change: 0,
                     changeBreakdown: null,
-                    discount: totalDiscount,
+                    discount: totalDiscount + appliedUniqueOffsetKhr,
+                    khqrUniqueOffsetKhr: appliedUniqueOffsetKhr,
+                    cloudIntentFallback: Boolean(cloudIntentFallback),
                     redemptionAmount: parsedRedemption,
                     pointsRedeemed: effectivePointsUsed,
                     rewardProductClaimed: claimFreeProduct && resolvedRewardSelection ? resolvedRewardSelection.name : null,
@@ -6560,7 +6889,7 @@
                             dark ? 'bg-slate-900/95 border-emerald-500/40 text-slate-100' : 'bg-slate-900/95 border-slate-800 text-white'
                         }`}>
                             <i className="fa-solid fa-circle-check text-emerald-400"></i>
-                            <span>{localToast}</span>
+                            <span className="truncate">{localToast}</span>
                         </div>
                     )}
 
@@ -6597,20 +6926,32 @@
                         <h2 className={`text-[11px] uppercase font-bold tracking-wider mb-0.5 ${dark ? 'text-slate-400' : 'text-slate-500'}`}>
                             {linkedVoidCredit ? 'Net Balance Due (After Void Credit)' : 'Total Amount Due'}
                         </h2>
-                        {(totalDiscount > 0 || voidCreditApplied > 0) && (
-                            <div className={`text-xs flex items-center justify-center gap-2 flex-wrap ${dark ? 'text-slate-400' : 'text-slate-500'}`}>
-                                {totalDiscount > 0 && (
-                                    <span className="line-through">Subtotal: {khrFormatter.format(effectiveGrossTotal)} KHR</span>
+                        {(totalDiscount > 0 || voidCreditApplied > 0 || appliedUniqueOffsetKhr > 0) && (
+                            <div className={`text-xs flex items-center justify-center gap-2 flex-wrap mb-0.5 ${dark ? 'text-slate-400' : 'text-slate-500'}`}>
+                                {(totalDiscount > 0 || (appliedUniqueOffsetKhr > 0 && voidCreditApplied === 0)) && (
+                                    <span className="line-through tabular-nums">
+                                        Subtotal: {khrFormatter.format(totalDiscount > 0 ? effectiveGrossTotal : netTotal)} KHR
+                                    </span>
                                 )}
                                 {voidCreditApplied > 0 && (
                                     <span className="text-blue-600 dark:text-sky-300 font-bold">
                                         Bill: {khrFormatter.format(billAfterDiscount)} KHR − Void Credit ({linkedVoidCredit.receiptNo}): {khrFormatter.format(voidCreditApplied)} KHR
                                     </span>
                                 )}
+                                {appliedUniqueOffsetKhr > 0 && (
+                                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10.5px] font-extrabold tabular-nums ${
+                                        dark
+                                            ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                            : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                    }`}>
+                                        <i className="fas fa-bolt text-[9px]"></i>
+                                        <span>Instant KHQR Unique-Match Discount (-{khrFormatter.format(appliedUniqueOffsetKhr)} KHR)</span>
+                                    </span>
+                                )}
                             </div>
                         )}
-                        <div className="text-2xl sm:text-3xl md:text-4xl font-black text-blue-600 dark:text-blue-400 tabular-nums">{khrFormatter.format(netTotal)} <span className="text-base sm:text-lg font-extrabold opacity-80">KHR</span></div>
-                        <div className={`text-xs font-semibold mt-0.5 tabular-nums ${dark ? 'text-slate-400' : 'text-slate-500'}`}>≈ {(netTotal / validRate).toFixed(2)} USD</div>
+                        <div className="text-2xl sm:text-3xl md:text-4xl font-black text-blue-600 dark:text-blue-400 tabular-nums">{khrFormatter.format(effectiveNetTotal)} <span className="text-base sm:text-lg font-extrabold opacity-80">KHR</span></div>
+                        <div className={`text-xs font-semibold mt-0.5 tabular-nums ${dark ? 'text-slate-400' : 'text-slate-500'}`}>≈ {(effectiveNetTotal / validRate).toFixed(2)} USD</div>
                     </div>
 
                     <div className="p-3.5 sm:p-4 space-y-3 overflow-y-auto flex-1 flex flex-col">
@@ -7096,10 +7437,19 @@
                                                     </span>
                                                 </div>
                                             )}
+                                            {appliedUniqueOffsetKhr > 0 && (
+                                                <div className="flex items-center justify-between text-[11px] text-emerald-600 dark:text-emerald-400 font-bold">
+                                                    <span className="flex items-center gap-1">
+                                                        <i className="fas fa-bolt text-[9px]"></i>
+                                                        <span>KHQR Unique-Match Discount</span>
+                                                    </span>
+                                                    <span className="tabular-nums">-{khrFormatter.format(appliedUniqueOffsetKhr)} KHR</span>
+                                                </div>
+                                            )}
                                             <div className="flex items-center justify-between pt-1 font-black">
                                                 <span>Ticket Total</span>
                                                 <span className="text-blue-600 dark:text-blue-400 tabular-nums">
-                                                    {khrFormatter.format(netTotal)} KHR <span className={`text-[10.5px] font-bold ${dark ? 'text-slate-400' : 'text-slate-500'}`}>({(netTotal / validRate).toFixed(2)} USD)</span>
+                                                    {khrFormatter.format(effectiveNetTotal)} KHR <span className={`text-[10.5px] font-bold ${dark ? 'text-slate-400' : 'text-slate-500'}`}>({(effectiveNetTotal / validRate).toFixed(2)} USD)</span>
                                                 </span>
                                             </div>
                                         </div>
@@ -7130,17 +7480,40 @@
                                 )}
 
                                 {b2cMode && collisionCandidateAba && (
-                                    <div className={`border-2 rounded-2xl p-3 text-xs space-y-2 animate-fade-in-up ${
+                                    <div className={`border-2 rounded-2xl p-3 text-xs space-y-2.5 animate-fade-in-up ${
                                         dark
                                             ? 'bg-amber-950/40 border-amber-500/60 text-amber-100'
                                             : 'bg-amber-50 border-amber-300 text-amber-950'
                                     }`}>
-                                        <div className="font-black text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
-                                            <i className="fas fa-exclamation-triangle"></i>
-                                            <span>Payment Detected — Confirm Payer</span>
+                                        <div className="flex items-center justify-between gap-2">
+                                            <div className="font-black text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                                                <i className="fas fa-shield-halved"></i>
+                                                <span>{cloudIntentFallback ? 'Safety Check — Confirm Your Payment' : 'Payment Detected — Confirm Payer'}</span>
+                                            </div>
+                                            <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase shrink-0 ${
+                                                dark ? 'bg-amber-500/20 text-amber-300' : 'bg-amber-200/80 text-amber-900'
+                                            }`}>
+                                                APV Verify
+                                            </span>
                                         </div>
-                                        <div className="text-[11px] opacity-90">
-                                            Received <strong>{collisionCandidateAba.currency === 'KHR' ? `${Number(collisionCandidateAba.amount).toLocaleString()} KHR` : `${Number(collisionCandidateAba.amount).toFixed(2)} USD`}</strong> from <strong>{collisionCandidateAba.payerName} ({collisionCandidateAba.maskedAccount})</strong> via <strong>{collisionCandidateAba.paymentChannel || 'ABA PAY'}</strong> • APV: <code className="font-mono">{collisionCandidateAba.apv}</code>
+                                        <div className="text-[11px] opacity-90 leading-snug">
+                                            Received <strong>{collisionCandidateAba.currency === 'KHR' ? `${Number(collisionCandidateAba.amount).toLocaleString()} KHR` : `${Number(collisionCandidateAba.amount).toFixed(2)} USD`}</strong> from <strong>{collisionCandidateAba.payerName} ({collisionCandidateAba.maskedAccount})</strong> via <strong>{collisionCandidateAba.paymentChannel || 'ABA PAY'}</strong> • APV: <code className="font-mono font-bold">{collisionCandidateAba.apv}</code>
+                                        </div>
+                                        <div className="space-y-1">
+                                            <label className="block text-[10px] font-bold opacity-80">
+                                                Or enter your ABA receipt APV # to auto-match your exact transfer:
+                                            </label>
+                                            <input
+                                                type="text"
+                                                value={apvRefInput}
+                                                onChange={e => handleApvInputChange(e.target.value)}
+                                                placeholder="Enter APV # (e.g. 123456)..."
+                                                className={`w-full min-h-[36px] px-2.5 py-1.5 rounded-xl border text-xs font-mono outline-none focus:ring-2 focus:ring-amber-500 ${
+                                                    dark
+                                                        ? 'bg-slate-900 border-amber-500/40 text-slate-100 placeholder:text-slate-500'
+                                                        : 'bg-white border-amber-300 text-slate-900 placeholder:text-slate-400'
+                                                }`}
+                                            />
                                         </div>
                                         <div className="flex gap-2">
                                             <button type="button" onClick={() => handleDismissCollisionCandidate(collisionCandidateAba)} className={`flex-1 py-2 rounded-xl font-bold text-[11px] ${dark ? 'bg-slate-800 text-slate-300' : 'bg-slate-200 text-slate-700'}`}>Not Mine</button>
@@ -7508,6 +7881,13 @@
                                                     )}
                                                 </div>
 
+                                                {appliedUniqueOffsetKhr > 0 && (
+                                                    <div className="-mt-1 mb-2 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-extrabold inline-flex items-center gap-1 tabular-nums">
+                                                        <i className="fas fa-bolt text-[9px]"></i>
+                                                        <span>Includes -{khrFormatter.format(appliedUniqueOffsetKhr)} KHR Unique-Match Discount</span>
+                                                    </div>
+                                                )}
+
                                                 <div
                                                     onClick={() => qrImageDataUrl && !isKhqrTimerExpired && setShowEnlargedQrModal(true)}
                                                     title={qrImageDataUrl && !isKhqrTimerExpired ? 'Tap to enlarge QR (340px full-contrast scan view)' : ''}
@@ -7855,6 +8235,27 @@
                                                         : <>Order submits automatically once payment is verified. Tap <strong>Check Now</strong> after returning from ABA Mobile.</>}
                                                 </div>
                                             )}
+                                            {cloudIntentFallback && !verifiedAbaPayload && (!isKhqrTimerExpired || isInSettlementGrace) && (
+                                                <div className={`pt-2 mt-1.5 border-t space-y-1.5 ${dark ? 'border-slate-800' : 'border-slate-200/80'}`}>
+                                                    <div className="flex items-center justify-between gap-1.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                                                        <span className="flex items-center gap-1">
+                                                            <i className="fas fa-shield-halved text-[9px]"></i>
+                                                            <span>Safety Mode: Enter APV # for Instant Match</span>
+                                                        </span>
+                                                    </div>
+                                                    <input
+                                                        type="text"
+                                                        value={apvRefInput}
+                                                        onChange={e => handleApvInputChange(e.target.value)}
+                                                        placeholder="Optional: APV # from ABA receipt..."
+                                                        className={`w-full min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] font-mono outline-none focus:ring-2 focus:ring-amber-500 ${
+                                                            dark
+                                                                ? 'bg-slate-950 border-slate-700 text-slate-100 placeholder:text-slate-500'
+                                                                : 'bg-slate-50 border-slate-300 text-slate-900 placeholder:text-slate-400'
+                                                        }`}
+                                                    />
+                                                </div>
+                                            )}
                                         </div>
                                     )}
 
@@ -7927,6 +8328,14 @@
                                                             : `≈ ${khrFormatter.format(khqrDueKhr)} KHR`}
                                                         {billRef ? ` • ${billRef}` : ''}
                                                     </div>
+                                                    {appliedUniqueOffsetKhr > 0 && (
+                                                        <div className="pt-1">
+                                                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10.5px] font-extrabold tabular-nums">
+                                                                <i className="fas fa-bolt text-[9px]"></i>
+                                                                <span>Includes -{khrFormatter.format(appliedUniqueOffsetKhr)} KHR Unique-Match Discount</span>
+                                                            </span>
+                                                        </div>
+                                                    )}
                                                 </div>
 
                                                 <div className="relative p-3 bg-white rounded-2xl flex items-center justify-center">
@@ -8336,10 +8745,10 @@
                                         const res = await onConfirm({
                                             method: isSplitMethod ? 'Split (Cash + KHQR)' : method,
                                             isSplitPayment: isSplitMethod,
-                                            splitCashAmount: isSplitMethod ? splitCashAmount : (method === 'Cash' ? netTotal : 0),
-                                            splitKhqrAmount: isSplitMethod ? splitKhqrAmount : (method === 'KHQR' ? netTotal : 0),
+                                            splitCashAmount: isSplitMethod ? splitCashAmount : (method === 'Cash' ? effectiveNetTotal : 0),
+                                            splitKhqrAmount: isSplitMethod ? splitKhqrAmount : (method === 'KHQR' ? khqrDueKhr : 0),
                                             invoiceNo: billRef,
-                                            tendered: method === 'Cash' ? totalTendered : netTotal,
+                                            tendered: method === 'Cash' ? totalTendered : effectiveNetTotal,
                                             tenderedUSD: (method === 'Cash' || isSplitMethod) ? usdAmount : 0,
                                             tenderedKHR: (method === 'Cash' || isSplitMethod) ? khrAmount : 0,
                                             exchangeRate: validRate,
@@ -8349,7 +8758,9 @@
                                                 usd: changeMode === 'dual' ? smartChange.usdBills : 0,
                                                 khr: changeMode === 'dual' ? smartChange.roundedKhrRemainder : Math.round(change / 100) * 100
                                             } : null,
-                                            discount: totalDiscount,
+                                            discount: totalDiscount + appliedUniqueOffsetKhr,
+                                            khqrUniqueOffsetKhr: appliedUniqueOffsetKhr,
+                                            cloudIntentFallback: Boolean(cloudIntentFallback),
                                             redemptionAmount: parsedRedemption,
                                             pointsRedeemed: effectivePointsUsed,
                                             rewardProductClaimed: claimFreeProduct && resolvedRewardSelection ? resolvedRewardSelection.name : null,
@@ -10750,6 +11161,7 @@
 
                 const subtotalKHR = orderItems.reduce((sum, line) => sum + line.lineTotal, 0);
                 const deliveryFeeKHR = fulfilmentType === 'delivery' ? deliveryFee : 0;
+                const khqrUniqueOffsetKHR = Math.max(0, Math.round(Number(paymentData?.khqrUniqueOffsetKhr) || 0));
                 const discountKHR = Math.max(0, Number(paymentData?.discount) || 0);
                 const voidCreditKHR = Math.max(0, Number(paymentData?.voidCreditApplied) || 0);
                 const totalKHR = Math.max(0, subtotalKHR + deliveryFeeKHR - discountKHR - voidCreditKHR);
@@ -10795,6 +11207,7 @@
                     subtotalKHR,
                     deliveryFeeKHR,
                     discountKHR,
+                    khqrUniqueOffsetKHR,
                     pointsRedeemed: Number(paymentData?.pointsRedeemed) || 0,
                     voidCreditKHR,
                     linkedVoidReceiptNo: paymentData?.linkedVoidCredit?.receiptNo || null,
@@ -10887,6 +11300,7 @@
                         receiptNo: finalInvoiceNo,
                         shopId: activeShop.id,
                         amountKHR: totalKHR,
+                        khqrUniqueOffsetKHR,
                         method: normalizedMethod,
                         status: isVerifiedPaid ? 'paid' : 'pending',
                         apvRef: docToCommit.apvRef || null,
@@ -10915,6 +11329,7 @@
                             subtotal: subtotalKHR,
                             deliveryFee: deliveryFeeKHR,
                             discount: discountKHR,
+                            khqrUniqueOffsetKHR,
                             total: totalKHR,
                             exchangeRate: rate,
                             status: 'paid',
