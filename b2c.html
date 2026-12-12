@@ -72,6 +72,10 @@
                 init(appName) {
                     const cleanName = String(appName || 'Solaris Store').trim();
                     document.title = `${cleanName} — Online Store & Omnichannel Platform`;
+                    const appNameMeta = document.querySelector('meta[name="application-name"]');
+                    if (appNameMeta) appNameMeta.setAttribute('content', cleanName);
+                    const appleTitleMeta = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+                    if (appleTitleMeta) appleTitleMeta.setAttribute('content', cleanName);
                     state.appIconDataUrl = APP_LOGO_URL;
                     scheduleIdle(() => {
                         try {
@@ -1007,6 +1011,30 @@
         return err.message || fallback;
     };
 
+    const formatStaffAuthErr = (err, fallback = 'Unable to sign in. Please check your credentials.') => {
+        if (!err) return fallback;
+        const code = String(err.code || '').trim().toLowerCase();
+        if (code === 'auth/invalid-credential' || code === 'auth/invalid-login-credentials' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+            return 'Incorrect email or password. Please try again.';
+        }
+        if (code === 'auth/invalid-email') {
+            return 'Please enter a valid staff email address.';
+        }
+        if (code === 'auth/user-disabled') {
+            return 'This staff account has been disabled. Please contact an administrator.';
+        }
+        if (code === 'auth/too-many-requests') {
+            return 'Too many failed sign-in attempts. Please wait a moment and try again.';
+        }
+        if (code === 'auth/network-request-failed' || code === 'unavailable') {
+            return 'Network error while signing in. Check your internet connection and retry.';
+        }
+        if (code === 'timeout') {
+            return 'Sign-in timed out. Please check your connection and try again.';
+        }
+        return formatFirestoreErr(err, fallback);
+    };
+
     // Phase 2: Timeout Watchdog Utility (prevents hanging one-shot .get() calls on poor networks)
     const withTimeout = (promise, timeoutMs = 9000, label = 'Request') => {
         let timerId = null;
@@ -1243,7 +1271,7 @@
         const now = Date.now();
         const map = new Map();
         (reservations || []).forEach(r => {
-            if (r?.state !== 'active' || (r.expiresAtMs && r.expiresAtMs <= now)) return;
+            if (r?.state !== 'active' || (r.paidHold !== true && r.expiresAtMs && r.expiresAtMs <= now)) return;
             const key = `${r.shopId}__${r.productId}`;
             map.set(key, (map.get(key) || 0) + (Math.max(0, Number(r.quantity) || 0)));
         });
@@ -1494,56 +1522,34 @@
             // Phase 1 High-Safety Guard: Lock EMV Tag 99 (Dynamic Timestamp) to exact active valid timer
             if (amtStr) {
                 const nowMs = Date.now();
-                const createdAtMs = Number(customTs?.createdAtMs) > 0 ? Math.round(Number(customTs.createdAtMs)) : nowMs;
-                const fallbackExpiryMs = createdAtMs + Math.max(1, Number(expMins) || 2) * 60 * 1000;
-                const expiresAtMs = Number(customTs?.expiresAtMs) > createdAtMs
-                    ? Math.round(Number(customTs.expiresAtMs))
-                    : fallbackExpiryMs;
-                tagMap.set('99', this.formatTLV('00', String(createdAtMs)) + this.formatTLV('01', String(expiresAtMs)));
-            } else {
-                tagMap.delete('99');
+                const createdMs = Number(customTs?.createdAtMs) > 0 ? Math.round(Number(customTs.createdAtMs)) : nowMs;
+                const explicitExpMs = Number(customTs?.expiresAtMs) > createdMs ? Math.round(Number(customTs.expiresAtMs)) : 0;
+                const safeExpMins = Math.max(1, Math.min(60, Number(expMins) || 3));
+                const expiresMs = explicitExpMs || (createdMs + safeExpMins * 60 * 1000);
+                tagMap.set('99', this.formatTLV('00', String(createdMs)) + this.formatTLV('01', String(expiresMs)));
             }
 
             const orderedTags = Array.from(tagMap.keys()).sort((a, b) => Number(a) - Number(b));
-            let body = '';
-            orderedTags.forEach((tag) => {
-                const val = tagMap.get(tag);
-                if (val !== undefined && val !== null && val !== '') {
-                    body += this.formatTLV(tag, val);
-                }
-            });
-            const withCrcPrefix = `${body}6304`;
-            return `${withCrcPrefix}${this.crc16(withCrcPrefix)}`;
+            const body = orderedTags.map(t => this.formatTLV(t, tagMap.get(t))).join('') + '6304';
+            return body + this.crc16(body);
         },
-        // [ANCHOR: SOLARIS_KHQR_RENDER_AND_INSPECT — DO NOT INJECT REACT HOOKS INSIDE THIS OBJECT]
-        renderSvgDataUrl(payloadText, ec = 'Q') {
-            const clean = this.sanitizeEmvString(payloadText);
+        renderSvgDataUrl(payload, ec = 'Q') {
+            const clean = this.sanitizeEmvString(payload);
             if (!clean || typeof window.qrcode !== 'function') return '';
-            const level = ['L', 'M', 'Q', 'H'].includes(String(ec).toUpperCase()) ? String(ec).toUpperCase() : 'Q';
-            const cacheKey = `${level}::${clean}`;
+            const safeEc = ['L', 'M', 'Q', 'H'].includes(ec) ? ec : 'Q';
+            const cacheKey = `${safeEc}::${clean}`;
             if (this._cache.has(cacheKey)) return this._cache.get(cacheKey);
             try {
-                const qr = window.qrcode(0, level);
+                const qr = window.qrcode(0, safeEc);
                 qr.addData(clean);
                 qr.make();
-                const count = qr.getModuleCount();
-                const margin = 4;
-                const totalSize = count + margin * 2;
-                let pathData = '';
-                for (let r = 0; r < count; r++) {
-                    for (let c = 0; c < count; c++) {
-                        if (qr.isDark(r, c)) {
-                            pathData += `M${c + margin},${r + margin}h1v1h-1z`;
-                        }
-                    }
-                }
-                const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalSize} ${totalSize}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#ffffff"/><path d="${pathData}" fill="#000000"/></svg>`;
-                const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-                if (this._cache.size > 80) {
+                const svgTag = qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true });
+                const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgTag)}`;
+                this._cache.set(cacheKey, dataUrl);
+                if (this._cache.size > 40) {
                     const firstKey = this._cache.keys().next().value;
                     if (firstKey) this._cache.delete(firstKey);
                 }
-                this._cache.set(cacheKey, dataUrl);
                 return dataUrl;
             } catch (err) {
                 console.warn('[Solaris KHQR] SVG render error:', err?.message || err);
@@ -2258,44 +2264,93 @@
         );
     });
 
-    const StaffLoginForm = memo(({ dark, email, password, onEmailChange, onPasswordChange, busy, error, submitLabel = 'Sign In', onSubmit }) => (
-        <form onSubmit={onSubmit} className="space-y-3.5">
-            {error && (
-                <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-600 text-xs font-semibold">
-                    <i className="fas fa-circle-exclamation mr-1.5"></i>{error}
+    const StaffLoginForm = memo(({ dark, email, password, onEmailChange, onPasswordChange, busy, error, submitLabel = 'Sign In to Back Office', onSubmit }) => {
+        const [showPassword, setShowPassword] = useState(false);
+
+        return (
+            <form onSubmit={onSubmit} className="space-y-4">
+                {error && (
+                    <div
+                        role="alert"
+                        className={`p-3 rounded-2xl border text-xs font-semibold flex items-start gap-2.5 animate-fade-up ${
+                            dark
+                                ? 'bg-rose-950/45 border-rose-500/40 text-rose-200'
+                                : 'bg-rose-50 border-rose-200 text-rose-700'
+                        }`}
+                    >
+                        <span className="w-5 h-5 rounded-lg bg-rose-500/20 text-rose-500 flex items-center justify-center shrink-0 mt-0.5">
+                            <i className="fas fa-circle-exclamation text-[11px]"></i>
+                        </span>
+                        <span className="leading-snug break-words">{error}</span>
+                    </div>
+                )}
+
+                <div className="space-y-1.5">
+                    <label className={`block text-xs font-extrabold ${dark ? 'text-slate-200' : 'text-slate-700'}`}>
+                        Staff Email
+                    </label>
+                    <div className="relative">
+                        <i className={`fas fa-envelope absolute left-3.5 top-1/2 -translate-y-1/2 text-xs pointer-events-none ${dark ? 'text-slate-400' : 'text-slate-400'}`}></i>
+                        <input
+                            type="email"
+                            required
+                            autoComplete="username"
+                            disabled={busy}
+                            value={email}
+                            onChange={e => onEmailChange(e.target.value)}
+                            placeholder="staff@solaris.com"
+                            className={inputClass(dark, 'w-full pl-10 disabled:opacity-60')}
+                        />
+                    </div>
                 </div>
-            )}
-            <div>
-                <label className="block text-xs font-bold mb-1">Staff Email</label>
-                <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={e => onEmailChange(e.target.value)}
-                    placeholder="staff@solaris.com"
-                    className={inputClass(dark, 'w-full')}
-                />
-            </div>
-            <div>
-                <label className="block text-xs font-bold mb-1">Password</label>
-                <input
-                    type="password"
-                    required
-                    value={password}
-                    onChange={e => onPasswordChange(e.target.value)}
-                    placeholder="••••••••"
-                    className={inputClass(dark, 'w-full')}
-                />
-            </div>
-            <button
-                type="submit"
-                disabled={busy}
-                className="w-full min-h-[46px] py-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold shadow disabled:opacity-50 transition"
-            >
-                {busy ? 'Signing In...' : submitLabel}
-            </button>
-        </form>
-    ));
+
+                <div className="space-y-1.5">
+                    <label className={`block text-xs font-extrabold ${dark ? 'text-slate-200' : 'text-slate-700'}`}>
+                        Password
+                    </label>
+                    <div className="relative">
+                        <i className={`fas fa-lock absolute left-3.5 top-1/2 -translate-y-1/2 text-xs pointer-events-none ${dark ? 'text-slate-400' : 'text-slate-400'}`}></i>
+                        <input
+                            type={showPassword ? 'text' : 'password'}
+                            required
+                            autoComplete="current-password"
+                            disabled={busy}
+                            value={password}
+                            onChange={e => onPasswordChange(e.target.value)}
+                            placeholder="••••••••"
+                            className={inputClass(dark, 'w-full pl-10 pr-11 disabled:opacity-60')}
+                        />
+                        <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => setShowPassword(v => !v)}
+                            aria-label={showPassword ? 'Hide password' : 'Show password'}
+                            title={showPassword ? 'Hide password' : 'Show password'}
+                            className={`absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-xl flex items-center justify-center transition ${
+                                dark ? 'text-slate-400 hover:text-slate-200 hover:bg-slate-800' : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100'
+                            }`}
+                        >
+                            <i className={`fas ${showPassword ? 'fa-eye-slash' : 'fa-eye'} text-xs`}></i>
+                        </button>
+                    </div>
+                </div>
+
+                <button
+                    type="submit"
+                    disabled={busy}
+                    className="w-full min-h-[46px] py-3 px-4 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-blue-600/20 disabled:opacity-60 flex items-center justify-center gap-2 transition active:scale-[0.99]"
+                >
+                    <i className={`fas ${busy ? 'fa-spinner fa-spin' : 'fa-right-to-bracket'} text-xs`}></i>
+                    <span>{busy ? 'Verifying Staff Access...' : submitLabel}</span>
+                </button>
+
+                <div className={`flex items-center justify-center gap-1.5 text-[10.5px] font-semibold pt-0.5 ${dark ? 'text-slate-400' : 'text-slate-500'}`}>
+                    <i className="fas fa-shield-halved text-emerald-500 text-[10px]"></i>
+                    <span>Authorized POS Staff Only • Encrypted Session</span>
+                </div>
+            </form>
+        );
+    });
 
     // Phase 2: Dedicated B2C Post-Payment Confirmation Modal with Isolated 1-Second Live Countdown
     const OrderConfirmationModal = memo(({ order, shop, customerCoords, dark, onClose, onBackToStore, onViewOrders }) => {
@@ -3435,6 +3490,118 @@
                         ))}
                     </div>
                 </div>
+            </div>
+        );
+    });
+
+    // Phase 3: Admin-Only Application Identity & Name Editor (Isolated State)
+    const AppIdentityEditorCard = memo(({ dark, appName, onSaveAppName }) => {
+        const [draft, setDraft] = useState(() => String(appName || ''));
+        const [saving, setSaving] = useState(false);
+
+        useEffect(() => {
+            setDraft(String(appName || ''));
+        }, [appName]);
+
+        const trimmed = draft.replace(/\s+/g, ' ').trim();
+        const currentClean = String(appName || '').trim();
+        const isDirty = trimmed !== currentClean;
+        const isValid = trimmed.length >= 2 && trimmed.length <= 40;
+        const previewName = trimmed || currentClean || 'Solaris Store';
+
+        const handleSubmit = async (e) => {
+            e.preventDefault();
+            if (saving || !isValid || !isDirty) return;
+            setSaving(true);
+            try {
+                const ok = await onSaveAppName(trimmed);
+                if (ok) setDraft(trimmed);
+            } finally {
+                setSaving(false);
+            }
+        };
+
+        return (
+            <div className={`xl:col-span-2 p-4 sm:p-5 rounded-3xl border space-y-4 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-9 h-9 rounded-2xl bg-indigo-600/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                            <i className="fas fa-signature text-sm"></i>
+                        </div>
+                        <div className="min-w-0">
+                            <h3 className="font-black text-sm sm:text-base leading-tight">Application Identity &amp; Name</h3>
+                            <p className="text-[11px] opacity-65">Updates Storefront Header, Footer, Browser Title, Install App modal &amp; PWA Manifest live.</p>
+                        </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                        {isDirty && (
+                            <span className="px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[10px] font-black uppercase">
+                                Unsaved Changes
+                            </span>
+                        )}
+                        <span className="px-2.5 py-1 rounded-full bg-indigo-600/15 text-indigo-600 dark:text-indigo-400 text-[10px] font-black uppercase">
+                            <i className="fas fa-shield-halved mr-1 text-[9px]"></i>Admin Only
+                        </span>
+                    </div>
+                </div>
+
+                <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+                    <div className="lg:col-span-7 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                            <label className="text-[11px] font-bold">Custom Application Name</label>
+                            <span className={`text-[10.5px] font-mono font-bold tabular-nums ${trimmed.length > 40 ? 'text-rose-500' : 'opacity-60'}`}>
+                                {draft.length}/40
+                            </span>
+                        </div>
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                            <input
+                                type="text"
+                                required
+                                minLength={2}
+                                maxLength={40}
+                                disabled={saving}
+                                value={draft}
+                                onChange={e => setDraft(e.target.value)}
+                                placeholder="e.g., Solaris Store"
+                                className={inputClass(dark, 'flex-1 !min-h-[42px] !rounded-xl !text-xs sm:!text-sm font-bold')}
+                            />
+                            <div className="flex items-center gap-1.5 shrink-0">
+                                {isDirty && (
+                                    <button
+                                        type="button"
+                                        disabled={saving}
+                                        onClick={() => setDraft(currentClean)}
+                                        className="min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-500/15 hover:bg-slate-500/25 text-xs font-bold transition"
+                                    >
+                                        Reset
+                                    </button>
+                                )}
+                                <button
+                                    type="submit"
+                                    disabled={saving || !isValid || !isDirty}
+                                    className="min-h-[42px] px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 text-white text-xs font-extrabold shadow-sm flex items-center justify-center gap-1.5 transition"
+                                >
+                                    <i className={`fas ${saving ? 'fa-spinner fa-spin' : 'fa-check'}`}></i>
+                                    <span>{saving ? 'Saving...' : 'Save Name'}</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className={`lg:col-span-5 p-3 rounded-2xl border flex items-center gap-3 ${dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                        <BrandLogo
+                            sizeClass="w-10 h-10 rounded-xl"
+                            fallbackIcon="fa-store text-sm"
+                            alt={previewName}
+                            borderClass="border border-slate-200/80 dark:border-slate-700 shadow-xs"
+                        />
+                        <div className="min-w-0 flex-1">
+                            <div className="text-[10px] font-extrabold uppercase tracking-wider opacity-55">Live Brand Preview</div>
+                            <div className="text-sm font-black truncate">{previewName}</div>
+                            <div className="text-[10px] opacity-60 truncate">{previewName} — Online Store &amp; Omnichannel Platform</div>
+                        </div>
+                    </div>
+                </form>
             </div>
         );
     });
@@ -4934,6 +5101,7 @@
         const [remainingGraceSec, setRemainingGraceSec] = useState(0);
         const [qrVersion, setQrVersion] = useState(1);
         const qrBillRef = useMemo(() => (qrVersion > 1 ? `${billRef}-R${qrVersion}` : billRef), [billRef, qrVersion]);
+        const [savedQrMeta, setSavedQrMeta] = useState(null);
         const preExistingTrxIdsRef = useRef(new Set());
 
         useEffect(() => {
@@ -5402,6 +5570,16 @@
             if (!isKhqrTimerReady || !khqrExpiresAt) return '';
             return window.SolarisKHQREngine?.formatCambodiaTime?.(khqrExpiresAt, true) || '';
         }, [isKhqrTimerReady, khqrExpiresAt]);
+        const hasSavedCurrentQr = Boolean(
+            savedQrMeta &&
+            savedQrMeta.qrVersion === qrVersion &&
+            savedQrMeta.qrBillRef === qrBillRef
+        );
+        const hasExpiredSavedQr = Boolean(
+            hasSavedCurrentQr &&
+            isKhqrTimerExpired &&
+            !verifiedAbaPayload
+        );
         const handleSelectPaymentMethod = (nextMethod) => {
             if (nextMethod === method) return;
             if (verifiedAbaPayload) {
@@ -5581,6 +5759,7 @@
             }
             preExistingTrxIdsRef.current = existingIds;
             setQrVersion(1);
+            setSavedQrMeta(null);
             setKhqrWindow({ sessionKey: activeKhqrSessionKey, initiatedAt: nowMs, expiresAt: expMs, graceExpiresAt: graceExpMs, strictSessionStart: false });
             setRemainingValidSec(validDurationSec);
             setRemainingGraceSec(SETTLEMENT_GRACE_SEC);
@@ -5626,6 +5805,7 @@
             const nextExpires = nowMs + validDurationSec * 1000;
             const nextGraceExpires = nextExpires + SETTLEMENT_GRACE_SEC * 1000;
             setQrVersion(v => v + 1);
+            setSavedQrMeta(null);
             setKhqrWindow({
                 sessionKey: activeKhqrSessionKey,
                 initiatedAt: nextInitiated,
@@ -5714,11 +5894,11 @@
 
                 // Amount Pill
                 const primaryAmt = khqrCurrency === 'USD'
-                    ? `$${usdEquivalent} USD`
-                    : `${khrFormatter.format(khqrDueKhr)} ៛`;
+                    ? `${usdEquivalent} USD`
+                    : `${khrFormatter.format(khqrDueKhr)} KHR`;
                 const secondaryAmt = khqrCurrency === 'USD'
-                    ? `≈ ${khrFormatter.format(khqrDueKhr)} ៛`
-                    : `≈ $${usdEquivalent} USD`;
+                    ? `≈ ${khrFormatter.format(khqrDueKhr)} KHR`
+                    : `≈ ${usdEquivalent} USD`;
                 const pillText = `${primaryAmt}  •  ${secondaryAmt}${qrBillRef ? `  •  ${qrBillRef}` : ''}`;
 
                 ctx.fillStyle = '#F1F5F9';
@@ -5819,6 +5999,14 @@
                 const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png', 1.0));
                 if (!blob) throw new Error('Failed to generate PNG');
 
+                const nextSavedMeta = {
+                    qrVersion,
+                    qrBillRef,
+                    expiresAt: khqrExpiresAt,
+                    expiresClock: expiryLabel,
+                    savedAt: Date.now()
+                };
+
                 // Prefer native mobile Share Sheet ("Save Image" / "Save to Photos") when supported on iOS/Android
                 let shared = false;
                 try {
@@ -5831,6 +6019,7 @@
                                 text: `Scan to pay ${primaryAmt} before ${expiryLabel} (${accountName})`
                             });
                             shared = true;
+                            if (isMountedRef.current) setSavedQrMeta(nextSavedMeta);
                             triggerToast(`KHQR ready (valid until ${expiryLabel}) — tap "Save Image" to save.`);
                         }
                     }
@@ -5849,6 +6038,7 @@
                     link.click();
                     document.body.removeChild(link);
                     setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
+                    if (isMountedRef.current) setSavedQrMeta(nextSavedMeta);
                     triggerToast(`KHQR saved (valid until ${expiryLabel})! Open ABA Mobile → Scan from Gallery.`);
                 }
             } catch (err) {
@@ -5858,7 +6048,7 @@
             }
         }, [
             savingKhqrImage, isKhqrTimerExpired, isTooCloseToSaveQr, verifiedAbaPayload, enlargedQrImageDataUrl, qrImageDataUrl,
-            khqrCurrency, usdEquivalent, khqrDueKhr, qrBillRef, billRef, qrVersion, khqrExpiresClockLabel, showBakongIcon, accountName, displayMid,
+            khqrCurrency, usdEquivalent, khqrDueKhr, qrBillRef, billRef, qrVersion, khqrExpiresAt, khqrExpiresClockLabel, showBakongIcon, accountName, displayMid,
             usdAccount, khrAccount, triggerToast
         ]);
 
@@ -5983,8 +6173,8 @@
                     splitKhqrKhr: Number(khqrDueKhr || 0),
                     payerDisplay: `${parsedAba.payerName || 'ABA Customer'} (${parsedAba.maskedAccount || '*ABA'})`,
                     amountDisplay: parsedAba.currency === 'KHR'
-                        ? `៛${Number(parsedAba.amount).toLocaleString()}`
-                        : `$${Number(parsedAba.amount).toFixed(2)}`,
+                        ? `${Number(parsedAba.amount).toLocaleString()} KHR`
+                        : `${Number(parsedAba.amount).toFixed(2)} USD`,
                     apv: String(parsedAba.apv || 'VERIFIED'),
                     trxId: String(parsedAba.trxId || ''),
                     verifiedAbaPayload: parsedAba,
@@ -6161,7 +6351,7 @@
                         lastLatencyMs: window.SolarisPayWayVerifier?.lastPollTelemetry?.latencyMs || elapsedMs,
                         source: activeTransport,
                         lastCheckedTime: window.SolarisKHQREngine?.formatCambodiaTime?.(window.SolarisKHQREngine.getServerNowMs(), true) || '',
-                        lastSeenTrx: latestSeen ? `${latestSeen.currency === 'KHR' ? '៛' : '$'}${latestSeen.amount} (APV:${latestSeen.apv})` : null
+                        lastSeenTrx: latestSeen ? `${latestSeen.amount} ${latestSeen.currency} (APV:${latestSeen.apv})` : null
                     });
                 }
 
@@ -6169,7 +6359,7 @@
                     const startLabel = khqrInitiatedAt > 0
                         ? (window.SolarisKHQREngine?.formatCambodiaTime?.(khqrInitiatedAt, true) || 'now')
                         : 'now';
-                    triggerToast(`No matching payment (${Number(khqrDueKhr || 0).toLocaleString()} ៛) inside active window since ${startLabel}.`);
+                    triggerToast(`No matching payment (${Number(khqrDueKhr || 0).toLocaleString()} KHR) inside active window since ${startLabel}.`);
                 }
             } catch (err) {
                 console.warn('Live ABA check warning:', err);
@@ -6387,8 +6577,8 @@
                             </h3>
                             <p className="text-xs sm:text-sm text-slate-300 mt-1.5 max-w-sm">
                                 {verifiedAbaPayload.currency === 'KHR'
-                                    ? `៛${Number(verifiedAbaPayload.amount).toLocaleString()}`
-                                    : `$${Number(verifiedAbaPayload.amount).toFixed(2)}`}
+                                    ? `${Number(verifiedAbaPayload.amount).toLocaleString()} KHR`
+                                    : `${Number(verifiedAbaPayload.amount).toFixed(2)} USD`}
                                 {' paid by '}
                                 <strong className="text-white">{verifiedAbaPayload.payerName || 'ABA Customer'}</strong>
                                 {' • APV: '}
@@ -6410,17 +6600,17 @@
                         {(totalDiscount > 0 || voidCreditApplied > 0) && (
                             <div className={`text-xs flex items-center justify-center gap-2 flex-wrap ${dark ? 'text-slate-400' : 'text-slate-500'}`}>
                                 {totalDiscount > 0 && (
-                                    <span className="line-through">Subtotal: ៛{khrFormatter.format(effectiveGrossTotal)}</span>
+                                    <span className="line-through">Subtotal: {khrFormatter.format(effectiveGrossTotal)} KHR</span>
                                 )}
                                 {voidCreditApplied > 0 && (
                                     <span className="text-blue-600 dark:text-sky-300 font-bold">
-                                        Bill: ៛{khrFormatter.format(billAfterDiscount)} − Void Credit ({linkedVoidCredit.receiptNo}): ៛{khrFormatter.format(voidCreditApplied)}
+                                        Bill: {khrFormatter.format(billAfterDiscount)} KHR − Void Credit ({linkedVoidCredit.receiptNo}): {khrFormatter.format(voidCreditApplied)} KHR
                                     </span>
                                 )}
                             </div>
                         )}
-                        <div className="text-2xl sm:text-3xl md:text-4xl font-black text-blue-600 dark:text-blue-400 tabular-nums">៛{khrFormatter.format(netTotal)}</div>
-                        <div className={`text-xs font-semibold mt-0.5 tabular-nums ${dark ? 'text-slate-400' : 'text-slate-500'}`}>≈ {usdFormatter.format(netTotal / validRate)}</div>
+                        <div className="text-2xl sm:text-3xl md:text-4xl font-black text-blue-600 dark:text-blue-400 tabular-nums">{khrFormatter.format(netTotal)} <span className="text-base sm:text-lg font-extrabold opacity-80">KHR</span></div>
+                        <div className={`text-xs font-semibold mt-0.5 tabular-nums ${dark ? 'text-slate-400' : 'text-slate-500'}`}>≈ {(netTotal / validRate).toFixed(2)} USD</div>
                     </div>
 
                     <div className="p-3.5 sm:p-4 space-y-3 overflow-y-auto flex-1 flex flex-col">
@@ -6446,8 +6636,8 @@
                                         </div>
                                         <div className={`text-[11px] truncate ${dark ? 'text-emerald-100/90' : 'text-emerald-800'}`}>
                                             {verifiedAbaPayload.currency === 'KHR'
-                                                ? `៛${Number(verifiedAbaPayload.amount).toLocaleString()}`
-                                                : `$${Number(verifiedAbaPayload.amount).toFixed(2)}`}
+                                                ? `${Number(verifiedAbaPayload.amount).toLocaleString()} KHR`
+                                                : `${Number(verifiedAbaPayload.amount).toFixed(2)} USD`}
                                             {' • '}
                                             {verifiedAbaPayload.payerName || 'ABA Customer'} ({verifiedAbaPayload.maskedAccount || '*ABA'})
                                             {' • APV: '}
@@ -6499,7 +6689,7 @@
                                     <div className={`w-8 h-8 rounded-full text-white flex items-center justify-center shrink-0 shadow ${
                                         isInSettlementGrace ? 'bg-amber-500' : 'bg-rose-600'
                                     }`}>
-                                        <i className={`fas ${isInSettlementGrace ? 'fa-satellite-dish' : 'fa-hourglass-end'}`}></i>
+                                        <i className={`fas ${isInSettlementGrace ? 'fa-satellite-dish' : hasExpiredSavedQr ? 'fa-ban' : 'fa-hourglass-end'}`}></i>
                                     </div>
                                     <div className="min-w-0">
                                         <div className={`font-black uppercase tracking-wide ${
@@ -6509,7 +6699,9 @@
                                         }`}>
                                             {isInSettlementGrace
                                                 ? `QR Scan Closed — Checking Bank Settlement (${Math.floor(remainingGraceSec / 60)}:${String(remainingGraceSec % 60).padStart(2, '0')})`
-                                                : 'KHQR Payment Session Expired'}
+                                                : hasExpiredSavedQr
+                                                    ? 'Saved KHQR Image is Now Invalid — Regenerate New KHQR'
+                                                    : 'KHQR Code Expired — Regenerate Required'}
                                         </div>
                                         <div className={`text-[11px] leading-snug ${
                                             isInSettlementGrace
@@ -6518,7 +6710,9 @@
                                         }`}>
                                             {isInSettlementGrace
                                                 ? 'Already scanned & paid in your banking app? We are still listening for bank confirmation automatically — no need to restart.'
-                                                : 'This QR session and bank settlement window have ended. Generate a fresh KHQR code to pay.'}
+                                                : hasExpiredSavedQr
+                                                    ? `Do not scan or pay with your saved gallery QR (expired at ${savedQrMeta.expiresClock}). Regenerate a brand-new KHQR code before paying.`
+                                                    : 'This KHQR code has expired and cannot be scanned or paid. Tap Regenerate New KHQR to create a fresh code.'}
                                         </div>
                                     </div>
                                 </div>
@@ -6543,8 +6737,8 @@
                                                 : 'bg-rose-600 hover:bg-rose-700'
                                         }`}
                                     >
-                                        <i className="fas fa-redo"></i>
-                                        <span>Generate New KHQR</span>
+                                        <i className="fas fa-rotate"></i>
+                                        <span>Regenerate New KHQR</span>
                                     </button>
                                 </div>
                             </div>
@@ -6617,7 +6811,7 @@
                                                     <span className={`px-2.5 py-1 rounded-xl text-[10px] font-black shrink-0 tabular-nums ${
                                                         dark ? 'bg-sky-500/20 text-sky-200' : 'bg-sky-100 text-sky-700'
                                                     }`}>
-                                                        {deliveryFeeKHR > 0 ? `+៛${khrFormatter.format(deliveryFeeKHR)}` : 'Free'}
+                                                        {deliveryFeeKHR > 0 ? `+${khrFormatter.format(deliveryFeeKHR)} KHR` : 'Free'}
                                                     </span>
                                                 </div>
                                                 <div>
@@ -6870,16 +7064,16 @@
                                                                     {it.name}
                                                                 </div>
                                                                 <div className={`text-[10.5px] font-semibold tabular-nums ${dark ? 'text-slate-400' : 'text-slate-500'}`}>
-                                                                    {qty} × ៛{khrFormatter.format(unitKhr)}
+                                                                    {qty} × {khrFormatter.format(unitKhr)} KHR
                                                                 </div>
                                                             </div>
                                                         </div>
                                                         <div className="text-right shrink-0">
                                                             <div className="text-xs font-black text-blue-600 dark:text-blue-400 tabular-nums">
-                                                                ៛{khrFormatter.format(lineKhr)}
+                                                                {khrFormatter.format(lineKhr)} KHR
                                                             </div>
                                                             <div className={`text-[10px] font-semibold tabular-nums ${dark ? 'text-slate-400' : 'text-slate-500'}`}>
-                                                                {usdFormatter.format(lineKhr / validRate)}
+                                                                {(lineKhr / validRate).toFixed(2)} USD
                                                             </div>
                                                         </div>
                                                     </div>
@@ -6892,20 +7086,20 @@
                                         }`}>
                                             <div className={`flex items-center justify-between text-[11px] ${dark ? 'text-slate-400' : 'text-slate-600'}`}>
                                                 <span>Items Subtotal</span>
-                                                <span className="font-bold tabular-nums">៛{khrFormatter.format(b2cTicketSubtotalKhr)}</span>
+                                                <span className="font-bold tabular-nums">{khrFormatter.format(b2cTicketSubtotalKhr)} KHR</span>
                                             </div>
                                             {isDeliveryOrder && (
                                                 <div className={`flex items-center justify-between text-[11px] ${dark ? 'text-slate-400' : 'text-slate-600'}`}>
                                                     <span>Delivery Fee</span>
                                                     <span className="font-bold text-sky-600 dark:text-sky-400 tabular-nums">
-                                                        {deliveryFeeKHR > 0 ? `+៛${khrFormatter.format(deliveryFeeKHR)}` : 'Free'}
+                                                        {deliveryFeeKHR > 0 ? `+${khrFormatter.format(deliveryFeeKHR)} KHR` : 'Free'}
                                                     </span>
                                                 </div>
                                             )}
                                             <div className="flex items-center justify-between pt-1 font-black">
                                                 <span>Ticket Total</span>
                                                 <span className="text-blue-600 dark:text-blue-400 tabular-nums">
-                                                    ៛{khrFormatter.format(netTotal)} <span className={`text-[10.5px] font-bold ${dark ? 'text-slate-400' : 'text-slate-500'}`}>({usdFormatter.format(netTotal / validRate)})</span>
+                                                    {khrFormatter.format(netTotal)} KHR <span className={`text-[10.5px] font-bold ${dark ? 'text-slate-400' : 'text-slate-500'}`}>({(netTotal / validRate).toFixed(2)} USD)</span>
                                                 </span>
                                             </div>
                                         </div>
@@ -6946,7 +7140,7 @@
                                             <span>Payment Detected — Confirm Payer</span>
                                         </div>
                                         <div className="text-[11px] opacity-90">
-                                            Received <strong>{collisionCandidateAba.currency === 'KHR' ? `៛${Number(collisionCandidateAba.amount).toLocaleString()}` : `$${Number(collisionCandidateAba.amount).toFixed(2)}`}</strong> from <strong>{collisionCandidateAba.payerName} ({collisionCandidateAba.maskedAccount})</strong> via <strong>{collisionCandidateAba.paymentChannel || 'ABA PAY'}</strong> • APV: <code className="font-mono">{collisionCandidateAba.apv}</code>
+                                            Received <strong>{collisionCandidateAba.currency === 'KHR' ? `${Number(collisionCandidateAba.amount).toLocaleString()} KHR` : `${Number(collisionCandidateAba.amount).toFixed(2)} USD`}</strong> from <strong>{collisionCandidateAba.payerName} ({collisionCandidateAba.maskedAccount})</strong> via <strong>{collisionCandidateAba.paymentChannel || 'ABA PAY'}</strong> • APV: <code className="font-mono">{collisionCandidateAba.apv}</code>
                                         </div>
                                         <div className="flex gap-2">
                                             <button type="button" onClick={() => handleDismissCollisionCandidate(collisionCandidateAba)} className={`flex-1 py-2 rounded-xl font-bold text-[11px] ${dark ? 'bg-slate-800 text-slate-300' : 'bg-slate-200 text-slate-700'}`}>Not Mine</button>
@@ -6962,11 +7156,11 @@
                                                 <i className="fas fa-money-bill-wave"></i>
                                                 <span>{isSplitMethod ? '1. Cash Portion' : 'Cash Tendered'}</span>
                                             </span>
-                                            <span className="text-[10px] font-mono text-slate-400">Rate: ៛{khrFormatter.format(validRate)}</span>
+                                            <span className="text-[10px] font-mono text-slate-400">Rate: {khrFormatter.format(validRate)} KHR</span>
                                         </div>
                                         <div className="grid grid-cols-2 gap-2.5">
                                             <div>
-                                                <label className="block text-[11px] font-bold text-slate-300 mb-1">KHR (៛)</label>
+                                                <label className="block text-[11px] font-bold text-slate-300 mb-1">KHR</label>
                                                 <input
                                                     type="text"
                                                     inputMode="numeric"
@@ -6977,7 +7171,7 @@
                                                 />
                                             </div>
                                             <div>
-                                                <label className="block text-[11px] font-bold text-slate-300 mb-1">USD ($)</label>
+                                                <label className="block text-[11px] font-bold text-slate-300 mb-1">USD</label>
                                                 <input
                                                     type="text"
                                                     inputMode="decimal"
@@ -6992,7 +7186,7 @@
                                             <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-700 flex items-center justify-between text-xs">
                                                 <span className="text-slate-400 font-bold">{shortage > 0 ? 'Shortage' : 'Change Due'}</span>
                                                 <span className={`font-mono font-black ${shortage > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
-                                                    {shortage > 0 ? `-៛${khrFormatter.format(shortage)}` : `៛${khrFormatter.format(change)}`}
+                                                    {shortage > 0 ? `-${khrFormatter.format(shortage)} KHR` : `${khrFormatter.format(change)} KHR`}
                                                 </span>
                                             </div>
                                         )}
@@ -7013,11 +7207,11 @@
                                         <div className="grid grid-cols-2 gap-2">
                                             <div className="bg-slate-950/70 p-2.5 rounded-lg border border-emerald-500/30">
                                                 <div className="text-[10px] font-bold uppercase text-emerald-400">Amount Due (KHR)</div>
-                                                <div className="text-lg font-black text-white font-mono">៛{khrFormatter.format(khqrDueKhr)}</div>
+                                                <div className="text-lg font-black text-white font-mono">{khrFormatter.format(khqrDueKhr)}</div>
                                             </div>
                                             <div className="bg-slate-950/70 p-2.5 rounded-lg border border-sky-500/30">
                                                 <div className="text-[10px] font-bold uppercase text-sky-400">Amount Due (USD)</div>
-                                                <div className="text-lg font-black text-sky-300 font-mono">${usdEquivalent}</div>
+                                                <div className="text-lg font-black text-sky-300 font-mono">{usdEquivalent}</div>
                                             </div>
                                         </div>
 
@@ -7026,6 +7220,9 @@
                                                 <div className="font-black text-amber-300 flex items-center gap-1.5">
                                                     <i className="fas fa-exclamation-triangle"></i>
                                                     <span>Payment Detected — Confirm Payer</span>
+                                                </div>
+                                                <div className="text-slate-200 text-[11px]">
+                                                    Received <strong>{collisionCandidateAba.currency === 'KHR' ? `${Number(collisionCandidateAba.amount).toLocaleString()} KHR` : `${Number(collisionCandidateAba.amount).toFixed(2)} USD`}</strong> from <strong>{collisionCandidateAba.payerName} ({collisionCandidateAba.maskedAccount})</strong> via <strong>{collisionCandidateAba.paymentChannel || 'ABA PAY'}</strong> • APV: <code className="font-mono">{collisionCandidateAba.apv}</code>
                                                 </div>
                                                 <div className="text-slate-200 text-[11px]">
                                                     Received <strong>{collisionCandidateAba.currency === 'KHR' ? `៛${Number(collisionCandidateAba.amount).toLocaleString()}` : `$${Number(collisionCandidateAba.amount).toFixed(2)}`}</strong> from <strong>{collisionCandidateAba.payerName} ({collisionCandidateAba.maskedAccount})</strong> via <strong>{collisionCandidateAba.paymentChannel || 'ABA PAY'}</strong> • APV: <code className="font-mono">{collisionCandidateAba.apv}</code>
@@ -7107,7 +7304,7 @@
                                                         {liveDiagTelemetry.source} • #{liveDiagTelemetry.pollCount} ({liveDiagTelemetry.lastLatencyMs}ms)
                                                     </span>
                                                     <div className="flex items-center gap-1.5 shrink-0">
-                                                        <span className="text-sky-400">Rate: ៛{khrFormatter.format(validRate)}</span>
+                                                        <span className="text-sky-400">Rate: {khrFormatter.format(validRate)} KHR</span>
                                                     </div>
                                                 </div>
                                             )}
@@ -7125,7 +7322,7 @@
                                                                 className="w-full text-left p-1.5 rounded-lg bg-slate-800 hover:bg-emerald-900/40 border border-slate-700 hover:border-emerald-500/50 flex items-center justify-between gap-2 text-[10px] transition"
                                                             >
                                                                 <span className="truncate text-slate-200 font-semibold">
-                                                                    {p.currency === 'KHR' ? `៛${Number(p.amount).toLocaleString()}` : `$${Number(p.amount).toFixed(2)}`} • {p.payerName} ({p.maskedAccount}) {p.paymentCategory === 'OUTDOOR_KHQR' ? `[${p.sourceBank}]` : '[ABA PAY]'}
+                                                                    {p.currency === 'KHR' ? `${Number(p.amount).toLocaleString()} KHR` : `${Number(p.amount).toFixed(2)} USD`} • {p.payerName} ({p.maskedAccount}) {p.paymentCategory === 'OUTDOOR_KHQR' ? `[${p.sourceBank}]` : '[ABA PAY]'}
                                                                 </span>
                                                                 <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white font-black shrink-0">Claim APV {p.apv}</span>
                                                             </button>
@@ -7161,7 +7358,7 @@
                                     </div>
                                     <div className="px-3.5 py-2 rounded-xl bg-slate-950/80 border border-slate-800 text-xs font-mono">
                                         <span className="text-slate-400">Remaining KHQR: </span>
-                                        <strong className="text-sky-400">៛{khrFormatter.format(splitKhqrAmount)}</strong>
+                                        <strong className="text-sky-400">{khrFormatter.format(splitKhqrAmount)} KHR</strong>
                                     </div>
                                 </div>
                             )}
@@ -7172,7 +7369,7 @@
                                         <i className="fas fa-check-double text-3xl"></i>
                                     </div>
                                     <div className="space-y-1 max-w-xs">
-                                        <h4 className="text-sm font-black text-emerald-300 uppercase tracking-wider">Even 1:1 Exchange — ៛0 Due</h4>
+                                        <h4 className="text-sm font-black text-emerald-300 uppercase tracking-wider">Even 1:1 Exchange — 0 KHR Due</h4>
                                         <p className="text-xs text-slate-300 leading-relaxed">
                                             Linked void credit (<strong>{linkedVoidCredit?.receiptNo}</strong>) covers 100% of this bill. Click <strong>Complete Exchange Sale</strong> below to finalize.
                                         </p>
@@ -7197,7 +7394,7 @@
                                                         : dark ? 'text-slate-400 hover:text-white' : 'text-slate-600 hover:text-slate-900'
                                                 }`}
                                             >
-                                                KHR (៛)
+                                                KHR
                                             </button>
                                             <button
                                                 type="button"
@@ -7208,7 +7405,7 @@
                                                         : dark ? 'text-slate-400 hover:text-white' : 'text-slate-600 hover:text-slate-900'
                                                 }`}
                                             >
-                                                USD ($)
+                                                USD
                                             </button>
                                         </div>
                                         <div className="flex items-center gap-1.5">
@@ -7292,15 +7489,15 @@
                                                 <div className="mb-2.5 px-3 py-1 rounded-full bg-stone-100 border border-stone-200 flex items-center gap-1.5 flex-wrap justify-center">
                                                     {khqrCurrency === 'KHR' ? (
                                                         <>
-                                                            <span className="text-xs font-black text-[#004D64]">{khrFormatter.format(khqrDueKhr)} ៛</span>
+                                                            <span className="text-xs font-black text-[#004D64]">{khrFormatter.format(khqrDueKhr)} KHR</span>
                                                             <span className="text-stone-300">•</span>
-                                                            <span className="text-[11px] font-bold text-[#24A8C7]">≈ ${usdEquivalent}</span>
+                                                            <span className="text-[11px] font-bold text-[#24A8C7]">≈ {usdEquivalent} USD</span>
                                                         </>
                                                     ) : (
                                                         <>
-                                                            <span className="text-xs font-black text-[#24A8C7]">${usdEquivalent} USD</span>
+                                                            <span className="text-xs font-black text-[#24A8C7]">{usdEquivalent} USD</span>
                                                             <span className="text-stone-300">•</span>
-                                                            <span className="text-[11px] font-bold text-[#004D64]">≈ {khrFormatter.format(khqrDueKhr)} ៛</span>
+                                                            <span className="text-[11px] font-bold text-[#004D64]">≈ {khrFormatter.format(khqrDueKhr)} KHR</span>
                                                         </>
                                                     )}
                                                     {billRef && (
@@ -7345,23 +7542,29 @@
                                                                     </div>
                                                                 )}
                                                                 {isKhqrTimerExpired && !verifiedAbaPayload && (
-                                                                    <div className="absolute inset-0 bg-white/90 backdrop-blur-[1px] rounded-xl flex flex-col items-center justify-center p-3 text-center gap-1.5 z-20">
+                                                                    <div className="absolute inset-0 bg-white/95 backdrop-blur-[2px] rounded-xl flex flex-col items-center justify-center p-3 text-center gap-1.5 z-20">
                                                                         <div className={`w-9 h-9 rounded-full flex items-center justify-center ${
                                                                             isInSettlementGrace
                                                                                 ? 'bg-amber-100 text-amber-600'
                                                                                 : 'bg-rose-100 text-rose-600'
                                                                         }`}>
-                                                                            <i className={`fas ${isInSettlementGrace ? 'fa-satellite-dish' : 'fa-hourglass-end'} text-sm`}></i>
+                                                                            <i className={`fas ${isInSettlementGrace ? 'fa-satellite-dish' : hasExpiredSavedQr ? 'fa-ban' : 'fa-hourglass-end'} text-sm`}></i>
                                                                         </div>
                                                                         <div className={`text-xs font-black leading-tight ${
                                                                             isInSettlementGrace ? 'text-amber-700' : 'text-rose-700'
                                                                         }`}>
-                                                                            {isInSettlementGrace ? 'Scan Closed — Checking Bank' : 'KHQR Session Expired'}
+                                                                            {isInSettlementGrace
+                                                                                ? 'Scan Closed — Checking Bank'
+                                                                                : hasExpiredSavedQr
+                                                                                    ? 'Saved KHQR Image Invalid'
+                                                                                    : 'KHQR Expired — Do Not Scan'}
                                                                         </div>
                                                                         <p className="text-[10px] text-slate-600 leading-snug">
                                                                             {isInSettlementGrace
                                                                                 ? `Listening for in-flight payments (${Math.floor(remainingGraceSec / 60)}:${String(remainingGraceSec % 60).padStart(2, '0')})`
-                                                                                : 'Generate a fresh valid QR code to scan'}
+                                                                                : hasExpiredSavedQr
+                                                                                    ? `Do not pay with saved gallery QR (${savedQrMeta.expiresClock}). Regenerate a new code.`
+                                                                                    : 'This QR can no longer be scanned or paid. Regenerate a fresh KHQR.'}
                                                                         </p>
                                                                         {isInSettlementGrace && (
                                                                             <button
@@ -7383,8 +7586,8 @@
                                                                                     : 'bg-rose-600 hover:bg-rose-700'
                                                                             }`}
                                                                         >
-                                                                            <i className="fas fa-redo text-[9px]"></i>
-                                                                            <span>Generate New KHQR</span>
+                                                                            <i className="fas fa-rotate text-[9px]"></i>
+                                                                            <span>Regenerate New KHQR</span>
                                                                         </button>
                                                                     </div>
                                                                 )}
@@ -7511,6 +7714,52 @@
                                         </div>
                                     )}
 
+                                    {hasSavedCurrentQr && !verifiedAbaPayload && (
+                                        <div className={`w-full max-w-[330px] px-3 py-2 rounded-xl border text-[11px] flex items-start justify-between gap-2 animate-fade-in-up ${
+                                            hasExpiredSavedQr
+                                                ? dark
+                                                    ? 'bg-rose-950/50 border-rose-500/60 text-rose-200'
+                                                    : 'bg-rose-50 border-rose-300 text-rose-900'
+                                                : dark
+                                                    ? 'bg-sky-950/35 border-sky-500/40 text-sky-200'
+                                                    : 'bg-sky-50 border-sky-200 text-sky-900'
+                                        }`}>
+                                            <div className="flex items-start gap-2 min-w-0">
+                                                <i className={`fas ${hasExpiredSavedQr ? 'fa-ban text-rose-500' : 'fa-shield-halved text-sky-500'} mt-0.5 shrink-0`}></i>
+                                                <div className="leading-snug min-w-0">
+                                                    {hasExpiredSavedQr ? (
+                                                        <>
+                                                            <div className="font-black text-rose-600 dark:text-rose-300 uppercase text-[10px] tracking-wide">
+                                                                Saved KHQR Image Invalidated
+                                                            </div>
+                                                            <div className="text-[10.5px]">
+                                                                Do <strong>not</strong> scan your saved gallery QR (expired at <strong>{savedQrMeta.expiresClock}</strong>). Tap <strong>Regenerate</strong> for a new KHQR.
+                                                            </div>
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            <div className="font-extrabold text-[10.5px]">
+                                                                Saved KHQR{savedQrMeta.qrVersion > 1 ? ` #${savedQrMeta.qrVersion}` : ''} valid until <span className="font-mono font-black">{savedQrMeta.expiresClock}</span>
+                                                            </div>
+                                                            <div className="text-[10px] opacity-80">
+                                                                Complete payment in ABA Mobile before timer hits 0:00.
+                                                            </div>
+                                                        </>
+                                                    )}
+                                                </div>
+                                            </div>
+                                            {hasExpiredSavedQr && (
+                                                <button
+                                                    type="button"
+                                                    onClick={handleExtendValidTimer}
+                                                    className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-black shrink-0 transition active:scale-95"
+                                                >
+                                                    Regenerate
+                                                </button>
+                                            )}
+                                        </div>
+                                    )}
+
                                     {b2cMode && (
                                         <div className={`w-full max-w-[330px] px-3 py-2.5 rounded-xl border text-[11px] space-y-1.5 ${
                                             verifiedAbaPayload
@@ -7546,7 +7795,9 @@
                                                             : isInSettlementGrace
                                                                 ? `Checking bank settlement (${Math.floor(remainingGraceSec / 60)}:${String(remainingGraceSec % 60).padStart(2, '0')})`
                                                                 : isKhqrTimerExpired
-                                                                    ? 'KHQR Expired — Generate new QR'
+                                                                    ? (hasExpiredSavedQr
+                                                                        ? 'Saved KHQR Invalid — Regenerate QR'
+                                                                        : 'KHQR Expired — Regenerate QR')
                                                                     : 'Listening for ABA KHQR...'}
                                                     </span>
                                                 </div>
@@ -7577,8 +7828,8 @@
                                                             onClick={handleExtendValidTimer}
                                                             className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-black shrink-0 flex items-center gap-1 transition active:scale-95"
                                                         >
-                                                            <i className="fas fa-redo text-[9px]"></i>
-                                                            <span>New KHQR</span>
+                                                            <i className="fas fa-rotate text-[9px]"></i>
+                                                            <span>Regenerate</span>
                                                         </button>
                                                     ) : (
                                                         <button
@@ -7667,13 +7918,13 @@
                                                     <div className="text-xs font-extrabold text-slate-500 uppercase tracking-wider">{accountName}</div>
                                                     <div className="text-2xl font-black text-[#004D64] font-mono">
                                                         {khqrCurrency === 'KHR'
-                                                            ? `៛${khrFormatter.format(khqrDueKhr)}`
-                                                            : `$${usdEquivalent} USD`}
+                                                            ? `${khrFormatter.format(khqrDueKhr)} KHR`
+                                                            : `${usdEquivalent} USD`}
                                                     </div>
                                                     <div className="text-xs font-bold text-slate-500 font-mono">
                                                         {khqrCurrency === 'KHR'
-                                                            ? `≈ $${usdEquivalent} USD`
-                                                            : `≈ ៛${khrFormatter.format(khqrDueKhr)}`}
+                                                            ? `≈ ${usdEquivalent} USD`
+                                                            : `≈ ${khrFormatter.format(khqrDueKhr)} KHR`}
                                                         {billRef ? ` • ${billRef}` : ''}
                                                     </div>
                                                 </div>
@@ -7687,9 +7938,9 @@
                                                         <img
                                                             src={enlargedQrImageDataUrl}
                                                             alt="Enlarged Bakong KHQR"
-                                                            className="w-[280px] h-[280px] sm:w-[340px] sm:h-[340px] object-contain block"
+                                                            className={`w-[280px] h-[280px] sm:w-[340px] sm:h-[340px] object-contain block transition ${isKhqrTimerExpired && !verifiedAbaPayload ? 'opacity-20 blur-[2.5px]' : ''}`}
                                                         />
-                                                        {showBakongIcon && (
+                                                        {showBakongIcon && !(isKhqrTimerExpired && !verifiedAbaPayload) && (
                                                             <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                                                                 <div className="w-[52px] h-[52px] rounded-full bg-white p-[3.5px] shadow-md flex items-center justify-center">
                                                                     <div className="w-full h-full rounded-full bg-[#DC1F26] flex items-center justify-center">
@@ -7702,6 +7953,29 @@
                                                                         </svg>
                                                                     </div>
                                                                 </div>
+                                                            </div>
+                                                        )}
+                                                        {isKhqrTimerExpired && !verifiedAbaPayload && (
+                                                            <div className="absolute inset-0 bg-white/95 backdrop-blur-[2px] rounded-2xl flex flex-col items-center justify-center p-5 text-center gap-2 z-20">
+                                                                <div className="w-12 h-12 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center">
+                                                                    <i className={`fas ${hasExpiredSavedQr ? 'fa-ban' : 'fa-hourglass-end'} text-lg`}></i>
+                                                                </div>
+                                                                <div className="text-sm font-black text-rose-700 leading-tight">
+                                                                    {hasExpiredSavedQr ? 'Saved KHQR Image Invalid' : 'KHQR Expired — Do Not Scan'}
+                                                                </div>
+                                                                <p className="text-xs text-slate-600 leading-snug max-w-[240px]">
+                                                                    {hasExpiredSavedQr
+                                                                        ? `Do not scan or pay with your saved gallery QR (expired at ${savedQrMeta.expiresClock}). Regenerate a fresh KHQR.`
+                                                                        : 'This KHQR code has expired and can no longer be used. Regenerate a brand-new KHQR.'}
+                                                                </p>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={handleExtendValidTimer}
+                                                                    className="mt-1 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black shadow-sm flex items-center justify-center gap-1.5 transition active:scale-95"
+                                                                >
+                                                                    <i className="fas fa-rotate text-[11px]"></i>
+                                                                    <span>Regenerate New KHQR</span>
+                                                                </button>
                                                             </div>
                                                         )}
                                                     </div>
@@ -7734,16 +8008,16 @@
                                                         </>
                                                     ) : isKhqrTimerExpired ? (
                                                         <>
-                                                            <span className="flex items-center gap-1.5 font-bold text-rose-600">
-                                                                <i className="fas fa-hourglass-end"></i>
-                                                                Session Expired — Paused
+                                                            <span className="flex items-center gap-1.5 font-bold text-rose-600 truncate">
+                                                                <i className={`fas ${hasExpiredSavedQr ? 'fa-ban' : 'fa-hourglass-end'} shrink-0`}></i>
+                                                                <span>{hasExpiredSavedQr ? 'Saved KHQR Invalid — Do Not Scan' : 'KHQR Expired — Regenerate Required'}</span>
                                                             </span>
                                                             <button
                                                                 type="button"
                                                                 onClick={handleExtendValidTimer}
-                                                                className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-black text-[10px] transition"
+                                                                className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-black text-[10px] shrink-0 transition"
                                                             >
-                                                                <i className="fas fa-redo mr-1"></i>Generate New KHQR
+                                                                <i className="fas fa-rotate mr-1"></i>Regenerate New KHQR
                                                             </button>
                                                         </>
                                                     ) : (
@@ -7794,7 +8068,7 @@
                                                 <span>Payment Detected — Confirm Payer</span>
                                             </div>
                                             <div className="text-slate-200 text-[11px]">
-                                                Received <strong>{collisionCandidateAba.currency === 'KHR' ? `៛${Number(collisionCandidateAba.amount).toLocaleString()}` : `$${Number(collisionCandidateAba.amount).toFixed(2)}`}</strong> from <strong>{collisionCandidateAba.payerName} ({collisionCandidateAba.maskedAccount})</strong> via <strong>{collisionCandidateAba.paymentChannel || 'ABA PAY'}</strong> • APV: <code className="font-mono">{collisionCandidateAba.apv}</code>
+                                                Received <strong>{collisionCandidateAba.currency === 'KHR' ? `${Number(collisionCandidateAba.amount).toLocaleString()} KHR` : `${Number(collisionCandidateAba.amount).toFixed(2)} USD`}</strong> from <strong>{collisionCandidateAba.payerName} ({collisionCandidateAba.maskedAccount})</strong> via <strong>{collisionCandidateAba.paymentChannel || 'ABA PAY'}</strong> • APV: <code className="font-mono">{collisionCandidateAba.apv}</code>
                                             </div>
                                             <div className="flex gap-2">
                                                 <button type="button" onClick={() => handleDismissCollisionCandidate(collisionCandidateAba)} className="flex-1 py-1.5 rounded-lg bg-slate-700 text-slate-300 font-bold text-[11px]">Not Mine</button>
@@ -7873,7 +8147,7 @@
                                                         <i className="fas fa-satellite-dish text-emerald-400 mr-1"></i>
                                                         {liveDiagTelemetry.source} • #{liveDiagTelemetry.pollCount} ({liveDiagTelemetry.lastLatencyMs}ms)
                                                     </span>
-                                                    <span className="text-sky-400 shrink-0 ml-1">Match: ៛{Number(khqrDueKhr || 0).toLocaleString()} / ${usdEquivalent}</span>
+                                                    <span className="text-sky-400 shrink-0 ml-1">Match: {Number(khqrDueKhr || 0).toLocaleString()} KHR / {usdEquivalent} USD</span>
                                                 </div>
                                             )}
 
@@ -7890,7 +8164,7 @@
                                                                 className="w-full text-left p-1.5 rounded-lg bg-slate-800 hover:bg-emerald-900/40 border border-slate-700 hover:border-emerald-500/50 flex items-center justify-between gap-2 text-[10px] transition"
                                                             >
                                                                 <span className="truncate text-slate-200 font-semibold">
-                                                                    {p.currency === 'KHR' ? `៛${Number(p.amount).toLocaleString()}` : `$${Number(p.amount).toFixed(2)}`} • {p.payerName} ({p.maskedAccount}) {p.paymentCategory === 'OUTDOOR_KHQR' ? `[${p.sourceBank}]` : '[ABA PAY]'}
+                                                                    {p.currency === 'KHR' ? `${Number(p.amount).toLocaleString()} KHR` : `${Number(p.amount).toFixed(2)} USD`} • {p.payerName} ({p.maskedAccount}) {p.paymentCategory === 'OUTDOOR_KHQR' ? `[${p.sourceBank}]` : '[ABA PAY]'}
                                                                 </span>
                                                                 <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white font-black shrink-0">Claim APV {p.apv}</span>
                                                             </button>
@@ -7922,11 +8196,11 @@
                                 <div className="flex items-center justify-between gap-1.5 mb-1.5">
                                     <label className="text-xs sm:text-sm font-bold text-slate-300 flex items-center gap-1.5 min-w-0 truncate">
                                         <i className={`fas ${manualDiscountType === 'pct' ? 'fa-percent' : 'fa-tag'} text-emerald-400 shrink-0`}></i>
-                                        <span>Manual Dis ({manualDiscountType === 'pct' ? '%' : '៛'})</span>
+                                        <span>Manual Dis ({manualDiscountType === 'pct' ? '%' : 'KHR'})</span>
                                         {parsedManualDiscount > 0 && (
                                             <span className="text-xs font-black text-emerald-400 truncate">
                                                 {manualDiscountType === 'pct'
-                                                    ? `(-៛${khrFormatter.format(parsedManualDiscount)})`
+                                                    ? `(-${khrFormatter.format(parsedManualDiscount)} KHR)`
                                                     : `(-${parsedManualDiscountPct}%)`}
                                             </span>
                                         )}
@@ -7972,14 +8246,14 @@
                                             type="button"
                                             disabled={requiredDiscountPin && !isDiscountUnlocked}
                                             onClick={() => handleDiscountTypeChange('amt')}
-                                            className={`px-3.5 sm:px-4 h-full rounded-lg text-sm sm:text-base font-black transition disabled:opacity-50 disabled:cursor-not-allowed ${
+                                            className={`px-3.5 sm:px-4 h-full rounded-lg text-xs sm:text-sm font-black transition disabled:opacity-50 disabled:cursor-not-allowed ${
                                                 manualDiscountType === 'amt'
                                                     ? 'bg-emerald-600 text-white shadow-md'
                                                     : 'text-slate-400 hover:text-white'
                                             }`}
-                                            title="Discount by Fixed Amount (៛)"
+                                            title="Discount by Fixed Amount (KHR)"
                                         >
-                                            ៛
+                                            KHR
                                         </button>
                                     </div>
                                     <div className="relative flex-1 min-w-0">
@@ -7990,13 +8264,13 @@
                                             onChange={e => handleDiscountChange(e.target.value)}
                                             disabled={(requiredDiscountPin && !isDiscountUnlocked) || Boolean(verifiedAbaPayload)}
                                             placeholder="0"
-                                            className="w-full bg-slate-800 text-emerald-300 font-black pl-3.5 pr-9 py-2 rounded-xl border border-slate-600 focus:border-emerald-500 outline-none text-base sm:text-lg h-[48px] font-mono disabled:opacity-50 disabled:cursor-not-allowed"
+                                            className="w-full bg-slate-800 text-emerald-300 font-black pl-3.5 pr-12 py-2 rounded-xl border border-slate-600 focus:border-emerald-500 outline-none text-base sm:text-lg h-[48px] font-mono disabled:opacity-50 disabled:cursor-not-allowed"
                                             min="0"
                                             max={manualDiscountType === 'pct' ? '100' : total}
                                             step="any"
                                         />
-                                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-sm sm:text-base font-black text-slate-400 pointer-events-none">
-                                            {manualDiscountType === 'pct' ? '%' : '៛'}
+                                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs sm:text-sm font-black text-slate-400 pointer-events-none">
+                                            {manualDiscountType === 'pct' ? '%' : 'KHR'}
                                         </span>
                                     </div>
                                 </div>
@@ -8109,19 +8383,21 @@
                                 {isProcessing || autoSubmitStatus === 'submitting' ? (
                                     <div className="loader w-4 h-4"></div>
                                 ) : isKhqrVerificationPending ? (
-                                    <i className={`fas ${isKhqrTimerExpired && !isInSettlementGrace ? 'fa-hourglass-end' : 'fa-spinner fa-spin'}`}></i>
+                                    <i className={`fas ${isKhqrTimerExpired && !isInSettlementGrace ? (hasExpiredSavedQr ? 'fa-ban' : 'fa-hourglass-end') : 'fa-spinner fa-spin'}`}></i>
                                 ) : (
                                     <i className="fas fa-check"></i>
                                 )}
                                 {isBelowVoidCredit
-                                    ? `Add +៛${khrFormatter.format(voidCreditShortfall)} More (No-Refund)`
+                                    ? `Add +${khrFormatter.format(voidCreditShortfall)} KHR More (No-Refund)`
                                     : isMissingDeliveryAddress
                                         ? 'Enter Delivery Address'
                                         : isKhqrVerificationPending
                                             ? (isInSettlementGrace
                                                 ? 'Checking Bank Settlement...'
                                                 : isKhqrTimerExpired
-                                                    ? 'KHQR Expired — Generate New QR'
+                                                    ? (hasExpiredSavedQr
+                                                        ? 'Saved KHQR Invalid — Regenerate New QR'
+                                                        : 'KHQR Expired — Regenerate New QR')
                                                     : 'Waiting for KHQR Payment...')
                                             : verifiedAbaPayload
                                                 ? 'Complete Verified Order'
@@ -8171,6 +8447,7 @@
         const [authMode, setAuthMode] = useState('initializing'); // 'initializing' | 'anonymous' | 'public' | 'employee' | 'none'
         const [authUser, setAuthUser] = useState(null);
         const [employeeProfile, setEmployeeProfile] = useState(null);
+        const [staffSessionHydrating, setStaffSessionHydrating] = useState(false);
 
         const [shops, setShops] = useState(() =>
             Array.isArray(INITIAL_SWR_CACHE?.shops) ? INITIAL_SWR_CACHE.shops : []
@@ -8495,6 +8772,45 @@
             return () => { active = false; };
         }, []);
 
+        // Phase 1: Shared atomic staff profile & status resolver (used by both login & session restore)
+        const resolveEmployeeProfile = useCallback(async (user) => {
+            if (!user) return { profile: null, isDeactivated: false };
+            let profile = null;
+            if (b2cDb) {
+                try {
+                    const directSnap = await withTimeout(b2cDb.collection('users').doc(user.uid).get(), 7000, 'Load Staff Profile');
+                    if (directSnap.exists) {
+                        profile = { uid: user.uid, id: directSnap.id, ...(directSnap.data() || {}) };
+                    } else if (user.email) {
+                        const byEmail = await withTimeout(
+                            b2cDb.collection('users').where('email', '==', user.email).limit(1).get(),
+                            7000,
+                            'Load Staff Profile By Email'
+                        );
+                        if (!byEmail.empty) {
+                            const d = byEmail.docs[0];
+                            profile = { uid: user.uid, id: d.id, ...(d.data() || {}) };
+                        }
+                    }
+                } catch (err) {
+                    console.warn('[Solaris Auth] Staff profile lookup fallback:', err?.message || err);
+                }
+            }
+            const statusLower = String(profile?.status || '').trim().toLowerCase();
+            if (profile && DEACTIVATED_STATUSES.has(statusLower)) {
+                return { profile, isDeactivated: true };
+            }
+            return {
+                profile: profile || {
+                    uid: user.uid,
+                    email: user.email || '',
+                    name: user.displayName || user.email || 'Staff',
+                    role: 'staff'
+                },
+                isDeactivated: false
+            };
+        }, []);
+
         // Firebase Auth Session Bootstrap (Public/Anonymous for Front Store + Employee Profile for Back Office)
         useEffect(() => {
             if (!b2cAuth) {
@@ -8509,6 +8825,7 @@
                 if (!user) {
                     setAuthUser(null);
                     setEmployeeProfile(null);
+                    setStaffSessionHydrating(false);
                     setAuthMode(b2cDb ? 'public' : 'none');
                     if (!anonAttempted) {
                         anonAttempted = true;
@@ -8519,53 +8836,30 @@
                 if (user.isAnonymous) {
                     setAuthUser(user);
                     setEmployeeProfile(null);
+                    setStaffSessionHydrating(false);
                     setAuthMode('anonymous');
                     return;
                 }
                 setAuthUser(user);
+                setStaffSessionHydrating(true);
                 try {
-                    let profile = null;
-                    if (b2cDb) {
-                        const directSnap = await withTimeout(b2cDb.collection('users').doc(user.uid).get(), 7000, 'Load Staff Profile');
-                        if (directSnap.exists) {
-                            profile = { uid: user.uid, id: directSnap.id, ...(directSnap.data() || {}) };
-                        } else if (user.email) {
-                            const byEmail = await withTimeout(
-                                b2cDb.collection('users').where('email', '==', user.email).limit(1).get(),
-                                7000,
-                                'Load Staff Profile By Email'
-                            );
-                            if (!byEmail.empty) {
-                                const d = byEmail.docs[0];
-                                profile = { uid: user.uid, id: d.id, ...(d.data() || {}) };
-                            }
-                        }
-                    }
+                    const { profile, isDeactivated } = await resolveEmployeeProfile(user);
                     if (!active) return;
-                    const statusLower = String(profile?.status || '').trim().toLowerCase();
-                    if (profile && DEACTIVATED_STATUSES.has(statusLower)) {
+                    if (isDeactivated) {
                         await b2cAuth.signOut().catch(() => {});
+                        setAuthUser(null);
                         setEmployeeProfile(null);
                         setAuthMode(b2cDb ? 'public' : 'none');
                         showToast('This staff account is deactivated.', 'error');
                         return;
                     }
-                    setEmployeeProfile(profile || {
-                        uid: user.uid,
-                        email: user.email || '',
-                        name: user.displayName || user.email || 'Staff',
-                        role: 'staff'
-                    });
+                    setEmployeeProfile(profile);
                     setAuthMode('employee');
-                } catch (err) {
-                    if (!active) return;
-                    setEmployeeProfile({
-                        uid: user.uid,
-                        email: user.email || '',
-                        name: user.displayName || user.email || 'Staff',
-                        role: 'staff'
-                    });
-                    setAuthMode('employee');
+                    if (!isManagerOrAdminRole(profile)) {
+                        setPosTab(prev => (prev === 'config' ? 'queue' : prev));
+                    }
+                } finally {
+                    if (active) setStaffSessionHydrating(false);
                 }
             });
 
@@ -8573,23 +8867,24 @@
                 active = false;
                 try { unsub(); } catch (e) {}
             };
-        }, [showToast]);
+        }, [resolveEmployeeProfile, showToast]);
 
-        // Phase 2 & 3 (Cost Optimization): One-Shot /shops + IndexedDB Timestamp Delta Sync + Idle-Tab Pause
+        // Front Store Live Sync (Branches + Delta-Synced B2C Products + Secondary Streams)
         useEffect(() => {
-            if (!isDbReady || isStorefrontStreamPaused) return;
+            if (!isDbReady || !frontStoreAuthKey || isStorefrontStreamPaused) return;
+
             let cancelled = false;
+            let initialSettled = false;
             let shopsInitialDone = false;
             let productsInitialDone = false;
             let shopsSucceeded = false;
             let productsSucceeded = false;
-            let fetchedShopsCount = 0;
-            let fetchedProductsCount = 0;
-            let initialErrors = [];
-            let initialSettled = false;
             let secondaryStreamsAttached = false;
             let hasInitialProductsDelta = false;
             let deltaFallbackTriggered = false;
+            let fetchedShopsCount = 0;
+            let fetchedProductsCount = 0;
+            const initialErrors = [];
             const forceFullReconcile = syncRetryNonce > 0;
             const productsDeltaMap = new Map();
             const unsubs = [];
@@ -9527,7 +9822,7 @@
         );
         const activeReservationsCount = useMemo(() => {
             const now = Date.now();
-            return reservations.filter(r => r.state === 'active' && (!r.expiresAtMs || r.expiresAtMs > now)).length;
+            return reservations.filter(r => r.state === 'active' && (r.paidHold === true || !r.expiresAtMs || r.expiresAtMs > now)).length;
         }, [reservations]);
         const syncedOrdersCount = useMemo(
             () => orders.filter(o => o.posSyncStatus === 'synced').length,
@@ -9600,8 +9895,9 @@
                     const shop = shopsById.get(r.shopId);
                     const linkedOrder = ordersById.get(r.orderId);
                     const expiresAtMs = Number(r.expiresAtMs) || 0;
-                    const isExpired = expiresAtMs > 0 && expiresAtMs <= nowMs;
-                    const minsLeft = expiresAtMs > nowMs ? Math.max(1, Math.ceil((expiresAtMs - nowMs) / 60000)) : 0;
+                    const isPaidHold = Boolean(r.paidHold === true || linkedOrder?.paymentStatus === 'paid');
+                    const isExpired = !isPaidHold && expiresAtMs > 0 && expiresAtMs <= nowMs;
+                    const minsLeft = !isPaidHold && expiresAtMs > nowMs ? Math.max(1, Math.ceil((expiresAtMs - nowMs) / 60000)) : 0;
                     return {
                         ...r,
                         productName: prod?.name || linkedOrder?.items?.find(i => i.productId === r.productId)?.name || r.productId,
@@ -9610,6 +9906,7 @@
                         customerName: linkedOrder?.customerName || 'Customer',
                         customerPhone: linkedOrder?.customerPhone || '',
                         orderStatus: linkedOrder?.orderStatus || 'active',
+                        isPaidHold,
                         isExpired,
                         minsLeft
                     };
@@ -10511,6 +10808,8 @@
                     orderStatus: 'submitted',
                     fulfilmentStatus: 'pending',
                     posSyncStatus: 'pending',
+                    stockDeductedAtPayment: false,
+                    stockRestocked: false,
                     apvRef: String(paymentData?.apvRef || paymentData?.verifiedAba?.apv || '').trim(),
                     verifiedAba: paymentData?.verifiedAba || null,
                     verifiedTrxId: String(paymentData?.verifiedAba?.trxId || '').trim(),
@@ -10520,7 +10819,35 @@
                     ...(isVerifiedPaid ? { paidAtMs: nowMs } : {})
                 });
 
-                const expiresAtMs = nowMs + 15 * 60 * 1000;
+                const expiresAtMs = isVerifiedPaid ? null : (nowMs + 15 * 60 * 1000);
+                const applyLocalProductStockDelta = (itemsList, shopId, sign = -1) => {
+                    if (!shopId || !Array.isArray(itemsList) || itemsList.length === 0) return;
+                    const deltaByProd = new Map();
+                    itemsList.forEach(line => {
+                        const qty = Math.abs(Number(line.quantity) || 0);
+                        if (line.productId && qty > 0) {
+                            deltaByProd.set(line.productId, (deltaByProd.get(line.productId) || 0) + (sign * qty));
+                        }
+                    });
+                    if (deltaByProd.size === 0) return;
+                    setProducts(prev => {
+                        let changed = false;
+                        const next = prev.map(p => {
+                            if (!p || !deltaByProd.has(p.id)) return p;
+                            changed = true;
+                            const curStock = Number(p.stockByShop?.[shopId]) || 0;
+                            const nextStock = Math.max(0, curStock + deltaByProd.get(p.id));
+                            return {
+                                ...p,
+                                stockByShop: { ...(p.stockByShop || {}), [shopId]: nextStock },
+                                updatedAtMs: Date.now()
+                            };
+                        });
+                        if (changed) SolarisSWRCache.write({ products: next }, shopId);
+                        return changed ? next : prev;
+                    });
+                };
+
                 const persistLocalOrder = (docToSave) => {
                     try {
                         const existingLocal = JSON.parse(localStorage.getItem('solaris_b2c_local_orders_v1') || '[]');
@@ -10547,6 +10874,8 @@
                             productId: line.productId,
                             quantity: line.quantity,
                             state: 'active',
+                            paidHold: Boolean(isVerifiedPaid),
+                            stockDeducted: false,
                             expiresAtMs,
                             createdAtMs: nowMs
                         });
@@ -10597,19 +10926,69 @@
                     await withTimeout(batch.commit(), 12000, 'Submit Order');
                 };
 
+                // Phase 1: Immediately deduct live branch stock so in-store POS cashiers cannot sell paid items
+                const deductPaidOrderStockInFirestore = async (docToCommit) => {
+                    if (!isDbReady || !isVerifiedPaid || !Array.isArray(orderItems) || orderItems.length === 0) return false;
+                    const finalInvoiceNo = docToCommit.posReceiptNo || docToCommit.orderNo;
+                    const deductNowMs = Date.now();
+                    const stockBatch = b2cDb.batch();
+                    orderItems.forEach((line, idx) => {
+                        const qty = Math.abs(Number(line.quantity) || 0);
+                        if (qty <= 0) return;
+                        stockBatch.update(b2cDb.collection('products').doc(line.productId), {
+                            [`stockByShop.${activeShop.id}`]: firebase.firestore.FieldValue.increment(-qty),
+                            updatedAtMs: deductNowMs
+                        });
+                        const movId = `mov_paid_${orderId}_${idx}`;
+                        stockBatch.set(b2cDb.collection('productMovement').doc(movId), {
+                            id: movId,
+                            productId: line.productId,
+                            productName: line.name,
+                            shopId: activeShop.id,
+                            type: 'b2c_paid_deduct',
+                            quantityChange: -qty,
+                            referenceId: posSaleId,
+                            orderNo: finalInvoiceNo,
+                            performedBy: docToCommit.customerName || 'B2C KHQR Auto-Verify',
+                            performedByUid: docToCommit.customerAccountId || null,
+                            timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+                            createdAtMs: deductNowMs
+                        });
+                        const resId = `res_${orderId}_${idx}`;
+                        stockBatch.update(b2cDb.collection('b2c_stock_reservations').doc(resId), {
+                            state: 'deducted',
+                            paidHold: true,
+                            stockDeducted: true,
+                            deductedAtMs: deductNowMs,
+                            expiresAtMs: null
+                        });
+                    });
+                    stockBatch.update(b2cDb.collection('b2c_orders').doc(orderId), {
+                        stockDeductedAtPayment: true,
+                        stockDeductedAtMs: deductNowMs,
+                        stockDeductionSource: 'payment_auto',
+                        updatedAtMs: deductNowMs
+                    });
+                    await withTimeout(stockBatch.commit(), 10000, 'Immediate Paid Stock Deduction');
+                    setOrders(prev => prev.map(o => (o?.id === orderId ? { ...o, stockDeductedAtPayment: true, stockDeductedAtMs: deductNowMs } : o)));
+                    setReservations(prev => prev.map(r => (r.orderId === orderId ? { ...r, state: 'deducted', paidHold: true, stockDeducted: true, expiresAtMs: null } : r)));
+                    return true;
+                };
+
                 // 0ms Instant Completion for Auto-Verified KHQR Payments (Zero awaiting before UI transition)
                 if (isVerifiedPaid) {
                     const instantOrderDoc = buildOrderDoc(previewInvoiceNo, null);
+                    applyLocalProductStockDelta(orderItems, activeShop.id, -1);
                     persistLocalOrder(instantOrderDoc);
                     setOrders(prev => [instantOrderDoc, ...prev.filter(o => o?.id !== orderId)]);
                     setCart([]);
                     setCheckoutForm(prev => ({ ...prev, notes: '' }));
                     setShowCheckoutModal(false);
                     setCompletedOrderTicket(instantOrderDoc);
-                    showToast(`Payment Verified! Invoice ${previewInvoiceNo} completed instantly.`, 'success');
+                    showToast(`Payment Verified! Invoice ${previewInvoiceNo} completed & stock reserved.`, 'success');
 
                     if (isDbReady) {
-                        // Background atomic invoice_counters/{shopId} allocation + Firestore batch commit (never blocks UI)
+                        // Background atomic invoice_counters/{shopId} allocation + Firestore batch commit + immediate stock deduction
                         (async () => {
                             let finalDoc = instantOrderDoc;
                             try {
@@ -10631,6 +11010,13 @@
                             for (let attempt = 1; attempt <= 3; attempt++) {
                                 try {
                                     await commitOrderBatchToFirestore(finalDoc);
+                                    try {
+                                        await deductPaidOrderStockInFirestore(finalDoc);
+                                    } catch (deductErr) {
+                                        // If Firestore rules restrict customer writes to /products, roll back optimistic delta and rely on non-expiring paidHold reservation + POS auto-deduct
+                                        applyLocalProductStockDelta(orderItems, activeShop.id, +1);
+                                        console.warn('[Solaris B2C] Direct stock deduction deferred to POS Back Office:', deductErr?.message || deductErr);
+                                    }
                                     return;
                                 } catch (bgErr) {
                                     if (attempt < 3) {
@@ -10679,14 +11065,55 @@
             if (!order) return;
             const nowMs = Date.now();
             const nextStatus = isStaffReject ? 'rejected' : 'cancelled';
+            const shouldRestock = Boolean(
+                order.stockDeductedAtPayment === true &&
+                order.stockRestocked !== true &&
+                order.posSyncStatus !== 'synced' &&
+                order.shopId &&
+                Array.isArray(order.items) &&
+                order.items.length > 0
+            );
             const patch = {
                 orderStatus: nextStatus,
                 fulfilmentStatus: nextStatus,
                 updatedAtMs: nowMs,
+                ...(shouldRestock ? { stockRestocked: true, stockRestockedAtMs: nowMs } : {}),
                 ...(isStaffReject
                     ? { cancelReason: reasonText || 'Rejected by staff', rejectedAtMs: nowMs }
                     : { cancelReason: reasonText || 'Cancelled by customer', cancelledAtMs: nowMs })
             };
+            const actorName = isStaffReject
+                ? (employeeProfile?.name || authUser?.email || 'POS Staff')
+                : (order.customerName || 'Customer');
+            const actorUid = isStaffReject ? (authUser?.uid || null) : (order.customerAccountId || null);
+
+            const applyLocalRestock = () => {
+                if (!shouldRestock) return;
+                const deltaByProd = new Map();
+                (order.items || []).forEach(line => {
+                    const qty = Math.abs(Number(line.quantity) || 0);
+                    if (line.productId && qty > 0) {
+                        deltaByProd.set(line.productId, (deltaByProd.get(line.productId) || 0) + qty);
+                    }
+                });
+                if (deltaByProd.size === 0) return;
+                setProducts(prev => {
+                    let changed = false;
+                    const next = prev.map(p => {
+                        if (!p || !deltaByProd.has(p.id)) return p;
+                        changed = true;
+                        const curStock = Number(p.stockByShop?.[order.shopId]) || 0;
+                        return {
+                            ...p,
+                            stockByShop: { ...(p.stockByShop || {}), [order.shopId]: curStock + deltaByProd.get(p.id) },
+                            updatedAtMs: nowMs
+                        };
+                    });
+                    if (changed) SolarisSWRCache.write({ products: next }, order.shopId);
+                    return changed ? next : prev;
+                });
+            };
+
             try {
                 if (isDbReady) {
                     const batch = b2cDb.batch();
@@ -10694,7 +11121,33 @@
                         ...patch,
                         updatedAt: firebase.firestore.FieldValue.serverTimestamp()
                     });
-                    reservations.filter(r => r.orderId === order.id && r.state === 'active').forEach(r => {
+                    // Phase 2B: Automatically restore branch stock if deducted at KHQR payment
+                    if (shouldRestock) {
+                        (order.items || []).forEach((line, idx) => {
+                            const qty = Math.abs(Number(line.quantity) || 0);
+                            if (!line.productId || qty <= 0) return;
+                            batch.update(b2cDb.collection('products').doc(line.productId), {
+                                [`stockByShop.${order.shopId}`]: firebase.firestore.FieldValue.increment(qty),
+                                updatedAtMs: nowMs
+                            });
+                            const movId = `mov_restock_${order.id}_${idx}`;
+                            batch.set(b2cDb.collection('productMovement').doc(movId), {
+                                id: movId,
+                                productId: line.productId,
+                                productName: line.name,
+                                shopId: order.shopId,
+                                type: 'b2c_cancel_restock',
+                                quantityChange: qty,
+                                referenceId: order.posSaleId || order.id,
+                                orderNo: order.orderNo,
+                                performedBy: actorName,
+                                performedByUid: actorUid,
+                                timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+                                createdAtMs: nowMs
+                            });
+                        });
+                    }
+                    reservations.filter(r => r.orderId === order.id && (r.state === 'active' || r.state === 'deducted')).forEach(r => {
                         batch.update(b2cDb.collection('b2c_stock_reservations').doc(r.id), {
                             state: 'released',
                             releasedAtMs: nowMs,
@@ -10702,91 +11155,129 @@
                         });
                     });
                     await batch.commit();
+                    applyLocalRestock();
                 } else {
                     setOrders(prev => prev.map(o => o.id === order.id ? { ...o, ...patch } : o));
-                    setReservations(prev => prev.map(r => (r.orderId === order.id && r.state === 'active') ? { ...r, state: 'released', releasedAtMs: nowMs } : r));
+                    setReservations(prev => prev.map(r => (r.orderId === order.id && (r.state === 'active' || r.state === 'deducted')) ? { ...r, state: 'released', releasedAtMs: nowMs, releaseReason: nextStatus } : r));
+                    applyLocalRestock();
                 }
                 if (isStaffReject) {
-                    await appendAuditLog('ORDER_REJECTED', { orderNo: order.orderNo, reason: patch.cancelReason });
+                    await appendAuditLog('ORDER_REJECTED', { orderNo: order.orderNo, reason: patch.cancelReason, stockRestocked: shouldRestock });
                 }
-                showToast(`Order ${order.orderNo} ${nextStatus}.`, 'info');
+                showToast(
+                    shouldRestock
+                        ? `Order ${order.orderNo} ${nextStatus} & branch stock restored.`
+                        : `Order ${order.orderNo} ${nextStatus}.`,
+                    'info'
+                );
             } catch (err) {
                 showToast(formatFirestoreErr(err, `Failed to ${isStaffReject ? 'reject' : 'cancel'} order`), 'error');
             }
-        }, [isDbReady, reservations, appendAuditLog, showToast]);
+        }, [isDbReady, reservations, employeeProfile, authUser, appendAuditLog, showToast]);
 
         const handleStaffLogin = useCallback(async (e) => {
             e.preventDefault();
-            const email = loginEmail.trim();
-            if (!email || !loginPassword) {
-                setLoginError('Please enter both staff email and password.');
-                return;
-            }
             if (!b2cAuth) {
                 setLoginError('Firebase Auth is unavailable.');
+                return;
+            }
+            const email = String(loginEmail || '').trim();
+            if (!email || !loginPassword) {
+                setLoginError('Please enter your staff email and password.');
                 return;
             }
             setLoginBusy(true);
             setLoginError('');
             try {
-                await withTimeout(
-                    b2cAuth.signInWithEmailAndPassword(email, loginPassword),
-                    12000,
-                    'Staff Sign-In'
-                );
+                const cred = await withTimeout(b2cAuth.signInWithEmailAndPassword(email, loginPassword), 10000, 'Staff Sign In');
+                const signedUser = cred?.user || b2cAuth.currentUser;
+                const { profile, isDeactivated } = await resolveEmployeeProfile(signedUser);
+
+                if (isDeactivated) {
+                    await b2cAuth.signOut().catch(() => {});
+                    setAuthUser(null);
+                    setEmployeeProfile(null);
+                    setAuthMode(b2cDb ? 'public' : 'none');
+                    setLoginError('This staff account is deactivated. Please contact an administrator.');
+                    return;
+                }
+
+                setAuthUser(signedUser);
+                setEmployeeProfile(profile);
+                setAuthMode('employee');
+                setPosTab('queue');
                 setLoginPassword('');
+                setLoginError('');
                 setShowStaffLoginModal(false);
                 setActiveView('pos_queue');
-                showToast('Signed in to POS Back Office.', 'success');
+                showToast(`Signed in to POS Back Office as ${profile?.name || email}.`, 'success');
             } catch (err) {
-                setLoginError(formatFirestoreErr(err, 'Invalid email or password.'));
+                setLoginError(formatStaffAuthErr(err, 'Incorrect email or password. Please try again.'));
             } finally {
                 setLoginBusy(false);
             }
-        }, [loginEmail, loginPassword, showToast]);
+        }, [loginEmail, loginPassword, resolveEmployeeProfile, showToast]);
 
-        const handleStaffLogout = async () => {
+        const handleStaffLogout = useCallback(async () => {
             try {
-                SolarisBackOfficeCache.clear();
                 if (b2cAuth) await b2cAuth.signOut();
-                setEmployeeProfile(null);
-                setOrders([]);
-                setActiveView('store');
-                showToast('Signed out of POS Staff session.', 'info');
-            } catch (err) { showToast(formatFirestoreErr(err, 'Sign-out failed'), 'error'); }
-        };
+            } catch (e) {}
+            setAuthUser(null);
+            setEmployeeProfile(null);
+            setStaffSessionHydrating(false);
+            setAuthMode(b2cDb ? 'public' : 'none');
+            setPosTab('queue');
+            setAuditLogs([]);
+            setLoginError('');
+            setLoginPassword('');
+            setActiveView('store');
+            SolarisBackOfficeCache.clear();
+            showToast('Signed out of POS Back Office.', 'info');
+        }, [showToast]);
 
-        const handleUpdateOrderStage = async (order, nextFields, auditAction) => {
+        const handleUpdateOrderStage = useCallback(async (order, updates = {}, auditAction = 'ORDER_STAGE_UPDATED') => {
             if (!order) return;
+            if (authMode !== 'employee' || !employeeProfile) {
+                showToast('Sign in as POS Staff to update orders.', 'error');
+                return;
+            }
+            const nowMs = Date.now();
+            const patch = { ...updates, updatedAtMs: nowMs };
             try {
-                const payload = { ...nextFields, updatedAtMs: Date.now() };
-                if (isDbReady) await b2cDb.collection('b2c_orders').doc(order.id).update(payload);
-                else setOrders(prev => prev.map(o => o.id === order.id ? { ...o, ...payload } : o));
-                await appendAuditLog(auditAction, { orderNo: order.orderNo, ...nextFields });
+                if (isDbReady) {
+                    await b2cDb.collection('b2c_orders').doc(order.id).update({
+                        ...patch,
+                        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                    });
+                } else {
+                    setOrders(prev => prev.map(o => (o.id === order.id ? { ...o, ...patch } : o)));
+                }
+                await appendAuditLog(auditAction, { orderNo: order.orderNo, ...updates });
                 showToast(`Order ${order.orderNo} updated.`, 'success');
-            } catch (err) { showToast(formatFirestoreErr(err, 'Failed to update order'), 'error'); }
-        };
+            } catch (err) {
+                showToast(formatFirestoreErr(err, 'Failed to update order status'), 'error');
+            }
+        }, [authMode, employeeProfile, isDbReady, appendAuditLog, showToast]);
 
         const handleSyncOrderToPOS = async (order, collectStorePayment = false) => {
             if (!order) return;
-            if (authMode !== 'employee' || !employeeProfile) return showToast('Sign in with a valid employee account first.', 'error');
-            if (order.fulfilmentType === 'delivery' && order.paymentStatus !== 'paid') return showToast('Delivery Prepayment Gate: Payment must be verified before completing.', 'error');
-            if (order.posSyncStatus === 'synced') return showToast(`Order ${order.orderNo} is already synced to POS (${order.posReceiptNo || order.posSaleId}).`, 'info');
+            if (authMode !== 'employee' || !employeeProfile) {
+                return showToast('Sign in as POS Staff to complete and sync orders.', 'error');
+            }
+            if (order.posSyncStatus === 'synced') {
+                return showToast(`Order ${order.orderNo} is already synced to POS.`, 'info');
+            }
 
             const nowMs = Date.now();
             const posSaleId = order.posSaleId || `b2c_sale_${order.id}`;
-            const orderShop = shopsById.get(order.shopId) || { id: order.shopId, name: order.shopName || 'Shop' };
-            const existingFormattedNo = [order.posReceiptNo, order.orderNo].find(v => /^B2C•.+-\d{9}$/.test(String(v || '').trim()));
-            let receiptNo = existingFormattedNo ? String(existingFormattedNo).trim() : '';
+            const alreadyDeducted = Boolean(order.stockDeductedAtPayment === true);
+            let receiptNo = String(order.posReceiptNo || order.orderNo || '').trim();
             if (!receiptNo) {
+                const targetShop = shopsById.get(order.shopId) || { id: order.shopId, name: order.shopName };
                 const allocated = window.SolarisInvoiceEngine?.allocateNextInvoiceNumber
-                    ? await window.SolarisInvoiceEngine.allocateNextInvoiceNumber(orderShop)
+                    ? await window.SolarisInvoiceEngine.allocateNextInvoiceNumber(targetShop)
                     : null;
-                receiptNo = String(
-                    allocated?.receiptNo ||
-                    window.SolarisInvoiceEngine?.formatB2cInvoiceNo?.(orderShop, 1) ||
-                    `B2C•${String(orderShop.name || 'Shop').trim() || 'Shop'}-000000001`
-                ).trim();
+                receiptNo = String(allocated?.receiptNo || `B2C•${String(order.shopName || 'Shop').trim()}-${String(nowMs).slice(-9)}`).trim();
             }
 
             const orderUpdates = {
@@ -10795,6 +11286,8 @@
                 fulfilmentStatus: order.fulfilmentType === 'delivery' ? 'delivered' : 'collected',
                 paymentStatus: collectStorePayment ? 'paid' : order.paymentStatus,
                 posSyncStatus: 'synced',
+                stockDeductedAtPayment: true,
+                ...(alreadyDeducted ? {} : { stockDeductedAtMs: nowMs, stockDeductionSource: 'pos_sync' }),
                 posSaleId, posReceiptNo: receiptNo, syncedAtMs: nowMs, updatedAtMs: nowMs,
                 ...(collectStorePayment ? { paidAtMs: nowMs } : {})
             };
@@ -10817,22 +11310,26 @@
                         createdAt: firebase.firestore.FieldValue.serverTimestamp(), createdAtMs: order.createdAtMs || nowMs, updatedAtMs: nowMs
                     }, { merge: true });
 
-                    (order.items || []).forEach((line, idx) => {
-                        const qty = Math.abs(Number(line.quantity) || 0);
-                        batch.update(b2cDb.collection('products').doc(line.productId), {
-                            [`stockByShop.${order.shopId}`]: firebase.firestore.FieldValue.increment(-qty),
-                            updatedAtMs: nowMs
+                    // Phase 2A: Idempotent stock deduction — skip if already deducted immediately upon KHQR payment
+                    if (!alreadyDeducted) {
+                        (order.items || []).forEach((line, idx) => {
+                            const qty = Math.abs(Number(line.quantity) || 0);
+                            if (qty <= 0) return;
+                            batch.update(b2cDb.collection('products').doc(line.productId), {
+                                [`stockByShop.${order.shopId}`]: firebase.firestore.FieldValue.increment(-qty),
+                                updatedAtMs: nowMs
+                            });
+                            const movId = `mov_${order.id}_${idx}`;
+                            batch.set(b2cDb.collection('productMovement').doc(movId), {
+                                id: movId, productId: line.productId, productName: line.name, shopId: order.shopId,
+                                type: 'b2c_sale', quantityChange: -qty, referenceId: posSaleId, orderNo: receiptNo,
+                                performedBy: actorName, performedByUid: authUser?.uid || null,
+                                timestamp: firebase.firestore.FieldValue.serverTimestamp(), createdAtMs: nowMs
+                            });
                         });
-                        const movId = `mov_${order.id}_${idx}`;
-                        batch.set(b2cDb.collection('productMovement').doc(movId), {
-                            id: movId, productId: line.productId, productName: line.name, shopId: order.shopId,
-                            type: 'b2c_sale', quantityChange: -qty, referenceId: posSaleId, orderNo: receiptNo,
-                            performedBy: actorName, performedByUid: authUser?.uid || null,
-                            timestamp: firebase.firestore.FieldValue.serverTimestamp(), createdAtMs: nowMs
-                        });
-                    });
+                    }
 
-                    reservations.filter(r => r.orderId === order.id && r.state === 'active').forEach(r => {
+                    reservations.filter(r => r.orderId === order.id && (r.state === 'active' || r.state === 'deducted')).forEach(r => {
                         batch.update(b2cDb.collection('b2c_stock_reservations').doc(r.id), { state: 'consumed', consumedAtMs: nowMs });
                     });
 
@@ -10843,10 +11340,16 @@
                     await batch.commit();
                 } else {
                     setOrders(prev => prev.map(o => o.id === order.id ? { ...o, ...orderUpdates } : o));
+                    setReservations(prev => prev.map(r => (r.orderId === order.id && (r.state === 'active' || r.state === 'deducted')) ? { ...r, state: 'consumed', consumedAtMs: nowMs } : r));
                 }
 
-                await appendAuditLog('POS_SALE_SYNCED', { orderNo: receiptNo, posSaleId, receiptNo, totalKHR: order.totalKHR });
-                showToast(`Order ${receiptNo} completed & synced to POS!`, 'success');
+                await appendAuditLog('POS_SALE_SYNCED', { orderNo: receiptNo, posSaleId, receiptNo, totalKHR: order.totalKHR, stockAlreadyDeducted: alreadyDeducted });
+                showToast(
+                    alreadyDeducted
+                        ? `Order ${receiptNo} synced to POS (stock already deducted at payment).`
+                        : `Order ${receiptNo} completed & synced to POS!`,
+                    'success'
+                );
             } catch (err) {
                 if (isDbReady) {
                     b2cDb.collection('b2c_orders').doc(order.id).update({
@@ -10860,7 +11363,8 @@
         const handleReleaseExpiredReservations = async () => {
             if (authMode !== 'employee' || !employeeProfile) return showToast('Sign in as POS Staff to manage stock reservations.', 'error');
             const nowMs = Date.now();
-            const expired = reservations.filter(r => r.state === 'active' && r.expiresAtMs && r.expiresAtMs <= nowMs);
+            // Phase 2C: Protect paid-hold reservations (paidHold === true) so they are never released as expired
+            const expired = reservations.filter(r => r.state === 'active' && r.paidHold !== true && r.expiresAtMs && r.expiresAtMs <= nowMs);
             if (expired.length === 0) return showToast('No expired stock reservations to release.', 'info');
             try {
                 if (isDbReady) {
@@ -10896,6 +11400,96 @@
                 showToast(formatFirestoreErr(err, 'Failed to release reservation'), 'error');
             }
         };
+
+        // Phase 3: POS Back Office Automatic Stock-Deduction Fallback Watcher for Paid B2C Orders
+        const autoDeductedOrderIdsRef = useRef(new Set());
+        useEffect(() => {
+            if (!isDbReady || authMode !== 'employee' || !employeeProfile) return;
+            const pendingPaidOrders = (orders || []).filter(o =>
+                o &&
+                o.id &&
+                o.paymentStatus === 'paid' &&
+                !['completed', 'cancelled', 'rejected'].includes(o.orderStatus) &&
+                o.posSyncStatus !== 'synced' &&
+                o.stockDeductedAtPayment !== true &&
+                o.stockRestocked !== true &&
+                o.shopId &&
+                Array.isArray(o.items) &&
+                o.items.length > 0 &&
+                !autoDeductedOrderIdsRef.current.has(o.id)
+            );
+            if (pendingPaidOrders.length === 0) return;
+
+            let cancelled = false;
+            const actorName = employeeProfile.name || authUser?.email || 'POS Auto-Deduct';
+            const actorUid = authUser?.uid || null;
+
+            (async () => {
+                for (const order of pendingPaidOrders) {
+                    if (cancelled) return;
+                    autoDeductedOrderIdsRef.current.add(order.id);
+                    const nowMs = Date.now();
+                    try {
+                        const batch = b2cDb.batch();
+                        (order.items || []).forEach((line, idx) => {
+                            const qty = Math.abs(Number(line.quantity) || 0);
+                            if (!line.productId || qty <= 0) return;
+                            batch.update(b2cDb.collection('products').doc(line.productId), {
+                                [`stockByShop.${order.shopId}`]: firebase.firestore.FieldValue.increment(-qty),
+                                updatedAtMs: nowMs
+                            });
+                            const movId = `mov_paid_${order.id}_${idx}`;
+                            batch.set(b2cDb.collection('productMovement').doc(movId), {
+                                id: movId,
+                                productId: line.productId,
+                                productName: line.name,
+                                shopId: order.shopId,
+                                type: 'b2c_paid_deduct',
+                                quantityChange: -qty,
+                                referenceId: order.posSaleId || order.id,
+                                orderNo: order.orderNo,
+                                performedBy: actorName,
+                                performedByUid: actorUid,
+                                timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+                                createdAtMs: nowMs
+                            });
+                        });
+
+                        reservations.filter(r => r.orderId === order.id && r.state === 'active').forEach(r => {
+                            batch.update(b2cDb.collection('b2c_stock_reservations').doc(r.id), {
+                                state: 'deducted',
+                                paidHold: true,
+                                stockDeducted: true,
+                                deductedAtMs: nowMs,
+                                expiresAtMs: null
+                            });
+                        });
+
+                        batch.update(b2cDb.collection('b2c_orders').doc(order.id), {
+                            stockDeductedAtPayment: true,
+                            stockDeductedAtMs: nowMs,
+                            stockDeductionSource: 'pos_backoffice_auto',
+                            updatedAtMs: nowMs
+                        });
+
+                        await withTimeout(batch.commit(), 10000, 'POS Back Office Paid Auto-Deduct');
+                        if (!cancelled) {
+                            await appendAuditLog('PAID_ORDER_STOCK_AUTO_DEDUCTED', {
+                                orderNo: order.orderNo,
+                                shopId: order.shopId,
+                                itemsCount: (order.items || []).length
+                            });
+                            showToast(`Auto-deducted branch stock for paid order ${order.orderNo}.`, 'success');
+                        }
+                    } catch (err) {
+                        autoDeductedOrderIdsRef.current.delete(order.id);
+                        console.warn('[Solaris POS Auto-Deduct] Deferred stock deduction warning:', err?.message || err);
+                    }
+                }
+            })();
+
+            return () => { cancelled = true; };
+        }, [isDbReady, authMode, employeeProfile, authUser, orders, reservations, appendAuditLog, showToast]);
 
         const handleRequestGPS = useCallback(() => {
             if (!navigator.geolocation) {
@@ -11052,6 +11646,43 @@
                 showToast(formatFirestoreErr(err, 'Failed to delete banner'), 'error');
             }
         }, [employeeProfile, isDbReady, appendAuditLog, showToast]);
+
+        const handleSaveAppName = useCallback(async (rawName) => {
+            if (!isAdminRole(employeeProfile)) {
+                showToast('Admin role required to update the application name.', 'error');
+                return false;
+            }
+            const cleanName = String(rawName || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+            if (cleanName.length < 2) {
+                showToast('Application name must be at least 2 characters.', 'error');
+                return false;
+            }
+            const previousName = appName;
+            const nowMs = Date.now();
+            const actorName = employeeProfile?.name || authUser?.email || 'Admin';
+            try {
+                if (isDbReady) {
+                    await withTimeout(
+                        b2cDb.collection('system_settings').doc('config').set({
+                            appName: cleanName,
+                            updatedAtMs: nowMs,
+                            updatedBy: actorName,
+                            updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                        }, { merge: true }),
+                        9000,
+                        'Save Application Name'
+                    );
+                }
+                setAppName(cleanName);
+                SolarisSWRCache.write({ appName: cleanName });
+                await appendAuditLog('APP_NAME_UPDATED', { previousName, newName: cleanName });
+                showToast(`Application name updated to "${cleanName}"!`, 'success');
+                return true;
+            } catch (err) {
+                showToast(formatFirestoreErr(err, 'Failed to save application name'), 'error');
+                return false;
+            }
+        }, [employeeProfile, appName, authUser, isDbReady, appendAuditLog, showToast]);
 
         const handleAddDeliveryZone = useCallback(async (e) => {
             e.preventDefault();
@@ -11814,29 +12445,50 @@
                     {/* VIEW 3: POS BACK OFFICE */}
                     {activeView === 'pos_queue' && (
                         <div className="space-y-4">
-                            {authMode !== 'employee' || !employeeProfile ? (
-                                <div className={`max-w-md mx-auto p-6 rounded-3xl border space-y-4 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-                                    <div className="text-center space-y-1.5">
-                                        <BrandLogo
-                                            sizeClass="w-14 h-14 rounded-2xl mx-auto"
-                                            fallbackIcon="fa-user-shield text-xl"
-                                            fallbackClass="bg-blue-600/15 text-blue-600"
-                                            alt={appName}
-                                            borderClass="border border-slate-200/80 dark:border-slate-700 shadow-md"
-                                        />
-                                        <h2 className="font-black text-base">POS Back Office Login</h2>
-                                        <p className="text-xs opacity-65">Sign in with your authorized employee account.</p>
+                            {(authMode === 'initializing' || staffSessionHydrating) && !employeeProfile ? (
+                                <div className={`max-w-md mx-auto p-8 rounded-3xl border text-center space-y-3 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                                    <div className="w-12 h-12 rounded-2xl bg-blue-600/15 text-blue-600 flex items-center justify-center mx-auto">
+                                        <i className="fas fa-spinner fa-spin text-xl"></i>
                                     </div>
-                                    <StaffLoginForm
-                                        dark={dark}
-                                        email={loginEmail}
-                                        password={loginPassword}
-                                        onEmailChange={setLoginEmail}
-                                        onPasswordChange={setLoginPassword}
-                                        busy={loginBusy}
-                                        error={loginError}
-                                        onSubmit={handleStaffLogin}
-                                    />
+                                    <h2 className="font-black text-base">Verifying Staff Access...</h2>
+                                    <p className="text-xs opacity-65">Loading your POS Back Office permissions and branch queue.</p>
+                                </div>
+                            ) : authMode !== 'employee' || !employeeProfile ? (
+                                <div className={`max-w-md mx-auto rounded-3xl border overflow-hidden shadow-lg ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                                    <div className="bg-gradient-to-br from-blue-700 via-indigo-700 to-slate-900 text-white px-5 py-5 space-y-3">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 backdrop-blur border border-white/20 text-[10px] font-black uppercase tracking-wider text-white/95">
+                                                <i className="fas fa-shield-halved text-emerald-300 text-[9px]"></i>
+                                                <span>Secure Access</span>
+                                            </span>
+                                            <span className="text-[10px] font-bold text-white/75">POS Portal</span>
+                                        </div>
+                                        <div className="flex items-center gap-3">
+                                            <BrandLogo
+                                                sizeClass="w-12 h-12 rounded-2xl"
+                                                fallbackIcon="fa-user-shield text-lg"
+                                                fallbackClass="bg-white/15 text-white"
+                                                alt={appName}
+                                                borderClass="border-2 border-white/25 shadow-md"
+                                            />
+                                            <div className="min-w-0">
+                                                <h2 className="font-black text-base leading-tight truncate">{appName}</h2>
+                                                <p className="text-xs text-white/80 font-semibold mt-0.5">POS Back Office Portal</p>
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div className="p-5 sm:p-6">
+                                        <StaffLoginForm
+                                            dark={dark}
+                                            email={loginEmail}
+                                            password={loginPassword}
+                                            onEmailChange={setLoginEmail}
+                                            onPasswordChange={setLoginPassword}
+                                            busy={loginBusy}
+                                            error={loginError}
+                                            onSubmit={handleStaffLogin}
+                                        />
+                                    </div>
                                 </div>
                             ) : (
                                 <>
@@ -12005,6 +12657,31 @@
                                                                                     }`}>
                                                                                         {order.paymentMethod || 'KHQR'} • {order.paymentStatus || 'unpaid'}
                                                                                     </span>
+                                                                                    {order.stockRestocked === true ? (
+                                                                                        <span
+                                                                                            title="Deducted stock was automatically restored to branch inventory"
+                                                                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-500/15 text-slate-600 dark:text-slate-300 text-[10px] font-black uppercase"
+                                                                                        >
+                                                                                            <i className="fas fa-rotate-left text-[9px]"></i>
+                                                                                            <span>Restocked</span>
+                                                                                        </span>
+                                                                                    ) : order.stockDeductedAtPayment === true ? (
+                                                                                        <span
+                                                                                            title="Branch POS stock already reduced — safe from in-store cashier oversell"
+                                                                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-500/15 text-teal-700 dark:text-teal-300 text-[10px] font-black uppercase"
+                                                                                        >
+                                                                                            <i className="fas fa-lock text-[9px]"></i>
+                                                                                            <span>Stock Deducted</span>
+                                                                                        </span>
+                                                                                    ) : order.paymentStatus === 'paid' && !isDone ? (
+                                                                                        <span
+                                                                                            title="Non-expiring paid hold active — auto-deducting branch stock"
+                                                                                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-600/15 text-blue-600 dark:text-blue-400 text-[10px] font-black uppercase"
+                                                                                        >
+                                                                                            <i className="fas fa-shield-halved text-[9px]"></i>
+                                                                                            <span>Paid Hold</span>
+                                                                                        </span>
+                                                                                    ) : null}
                                                                                 </div>
                                                                                 <div className="text-[11px] opacity-65 flex items-center gap-1.5 flex-wrap">
                                                                                     <span className="font-bold"><i className="fas fa-location-dot text-[10px] mr-1 text-emerald-500"></i>{order.shopName}</span>
@@ -12276,7 +12953,12 @@
                                                                                     </div>
                                                                                 </td>
                                                                                 <td className="py-2.5 px-3 whitespace-nowrap">
-                                                                                    {res.isExpired ? (
+                                                                                    {res.isPaidHold ? (
+                                                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-600/15 text-blue-600 dark:text-blue-400 text-[10px] font-black">
+                                                                                            <i className="fas fa-shield-check text-[9px]"></i>
+                                                                                            <span>Paid Hold</span>
+                                                                                        </span>
+                                                                                    ) : res.isExpired ? (
                                                                                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[10px] font-black">
                                                                                             <i className="fas fa-hourglass-end text-[9px]"></i>
                                                                                             <span>Expired</span>
@@ -12827,6 +13509,14 @@
                                     {/* POS TAB 3: BANNERS, ZONES & BRANCH B2C CAPABILITIES */}
                                     {posTab === 'config' && isManagerOrAdminRole(employeeProfile) && (
                                         <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                                            {isAdminRole(employeeProfile) && (
+                                                <AppIdentityEditorCard
+                                                    dark={dark}
+                                                    appName={appName}
+                                                    onSaveAppName={handleSaveAppName}
+                                                />
+                                            )}
+
                                             <BannerDesignerSection
                                                 dark={dark}
                                                 appName={appName}
@@ -13289,31 +13979,48 @@
                 </ModalShell>
 
                 {/* POS Staff Login Modal */}
-                <ModalShell open={showStaffLoginModal} onClose={() => setShowStaffLoginModal(false)} dark={dark} maxWidth="sm:max-w-sm">
-                    <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                            <BrandLogo
-                                sizeClass="w-8 h-8 rounded-xl"
-                                fallbackIcon="fa-user-shield text-xs"
-                                alt={appName}
-                                borderClass="border border-slate-200/80 dark:border-slate-700 shadow-xs"
-                            />
-                            <h3 className="font-black text-base truncate">POS Staff Sign In</h3>
-                        </div>
-                        <button type="button" onClick={() => setShowStaffLoginModal(false)} className="w-8 h-8 rounded-xl bg-slate-500/10 flex items-center justify-center shrink-0">
+                <ModalShell open={showStaffLoginModal} onClose={() => setShowStaffLoginModal(false)} dark={dark} maxWidth="sm:max-w-md" noPadding={true}>
+                    <div className="bg-gradient-to-br from-blue-700 via-indigo-700 to-slate-900 text-white px-5 py-4 sm:px-6 sm:py-5 relative">
+                        <button
+                            type="button"
+                            onClick={() => setShowStaffLoginModal(false)}
+                            aria-label="Close staff login modal"
+                            className="absolute top-3.5 right-3.5 w-8 h-8 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/20 flex items-center justify-center transition active:scale-95"
+                        >
                             <i className="fas fa-times text-xs"></i>
                         </button>
+                        <div className="space-y-3 pr-10">
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 backdrop-blur border border-white/20 text-[10px] font-black uppercase tracking-wider text-white/95">
+                                <i className="fas fa-shield-halved text-emerald-300 text-[9px]"></i>
+                                <span>Secure Staff Portal</span>
+                            </span>
+                            <div className="flex items-center gap-3">
+                                <BrandLogo
+                                    sizeClass="w-11 h-11 rounded-2xl"
+                                    fallbackIcon="fa-user-shield text-base"
+                                    fallbackClass="bg-white/15 text-white"
+                                    alt={appName}
+                                    borderClass="border-2 border-white/25 shadow-md"
+                                />
+                                <div className="min-w-0">
+                                    <h3 className="font-black text-base leading-tight truncate">{appName}</h3>
+                                    <p className="text-xs text-white/80 font-semibold mt-0.5">POS Back Office Portal</p>
+                                </div>
+                            </div>
+                        </div>
                     </div>
-                    <StaffLoginForm
-                        dark={dark}
-                        email={loginEmail}
-                        password={loginPassword}
-                        onEmailChange={setLoginEmail}
-                        onPasswordChange={setLoginPassword}
-                        busy={loginBusy}
-                        error={loginError}
-                        onSubmit={handleStaffLogin}
-                    />
+                    <div className="p-5 sm:p-6">
+                        <StaffLoginForm
+                            dark={dark}
+                            email={loginEmail}
+                            password={loginPassword}
+                            onEmailChange={setLoginEmail}
+                            onPasswordChange={setLoginPassword}
+                            busy={loginBusy}
+                            error={loginError}
+                            onSubmit={handleStaffLogin}
+                        />
+                    </div>
                 </ModalShell>
 
                 {/* Enable B2C Products Modal */}
