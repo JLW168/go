@@ -879,11 +879,10 @@
                             return;
                         }
                         const hydrated = rec.products.map(p => (p && !p._search) ? { ...p, _search: buildProductSearchIndex(p) } : p);
-                        const watermark = Math.max(Number(rec.lastCatalogSyncMs) || 0, this.readLastCatalogSyncMs());
                         resolve({
                             products: hydrated,
                             savedAtMs: Number(rec.savedAtMs) || 0,
-                            lastCatalogSyncMs: watermark
+                            lastCatalogSyncMs: Number(rec.lastCatalogSyncMs) || this.readLastCatalogSyncMs()
                         });
                     };
                     req.onerror = () => { try { idb.close(); } catch (_) {} resolve(null); };
@@ -895,114 +894,62 @@
             return entry ? entry.products : null;
         }
     };
+
     const INITIAL_SWR_CACHE = SolarisSWRCache.read();
     const INITIAL_SELECTED_SHOP_ID = SolarisSWRCache.readSelectedShopId() || INITIAL_SWR_CACHE?.selectedShopId || '';
 
-    // [ANCHOR: SOLARIS_BACKOFFICE_CACHE — Phase 1B: 0ms SWR Cache for Active Queue Orders & Reservations]
-    const SOLARIS_BO_CACHE_KEY = 'solaris_b2c_backoffice_swr_v1';
-    const SOLARIS_BO_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+    const SOLARIS_BACKOFFICE_KEY = 'solaris_b2c_backoffice_v1';
     const SolarisBackOfficeCache = {
         read() {
             try {
-                const parsed = JSON.parse(localStorage.getItem(SOLARIS_BO_CACHE_KEY) || 'null');
-                if (!parsed || (Date.now() - (Number(parsed.savedAtMs) || 0)) > SOLARIS_BO_CACHE_TTL_MS) {
-                    return null;
-                }
-                const nowMs = Date.now();
-                const orders = Array.isArray(parsed.orders) ? parsed.orders.slice(0, 100) : [];
-                const reservations = Array.isArray(parsed.reservations)
-                    ? parsed.reservations.filter(r => r && r.state === 'active' && (!r.expiresAtMs || r.expiresAtMs > nowMs)).slice(0, 100)
-                    : [];
-                return { orders, reservations, savedAtMs: Number(parsed.savedAtMs) || 0 };
-            } catch (e) {
-                return null;
-            }
+                const parsed = JSON.parse(localStorage.getItem(SOLARIS_BACKOFFICE_KEY) || 'null');
+                if (!parsed || (Date.now() - (parsed.savedAtMs || 0)) > SOLARIS_CACHE_TTL_MS) return null;
+                return parsed;
+            } catch (e) { return null; }
         },
         write(patch) {
             if (!patch || typeof patch !== 'object') return;
             try {
-                const prev = this.read() || { orders: [], reservations: [] };
-                const sanitizeOrder = (o) => {
-                    if (!o || !o.id) return null;
-                    const { createdAt, updatedAt, syncedAt, paidAt, ...rest } = o;
-                    return rest;
-                };
-                const nextOrders = Array.isArray(patch.orders)
-                    ? patch.orders.slice(0, 100).map(sanitizeOrder).filter(Boolean)
-                    : prev.orders;
-                const nextReservations = Array.isArray(patch.reservations)
-                    ? patch.reservations.filter(r => r && r.state === 'active').slice(0, 100)
-                    : prev.reservations;
-                const payload = {
-                    orders: nextOrders,
-                    reservations: nextReservations,
-                    savedAtMs: Date.now()
-                };
-                let json = JSON.stringify(payload);
-                if (json.length > 650000 && payload.orders.length > 40) {
-                    payload.orders = payload.orders.slice(0, 40);
-                    json = JSON.stringify(payload);
-                }
-                if (json.length <= 750000) {
-                    localStorage.setItem(SOLARIS_BO_CACHE_KEY, json);
-                }
+                const prev = this.read() || {};
+                const next = { ...prev, ...patch, savedAtMs: Date.now() };
+                const json = JSON.stringify(next);
+                if (json.length < 900000) localStorage.setItem(SOLARIS_BACKOFFICE_KEY, json);
             } catch (e) {}
         },
         clear() {
-            try { localStorage.removeItem(SOLARIS_BO_CACHE_KEY); } catch (e) {}
+            try { localStorage.removeItem(SOLARIS_BACKOFFICE_KEY); } catch (e) {}
         }
     };
+
     const INITIAL_BACKOFFICE_CACHE = SolarisBackOfficeCache.read();
 
-    // Phase 4: Lightweight Boot & Smart Fetch Telemetry
     const SolarisPerfTelemetry = (() => {
-        const t0 = (typeof window !== 'undefined' && Number(window.__SOLARIS_BOOT_T0__)) || performance.now();
-        const hasHotCache = Boolean(INITIAL_SWR_CACHE?.products?.length > 0);
         const metrics = {
-            mode: hasHotCache ? 'warm-0ms' : 'cold',
             bootMs: null,
-            hotHydrateMs: hasHotCache ? 0 : null,
-            idbHydrateMs: null,
-            oneShotFetchMs: null,
-            deltaSyncMs: null,
-            branchSwitchMs: null
+            idbHydrateCount: 0,
+            oneShotShops: 0,
+            oneShotProducts: 0,
+            deltaSyncAtMs: null,
+            lastBranchSwitch: null
         };
-        let loggedInitial = false;
-        const elapsed = () => Math.max(0, Math.round(performance.now() - t0));
         const api = {
-            metrics,
             markBoot() {
-                if (metrics.bootMs === null) {
-                    metrics.bootMs = (typeof window !== 'undefined' && Number.isFinite(window.__SOLARIS_BOOT_MS__))
-                        ? window.__SOLARIS_BOOT_MS__
-                        : elapsed();
+                if (typeof performance !== 'undefined' && performance.now && window.__SOLARIS_BOOT_T0__) {
+                    metrics.bootMs = Math.round(performance.now() - window.__SOLARIS_BOOT_T0__);
                 }
             },
-            markIdbHydrate(count = 0) {
-                if (metrics.idbHydrateMs === null) metrics.idbHydrateMs = elapsed();
-                if (metrics.hotHydrateMs === null && count > 0) metrics.hotHydrateMs = metrics.idbHydrateMs;
+            markIdbHydrate(count) {
+                metrics.idbHydrateCount = Number(count) || 0;
             },
-            markOneShot(shopsCount = 0, productsCount = 0) {
-                if (metrics.oneShotFetchMs === null) metrics.oneShotFetchMs = elapsed();
-                this.markBoot();
-                if (!loggedInitial) {
-                    loggedInitial = true;
-                    console.info(
-                        `[Solaris SmartFetch] mode=${metrics.mode} | bootMs=${metrics.bootMs ?? '—'}ms | hotHydrateMs=${metrics.hotHydrateMs ?? '—'}ms | oneShotFetchMs=${metrics.oneShotFetchMs}ms | shops=${shopsCount} | products=${productsCount}`
-                    );
-                }
+            markOneShot(shopsCount, productsCount) {
+                metrics.oneShotShops = Number(shopsCount) || 0;
+                metrics.oneShotProducts = Number(productsCount) || 0;
             },
             markDeltaSync() {
-                if (metrics.deltaSyncMs === null) {
-                    metrics.deltaSyncMs = elapsed();
-                    console.info(
-                        `[Solaris SmartFetch] Live Delta Ready | deltaSyncMs=${metrics.deltaSyncMs}ms | bootMs=${metrics.bootMs ?? elapsed()}ms | hotHydrateMs=${metrics.hotHydrateMs ?? '—'}ms | oneShotFetchMs=${metrics.oneShotFetchMs ?? '—'}ms`
-                    );
-                }
+                metrics.deltaSyncAtMs = Date.now();
             },
-            markBranchSwitch(ms, shopName = '') {
-                metrics.branchSwitchMs = Math.max(0, Number(ms.toFixed(1)));
-                console.info(`[Solaris SmartFetch] Instant Branch Switch (${shopName}): ${metrics.branchSwitchMs}ms`);
+            markBranchSwitch(ms, shopLabel) {
+                metrics.lastBranchSwitch = { ms: Math.round(Number(ms) || 0), shop: String(shopLabel || '') };
             },
             getReport() {
                 return { ...metrics };
@@ -1544,13 +1491,14 @@
             const merged62 = this.mergeTag62(tagMap.get('62') || '', cleanRef);
             if (merged62) tagMap.set('62', merged62);
 
-            // NBC KHQR Dynamic Timestamp (Tag 99) — required for Dynamic (01=12), with >= 5 min skew buffer
+            // Phase 1 High-Safety Guard: Lock EMV Tag 99 (Dynamic Timestamp) to exact active valid timer
             if (amtStr) {
                 const nowMs = Date.now();
                 const createdAtMs = Number(customTs?.createdAtMs) > 0 ? Math.round(Number(customTs.createdAtMs)) : nowMs;
-                const minSafeExpiryMs = createdAtMs + Math.max(5, Number(expMins) || 15) * 60 * 1000;
-                const requestedExpiryMs = Number(customTs?.expiresAtMs) > createdAtMs ? Math.round(Number(customTs.expiresAtMs)) : minSafeExpiryMs;
-                const expiresAtMs = Math.max(requestedExpiryMs, minSafeExpiryMs);
+                const fallbackExpiryMs = createdAtMs + Math.max(1, Number(expMins) || 2) * 60 * 1000;
+                const expiresAtMs = Number(customTs?.expiresAtMs) > createdAtMs
+                    ? Math.round(Number(customTs.expiresAtMs))
+                    : fallbackExpiryMs;
                 tagMap.set('99', this.formatTLV('00', String(createdAtMs)) + this.formatTLV('01', String(expiresAtMs)));
             } else {
                 tagMap.delete('99');
@@ -4644,18 +4592,20 @@
                     // Reject stale alerts older than configured auto-verify window
                     if (paidEndMs > 0 && (nowServerMs - paidEndMs) > maxAgeMs) return false;
                     if (recMs > 0 && (nowServerMs - recMs) > maxAgeMs) return false;
-
-                    // Check overlap against active QR countdown window (with 15s clock-skew buffer)
-                    const windowStart = initiatedAt - 15000;
-                    const windowEnd = expiresAt + 20000;
+                    // Phase 1 High-Safety Guard: Strict expiry cutoff — never accept payments made after QR timer expired
+                    const lookbackMs = order.strictSessionStart ? 1000 : 15000;
+                    const windowStart = initiatedAt - lookbackMs;
+                    const windowEnd = order.strictExpiryCutoff ? (expiresAt + 2000) : (expiresAt + 20000);
 
                     if (paidEndMs > 0 && paidStartMs > 0) {
+                        if (order.strictExpiryCutoff && paidStartMs > expiresAt) return false;
                         const intervalOverlaps = paidEndMs >= windowStart && paidStartMs <= windowEnd;
                         if (!intervalOverlaps) return false;
                     }
 
                     if (recMs > 0) {
-                        const receivedInWindow = recMs >= windowStart && recMs <= (expiresAt + 25000);
+                        const maxRecMs = order.strictExpiryCutoff ? (expiresAt + 5000) : (expiresAt + 25000);
+                        const receivedInWindow = recMs >= windowStart && recMs <= maxRecMs;
                         if (!receivedInWindow) return false;
                     }
 
@@ -4979,9 +4929,11 @@
                 .catch(() => {});
             return () => { active = false; };
         }, [shop?.id, shop?.name, verifiedAbaPayload]);
-
-        const [khqrWindow, setKhqrWindow] = useState(() => ({ sessionKey: '', initiatedAt: 0, expiresAt: 0 }));
+        const [khqrWindow, setKhqrWindow] = useState(() => ({ sessionKey: '', initiatedAt: 0, expiresAt: 0, graceExpiresAt: 0, strictSessionStart: false }));
         const [remainingValidSec, setRemainingValidSec] = useState(() => Math.max(60, (Number(shop?.khqrConfig?.qrValidMinutes) || 2) * 60));
+        const [remainingGraceSec, setRemainingGraceSec] = useState(0);
+        const [qrVersion, setQrVersion] = useState(1);
+        const qrBillRef = useMemo(() => (qrVersion > 1 ? `${billRef}-R${qrVersion}` : billRef), [billRef, qrVersion]);
         const preExistingTrxIdsRef = useRef(new Set());
 
         useEffect(() => {
@@ -5061,8 +5013,8 @@
         const cfg = freshKhqrConfig || shop?.khqrConfig || {};
         const effectiveShop = useMemo(() => ({ ...(shop || {}), khqrConfig: cfg }), [shop, cfg]);
         const validDurationSec = Math.max(60, (Number(cfg?.qrValidMinutes) || 2) * 60);
-
-        // Evaluate Customer Points & Expiration Status against Branch Rule
+        // Phase 1 High-Safety Guard: Hard 0s expiry cutoff (no post-expiry grace window; forces fresh KHQR regeneration)
+        const SETTLEMENT_GRACE_SEC = 0;
         const loyaltyStatus = useMemo(() => evaluateCustomerLoyaltyStatus(customer, loyaltyRule), [customer, loyaltyRule]);
         const availablePoints = loyaltyStatus.effectivePoints;
         const requiredRedeemPts = loyaltyRule ? (Number(loyaltyRule.redeemPointsRequired) || 0) : 0;
@@ -5419,7 +5371,9 @@
             () => (cart || []).reduce((sum, it) => sum + ((Number(it.price ?? it.unitPrice) || 0) * Math.max(1, parseInt(it.quantity, 10) || 1)), 0),
             [cart]
         );
-        const canPay = !isBelowVoidCredit && !isMissingDeliveryAddress && (method === 'KHQR' ? true : (isSplitMethod ? isSplitReady : totalTendered >= netTotal));
+        // Phase 1: Require completed KHQR auto-verification before B2C order submission when balance > 0
+        const isKhqrVerificationPending = Boolean(b2cMode && netTotal > 0 && !verifiedAbaPayload);
+        const canPay = !isBelowVoidCredit && !isMissingDeliveryAddress && !isKhqrVerificationPending && (method === 'KHQR' ? true : (isSplitMethod ? isSplitReady : totalTendered >= netTotal));
 
         // Atomic KHQR verification timer session (prevents stale Cash-mode timestamps & auto-stops at 0:00)
         const activeKhqrSessionKey = isKhqrLiveActive
@@ -5434,17 +5388,20 @@
         );
         const khqrInitiatedAt = isKhqrTimerReady ? khqrWindow.initiatedAt : 0;
         const khqrExpiresAt = isKhqrTimerReady ? khqrWindow.expiresAt : 0;
+        const khqrGraceExpiresAt = isKhqrTimerReady ? (khqrWindow.graceExpiresAt || khqrWindow.expiresAt) : 0;
         const isKhqrTimerExpired = Boolean(isKhqrTimerReady && remainingValidSec <= 0);
+        const isInSettlementGrace = Boolean(isKhqrTimerReady && isKhqrTimerExpired && remainingGraceSec > 0 && !verifiedAbaPayload);
+        const isVerificationWindowOpen = Boolean(isKhqrTimerReady && (!isKhqrTimerExpired || isInSettlementGrace));
         const khqrWindowIntervalLabel = useMemo(() => {
             if (!isKhqrTimerReady || !khqrInitiatedAt || !khqrExpiresAt) return '';
             const fmt = (ms) => window.SolarisKHQREngine?.formatCambodiaTime?.(ms, true) || '';
             return `${fmt(khqrInitiatedAt)} → ${fmt(khqrExpiresAt)}`;
         }, [isKhqrTimerReady, khqrInitiatedAt, khqrExpiresAt]);
-
-        const isBranchKhqrEnabled = !!(cfg?.enabled || cfg?.baseEmvPayload || cfg?.staticQrImage);
-        const isPaywayAutoVerifyEnabled = cfg?.paywayVerifyEnabled !== false;
-        const usdEquivalent = (khqrDueKhr / validRate).toFixed(2);
-
+        const isTooCloseToSaveQr = Boolean(isKhqrTimerReady && !isKhqrTimerExpired && remainingValidSec < 25 && !verifiedAbaPayload);
+        const khqrExpiresClockLabel = useMemo(() => {
+            if (!isKhqrTimerReady || !khqrExpiresAt) return '';
+            return window.SolarisKHQREngine?.formatCambodiaTime?.(khqrExpiresAt, true) || '';
+        }, [isKhqrTimerReady, khqrExpiresAt]);
         const handleSelectPaymentMethod = (nextMethod) => {
             if (nextMethod === method) return;
             if (verifiedAbaPayload) {
@@ -5483,6 +5440,12 @@
         const resolvedBakongId = String(cfg?.bakongAccountId || cfg?.bakongId || extractedEmvMeta.bakongAccountId || '').trim();
         const hasMerchantKhqrSource = Boolean(cfg?.baseEmvPayload || cfg?.khrEmvPayload || cfg?.usdEmvPayload || resolvedBakongId);
         const isWaitingPaywaySecrets = Boolean(loadingPaywaySecrets && !hasMerchantKhqrSource);
+        const usdEquivalent = (Number(khqrDueKhr || 0) / validRate).toFixed(2);
+        const isBranchKhqrEnabled = Boolean(cfg?.enabled !== false && hasMerchantKhqrSource);
+        const isPaywayAutoVerifyEnabled = Boolean(
+            cfg?.paywayVerifyEnabled !== false &&
+            (cfg?.paywayChatId || cfg?.renderListenerUrl || paywaySecretDoc?.khqrConfigBackup?.paywayChatId || window.SolarisRenderBridge?.baseUrl)
+        );
 
         // Phase 2: Auto-align default KHQR currency to the merchant's native EMV currency from /payway_secrets
         useEffect(() => {
@@ -5505,15 +5468,16 @@
         const dynamicKhqrPayload = useMemo(() => {
             if (isWaitingPaywaySecrets) return '';
             const targetAmt = khqrCurrency === 'USD' ? Number(usdEquivalent) : Number(khqrDueKhr || 0);
-            const expMins = Math.max(15, Number(cfg?.qrValidMinutes) || 15);
+            const expMins = Math.max(1, Math.ceil(validDurationSec / 60));
+            const emvExpiresAtMs = khqrExpiresAt;
             if ((cfg?.baseEmvPayload || cfg?.khrEmvPayload || cfg?.usdEmvPayload) && window.SolarisKHQREngine) {
                 const generated = window.SolarisKHQREngine.generateDynamicKHQR(
                     cfg.baseEmvPayload || '',
                     targetAmt,
-                    billRef,
+                    qrBillRef,
                     khqrCurrency,
                     expMins,
-                    { createdAtMs: khqrInitiatedAt, expiresAtMs: khqrExpiresAt },
+                    { createdAtMs: khqrInitiatedAt, expiresAtMs: emvExpiresAtMs },
                     {
                         khrEmvPayload: cfg.khrEmvPayload || '',
                         usdEmvPayload: cfg.usdEmvPayload || '',
@@ -5531,12 +5495,11 @@
                 merchantCity: extractedEmvMeta.merchantCity || 'Phnom Penh',
                 currency: khqrCurrency,
                 amount: targetAmt,
-                orderRef: billRef,
-                expMins: 15,
-                customTs: { createdAtMs: khqrInitiatedAt, expiresAtMs: khqrExpiresAt }
+                orderRef: qrBillRef,
+                expMins,
+                customTs: { createdAtMs: khqrInitiatedAt, expiresAtMs: emvExpiresAtMs }
             });
-        }, [isWaitingPaywaySecrets, cfg?.baseEmvPayload, cfg?.khrEmvPayload, cfg?.usdEmvPayload, cfg?.qrValidMinutes, khrAccount, usdAccount, resolvedBakongId, khqrCurrency, usdEquivalent, khqrDueKhr, billRef, khqrInitiatedAt, khqrExpiresAt, accountName, extractedEmvMeta.merchantCity]);
-
+        }, [isWaitingPaywaySecrets, cfg?.baseEmvPayload, cfg?.khrEmvPayload, cfg?.usdEmvPayload, validDurationSec, khrAccount, usdAccount, resolvedBakongId, khqrCurrency, usdEquivalent, khqrDueKhr, qrBillRef, khqrInitiatedAt, khqrExpiresAt, accountName, extractedEmvMeta.merchantCity]);
         const khqrTelemetry = useMemo(() => {
             if (!dynamicKhqrPayload || !window.SolarisKHQREngine?.inspectKHQRPayload) return null;
             return window.SolarisKHQREngine.inspectKHQRPayload(dynamicKhqrPayload, showBakongIcon ? 'Q' : 'L');
@@ -5600,12 +5563,14 @@
         // Initialize atomic KHQR verification timer window whenever KHQR becomes active or due amount changes
         useEffect(() => {
             if (!isKhqrLiveActive || !activeKhqrSessionKey) {
-                setKhqrWindow({ sessionKey: '', initiatedAt: 0, expiresAt: 0 });
+                setKhqrWindow({ sessionKey: '', initiatedAt: 0, expiresAt: 0, graceExpiresAt: 0, strictSessionStart: false });
+                setRemainingGraceSec(0);
                 window.SolarisPayWayVerifier?.unregisterKhqrIntent?.(billRef);
                 return;
             }
             const nowMs = window.SolarisKHQREngine?.getServerNowMs?.() || Date.now();
             const expMs = nowMs + validDurationSec * 1000;
+            const graceExpMs = expMs + SETTLEMENT_GRACE_SEC * 1000;
             // Snapshot any pre-existing unclaimed TrxIDs before this QR was shown
             const existingIds = new Set();
             if (window.SolarisPayWayVerifier?.inMemoryAbaPayments) {
@@ -5615,68 +5580,78 @@
                 });
             }
             preExistingTrxIdsRef.current = existingIds;
-            setKhqrWindow({ sessionKey: activeKhqrSessionKey, initiatedAt: nowMs, expiresAt: expMs });
+            setQrVersion(1);
+            setKhqrWindow({ sessionKey: activeKhqrSessionKey, initiatedAt: nowMs, expiresAt: expMs, graceExpiresAt: graceExpMs, strictSessionStart: false });
             setRemainingValidSec(validDurationSec);
+            setRemainingGraceSec(SETTLEMENT_GRACE_SEC);
             window.SolarisPayWayVerifier?.registerKhqrIntent?.(billRef, {
                 expectedKhr: khqrDueKhr,
                 shopId: effectiveShop?.id || '',
                 initiatedAt: nowMs,
-                expiresAt: expMs
+                expiresAt: graceExpMs
             });
             return () => {
                 window.SolarisPayWayVerifier?.unregisterKhqrIntent?.(billRef);
             };
         }, [isKhqrLiveActive, activeKhqrSessionKey, validDurationSec, billRef, khqrDueKhr, effectiveShop?.id]);
 
-        // Tick KHQR countdown timer every second until 0:00
+        // Tick KHQR countdown timer & post-expiry bank settlement grace window every second
         useEffect(() => {
             if (!isKhqrTimerReady || !khqrExpiresAt || verifiedAbaPayload) return;
             const updateRemaining = () => {
                 const nowMs = window.SolarisKHQREngine?.getServerNowMs?.() || Date.now();
                 const rem = Math.max(0, Math.ceil((khqrExpiresAt - nowMs) / 1000));
+                const graceRem = Math.max(0, Math.ceil(((khqrGraceExpiresAt || khqrExpiresAt) - nowMs) / 1000));
                 setRemainingValidSec(rem);
+                setRemainingGraceSec(graceRem);
             };
             updateRemaining();
             const timerId = setInterval(updateRemaining, 1000);
             return () => clearInterval(timerId);
-        }, [isKhqrTimerReady, khqrExpiresAt, verifiedAbaPayload]);
+        }, [isKhqrTimerReady, khqrExpiresAt, khqrGraceExpiresAt, verifiedAbaPayload]);
 
         const handleExtendValidTimer = useCallback(() => {
             if (!isKhqrLiveActive || !activeKhqrSessionKey || verifiedAbaPayload) return;
             const nowMs = window.SolarisKHQREngine?.getServerNowMs?.() || Date.now();
-            const addSec = Math.max(120, validDurationSec);
-            const nextInitiated = isKhqrTimerExpired ? nowMs : (khqrInitiatedAt || nowMs);
-            const nextExpires = isKhqrTimerExpired
-                ? (nowMs + addSec * 1000)
-                : (Math.max(khqrExpiresAt || nowMs, nowMs) + 120 * 1000);
-            setKhqrWindow({ sessionKey: activeKhqrSessionKey, initiatedAt: nextInitiated, expiresAt: nextExpires });
-            setRemainingValidSec(Math.max(1, Math.ceil((nextExpires - nowMs) / 1000)));
+            // Phase 2 High-Safety Guard: Always regenerate a fresh isolated KHQR (never extend old QR in place)
+            const snapshotIds = new Set(preExistingTrxIdsRef.current);
+            if (window.SolarisPayWayVerifier?.inMemoryAbaPayments) {
+                window.SolarisPayWayVerifier.inMemoryAbaPayments.forEach((_entry, tid) => {
+                    if (tid) snapshotIds.add(String(tid).trim());
+                });
+            }
+            preExistingTrxIdsRef.current = snapshotIds;
+
+            const nextInitiated = nowMs;
+            const nextExpires = nowMs + validDurationSec * 1000;
+            const nextGraceExpires = nextExpires + SETTLEMENT_GRACE_SEC * 1000;
+            setQrVersion(v => v + 1);
+            setKhqrWindow({
+                sessionKey: activeKhqrSessionKey,
+                initiatedAt: nextInitiated,
+                expiresAt: nextExpires,
+                graceExpiresAt: nextGraceExpires,
+                strictSessionStart: true
+            });
+            setRemainingValidSec(validDurationSec);
+            setRemainingGraceSec(SETTLEMENT_GRACE_SEC);
             window.SolarisPayWayVerifier?.registerKhqrIntent?.(billRef, {
                 expectedKhr: khqrDueKhr,
                 shopId: effectiveShop?.id || '',
                 initiatedAt: nextInitiated,
-                expiresAt: nextExpires
+                expiresAt: nextGraceExpires
             });
-            triggerToast(isKhqrTimerExpired ? 'KHQR timer restarted — ready to scan!' : 'KHQR valid timer extended by +2 mins.');
-        }, [isKhqrLiveActive, activeKhqrSessionKey, verifiedAbaPayload, validDurationSec, isKhqrTimerExpired, khqrInitiatedAt, khqrExpiresAt, billRef, khqrDueKhr, effectiveShop?.id, triggerToast]);
+            triggerToast('New KHQR regenerated — previous QR codes are now invalid.');
+        }, [isKhqrLiveActive, activeKhqrSessionKey, verifiedAbaPayload, validDurationSec, billRef, khqrDueKhr, effectiveShop?.id, triggerToast]);
 
-        // Alert customer immediately when KHQR valid timer reaches 0:00
-        useEffect(() => {
-            if (isKhqrLiveActive && isKhqrTimerExpired && !verifiedAbaPayload) {
-                if (!wasKhqrExpiredRef.current) {
-                    wasKhqrExpiredRef.current = true;
-                    triggerToast('KHQR code timer expired! Tap "Restart KHQR Timer" to generate a fresh code.');
-                }
-            } else {
-                wasKhqrExpiredRef.current = false;
-            }
-        }, [isKhqrLiveActive, isKhqrTimerExpired, verifiedAbaPayload, triggerToast]);
-
-        // Export crisp scannable KHQR Standee PNG and save to Phone Gallery (Web Share API + Download fallback)
         const handleSaveKhqrToGallery = useCallback(async () => {
             if (savingKhqrImage) return;
             if (isKhqrTimerExpired && !verifiedAbaPayload) {
-                triggerToast('KHQR code has expired. Tap Restart Timer before saving.');
+                triggerToast('KHQR code has expired. Tap Regenerate New KHQR before saving.');
+                return;
+            }
+            if (isTooCloseToSaveQr) {
+                triggerToast('Less than 25s remaining — tap Regenerate first so your saved KHQR has enough time to pay.');
                 return;
             }
             const sourceUrl = enlargedQrImageDataUrl || qrImageDataUrl;
@@ -5697,7 +5672,7 @@
 
                 const qrImg = await loadImg(sourceUrl);
                 const W = 720;
-                const H = 980;
+                const H = 1040;
                 const canvas = document.createElement('canvas');
                 canvas.width = W;
                 canvas.height = H;
@@ -5744,12 +5719,12 @@
                 const secondaryAmt = khqrCurrency === 'USD'
                     ? `≈ ${khrFormatter.format(khqrDueKhr)} ៛`
                     : `≈ $${usdEquivalent} USD`;
-                const pillText = `${primaryAmt}  •  ${secondaryAmt}${billRef ? `  •  ${billRef}` : ''}`;
+                const pillText = `${primaryAmt}  •  ${secondaryAmt}${qrBillRef ? `  •  ${qrBillRef}` : ''}`;
 
                 ctx.fillStyle = '#F1F5F9';
                 ctx.strokeStyle = '#E2E8F0';
                 ctx.lineWidth = 2;
-                const pillW = 600;
+                const pillW = 620;
                 const pillH = 54;
                 const pillX = (W - pillW) / 2;
                 const pillY = 178;
@@ -5758,14 +5733,14 @@
                 ctx.fill();
                 ctx.stroke();
 
-                ctx.font = '800 22px Inter, system-ui, -apple-system, sans-serif';
+                ctx.font = '800 21px Inter, system-ui, -apple-system, sans-serif';
                 ctx.fillStyle = '#004D64';
                 ctx.fillText(pillText, W / 2, pillY + pillH / 2);
 
                 // Crisp QR Code Stage
-                const qrSize = 460;
+                const qrSize = 440;
                 const qrX = (W - qrSize) / 2;
-                const qrY = 264;
+                const qrY = 262;
                 ctx.fillStyle = '#FFFFFF';
                 ctx.fillRect(qrX - 18, qrY - 18, qrSize + 36, qrSize + 36);
                 ctx.strokeStyle = '#CBD5E1';
@@ -5781,43 +5756,64 @@
                     const cx = W / 2;
                     const cy = qrY + qrSize / 2;
                     ctx.beginPath();
-                    ctx.arc(cx, cy, 38, 0, Math.PI * 2);
+                    ctx.arc(cx, cy, 36, 0, Math.PI * 2);
                     ctx.fillStyle = '#FFFFFF';
                     ctx.fill();
                     ctx.beginPath();
-                    ctx.arc(cx, cy, 32, 0, Math.PI * 2);
+                    ctx.arc(cx, cy, 30, 0, Math.PI * 2);
                     ctx.fillStyle = '#DC1F26';
                     ctx.fill();
                     ctx.fillStyle = '#FFFFFF';
-                    ctx.font = '900 22px Inter, system-ui, sans-serif';
+                    ctx.font = '900 21px Inter, system-ui, -apple-system, sans-serif';
                     ctx.fillText('៛', cx, cy + 1);
                 }
 
                 // Merchant Info
-                ctx.font = '800 32px Inter, system-ui, -apple-system, sans-serif';
+                ctx.font = '800 30px Inter, system-ui, -apple-system, sans-serif';
                 ctx.fillStyle = '#1E293B';
-                ctx.fillText(String(accountName || 'SOLARIS STORE').toUpperCase().slice(0, 30), W / 2, 782);
+                ctx.fillText(String(accountName || 'SOLARIS STORE').toUpperCase().slice(0, 30), W / 2, 756);
 
-                let metaY = 824;
+                let metaY = 794;
                 if (displayMid) {
-                    ctx.font = '700 20px monospace';
+                    ctx.font = '700 19px monospace';
                     ctx.fillStyle = '#64748B';
                     ctx.fillText(`MID: ${displayMid}`, W / 2, metaY);
-                    metaY += 32;
+                    metaY += 28;
                 }
                 const activeAcct = khqrCurrency === 'USD' ? usdAccount : khrAccount;
                 if (activeAcct) {
-                    ctx.font = '700 19px monospace';
+                    ctx.font = '700 18px monospace';
                     ctx.fillStyle = '#94A3B8';
                     ctx.fillText(`${khqrCurrency}: ${activeAcct}`, W / 2, metaY);
                 }
 
+                // Phase 2 High-Safety Guard: Expiry Security Stamp Banner on Saved PNG
+                const bannerX = 50;
+                const bannerY = 858;
+                const bannerW = W - 100;
+                const bannerH = 82;
+                ctx.fillStyle = '#FEF2F2';
+                ctx.strokeStyle = '#DC2626';
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.roundRect ? ctx.roundRect(bannerX, bannerY, bannerW, bannerH, 16) : ctx.rect(bannerX, bannerY, bannerW, bannerH);
+                ctx.fill();
+                ctx.stroke();
+
+                const expiryLabel = khqrExpiresClockLabel || 'EXPIRY';
+                ctx.font = '900 22px Inter, system-ui, -apple-system, sans-serif';
+                ctx.fillStyle = '#B91C1C';
+                ctx.fillText(`VALID UNTIL ${expiryLabel}${qrVersion > 1 ? `  •  QR #${qrVersion}` : ''}`, W / 2, bannerY + 28);
+                ctx.font = '800 16px Inter, system-ui, -apple-system, sans-serif';
+                ctx.fillStyle = '#7F1D1D';
+                ctx.fillText('DO NOT SCAN AFTER EXPIRY — REGENERATE NEW KHQR', W / 2, bannerY + 58);
+
                 // Footer Member of KHQR
                 ctx.font = 'italic 600 18px Inter, system-ui, sans-serif';
                 ctx.fillStyle = '#64748B';
-                ctx.fillText('Member of KHQR  •  ABA PAY', W / 2, 916);
+                ctx.fillText('Member of KHQR  •  ABA PAY', W / 2, 976);
 
-                const safeRef = String(billRef || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '');
+                const safeRef = String(qrBillRef || billRef || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '');
                 const fileName = `KHQR_${safeRef}_${khqrCurrency}.png`;
 
                 const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png', 1.0));
@@ -5832,10 +5828,10 @@
                             await navigator.share({
                                 files: [file],
                                 title: `ABA KHQR • ${primaryAmt}`,
-                                text: `Scan to pay ${primaryAmt} (${accountName})`
+                                text: `Scan to pay ${primaryAmt} before ${expiryLabel} (${accountName})`
                             });
                             shared = true;
-                            triggerToast('KHQR ready — tap "Save Image" to save into your phone gallery.');
+                            triggerToast(`KHQR ready (valid until ${expiryLabel}) — tap "Save Image" to save.`);
                         }
                     }
                 } catch (shareErr) {
@@ -5853,7 +5849,7 @@
                     link.click();
                     document.body.removeChild(link);
                     setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
-                    triggerToast('KHQR saved as PNG! Open ABA Mobile → Scan from Gallery.');
+                    triggerToast(`KHQR saved (valid until ${expiryLabel})! Open ABA Mobile → Scan from Gallery.`);
                 }
             } catch (err) {
                 triggerToast('Could not save KHQR image. Try taking a screenshot or tapping Zoom.');
@@ -5861,14 +5857,14 @@
                 if (isMountedRef.current) setSavingKhqrImage(false);
             }
         }, [
-            savingKhqrImage, isKhqrTimerExpired, verifiedAbaPayload, enlargedQrImageDataUrl, qrImageDataUrl,
-            khqrCurrency, usdEquivalent, khqrDueKhr, billRef, showBakongIcon, accountName, displayMid,
+            savingKhqrImage, isKhqrTimerExpired, isTooCloseToSaveQr, verifiedAbaPayload, enlargedQrImageDataUrl, qrImageDataUrl,
+            khqrCurrency, usdEquivalent, khqrDueKhr, qrBillRef, billRef, qrVersion, khqrExpiresClockLabel, showBakongIcon, accountName, displayMid,
             usdAccount, khrAccount, triggerToast
         ]);
 
         const checkCandidateAbaMatch = (parsedAba) => {
             if (!parsedAba || !parsedAba.isValid || !window.SolarisPayWayVerifier) return false;
-            if (!isKhqrTimerReady || isKhqrTimerExpired) return false;
+            if (!isVerificationWindowOpen || isKhqrTimerExpired) return false;
             return window.SolarisPayWayVerifier.doesMessageMatchOrder(
                 parsedAba,
                 {
@@ -5878,6 +5874,8 @@
                     exchangeRate: validRate,
                     khqrInitiatedAt,
                     khqrExpiresAt,
+                    strictSessionStart: Boolean(khqrWindow.strictSessionStart),
+                    strictExpiryCutoff: true,
                     khqrCustomerRef: apvRefInput,
                     excludedTrxIds: preExistingTrxIdsRef.current
                 },
@@ -6048,18 +6046,20 @@
             }
         };
 
-        const checkLivePaymentNow = async (includeClipboard = false) => {
+        const checkLivePaymentNow = async (opts = false) => {
+            const isManualScan = typeof opts === 'object' ? Boolean(opts?.triggerScan) : Boolean(opts);
+            const shouldReadClipboard = typeof opts === 'object' ? Boolean(opts?.includeClipboard) : Boolean(opts);
             if (!hasOwnOpenShift && !isPaywayAutoVerifyEnabled) return;
-            if (!isKhqrLiveActive || hasAutoConfirmedRef.current || isProcessing || !isMountedRef.current) return;
-            if (!isKhqrTimerReady || isKhqrTimerExpired) {
-                if (includeClipboard) {
-                    triggerToast('KHQR verification timer expired. Tap +2m to restart a fresh timer window.');
+            if (verifiedAbaPayload || !isKhqrLiveActive || hasAutoConfirmedRef.current || isProcessing || !isMountedRef.current) return;
+            if (!isVerificationWindowOpen) {
+                if (isManualScan) {
+                    triggerToast('KHQR verification window closed. Generate a new KHQR to pay.');
                 }
                 return;
             }
-            if (isPollingInFlightRef.current && !includeClipboard) return;
+            if (isPollingInFlightRef.current && !isManualScan) return;
             isPollingInFlightRef.current = true;
-            if (includeClipboard) setIsCheckingLiveAba(true);
+            if (isManualScan) setIsCheckingLiveAba(true);
             const checkStartMs = performance.now();
             try {
                 if (window.SolarisPayWayVerifier?.inMemoryAbaPayments?.size > 0) {
@@ -6074,7 +6074,7 @@
                     }
                 }
 
-                if (includeClipboard && navigator.clipboard && navigator.clipboard.readText) {
+                if (shouldReadClipboard && navigator.clipboard && navigator.clipboard.readText) {
                     try {
                         const clipText = await navigator.clipboard.readText();
                         if (!isMountedRef.current) return;
@@ -6102,7 +6102,7 @@
                     chatId,
                     effectiveShop?.id,
                     false,
-                    includeClipboard,
+                    isManualScan,
                     true
                 );
                 if (!isMountedRef.current || hasAutoConfirmedRef.current) return;
@@ -6165,7 +6165,7 @@
                     });
                 }
 
-                if (includeClipboard) {
+                if (isManualScan) {
                     const startLabel = khqrInitiatedAt > 0
                         ? (window.SolarisKHQREngine?.formatCambodiaTime?.(khqrInitiatedAt, true) || 'now')
                         : 'now';
@@ -6175,7 +6175,7 @@
                 console.warn('Live ABA check warning:', err);
             } finally {
                 isPollingInFlightRef.current = false;
-                if (includeClipboard && isMountedRef.current) setIsCheckingLiveAba(false);
+                if (isManualScan && isMountedRef.current) setIsCheckingLiveAba(false);
             }
         };
 
@@ -6185,9 +6185,10 @@
         checkMatchRef.current = checkCandidateAbaMatch;
         handleMatchRef.current = handleAutoVerifiedMatch;
         checkLiveNowRef.current = checkLivePaymentNow;
+        const isPaymentVerified = Boolean(verifiedAbaPayload);
 
         useEffect(() => {
-            if ((!hasOwnOpenShift && !isPaywayAutoVerifyEnabled) || !isKhqrTimerReady || isKhqrTimerExpired || !isPaywayAutoVerifyEnabled || hasAutoConfirmedRef.current || !window.SolarisPayWayVerifier) return;
+            if (isPaymentVerified || (!hasOwnOpenShift && !isPaywayAutoVerifyEnabled) || !isVerificationWindowOpen || !isPaywayAutoVerifyEnabled || hasAutoConfirmedRef.current || !window.SolarisPayWayVerifier) return;
             const entries = Array.from(window.SolarisPayWayVerifier.inMemoryAbaPayments.values())
                 .filter(e => !e.claimedByOrderId && e.parsedAba?.isValid)
                 .sort((a, b) => (Number(b.date) || 0) - (Number(a.date) || 0));
@@ -6197,10 +6198,10 @@
                     return;
                 }
             }
-        }, [hasOwnOpenShift, isKhqrTimerReady, isKhqrTimerExpired, isPaywayAutoVerifyEnabled, khqrInitiatedAt, khqrExpiresAt, khqrDueKhr, khqrCurrency, apvRefInput]);
+        }, [isPaymentVerified, hasOwnOpenShift, isVerificationWindowOpen, isPaywayAutoVerifyEnabled, khqrInitiatedAt, khqrExpiresAt, khqrGraceExpiresAt, khqrDueKhr, khqrCurrency, apvRefInput]);
 
         useEffect(() => {
-            if ((!hasOwnOpenShift && !isPaywayAutoVerifyEnabled) || !isKhqrTimerReady || isKhqrTimerExpired || !isPaywayAutoVerifyEnabled || !window.SolarisPayWayVerifier) return;
+            if (isPaymentVerified || (!hasOwnOpenShift && !isPaywayAutoVerifyEnabled) || !isVerificationWindowOpen || !isPaywayAutoVerifyEnabled || !window.SolarisPayWayVerifier) return;
             checkLiveNowRef.current(false);
 
             // Adaptive smart polling: SSE pushes in real time (~0ms); fallback poll runs at 400ms if SSE drops, or 2000ms safety check when SSE is live
@@ -6252,10 +6253,10 @@
                 document.removeEventListener('visibilitychange', handleAppResume);
                 window.removeEventListener('focus', handleAppResume);
             };
-        }, [hasOwnOpenShift, isKhqrTimerReady, isKhqrTimerExpired, isPaywayAutoVerifyEnabled, effectiveShop?.id, cfg?.paywayChatId]);
+        }, [isPaymentVerified, hasOwnOpenShift, isVerificationWindowOpen, isPaywayAutoVerifyEnabled, effectiveShop?.id, cfg?.paywayChatId]);
 
         useEffect(() => {
-            if (!hasOwnOpenShift || !isKhqrTimerReady || isKhqrTimerExpired || !effectiveShop?.id || !activeShift?.id || !userProfile?.uid) return;
+            if (isPaymentVerified || !hasOwnOpenShift || !isVerificationWindowOpen || !effectiveShop?.id || !activeShift?.id || !userProfile?.uid) return;
             const unsubDisplay = db.collection('system_settings').doc(`khqr_display_${effectiveShop.id}`).onSnapshot((snap) => {
                 if (!snap.exists || hasAutoConfirmedRef.current) return;
                 if (!isShiftOwnedByUser(activeShift, userProfile)) return;
@@ -6271,7 +6272,7 @@
                     const echoPaidAt = window.SolarisKHQREngine?.normalizeEpochMs?.(d.paidAt) || 0;
                     const expectedSessionId = `${billRef}_${khqrInitiatedAt}`;
                     const isCurrentSession = !d.sessionId || d.sessionId === expectedSessionId;
-                    const isWithinTimerWindow = echoPaidAt >= (khqrInitiatedAt - 15000) && echoPaidAt <= (khqrExpiresAt + 15000);
+                    const isWithinTimerWindow = echoPaidAt >= (khqrInitiatedAt - 15000) && echoPaidAt <= ((khqrGraceExpiresAt || khqrExpiresAt) + 15000);
                     if (isCurrentSession && isWithinTimerWindow && checkMatchRef.current(d.verifiedAbaPayload)) {
                         handleMatchRef.current(d.verifiedAbaPayload, true);
                     }
@@ -6280,8 +6281,7 @@
                 window.SolarisSyncEngine?.reportListenerError?.('khqr-display-sync', err);
             });
             return () => unsubDisplay();
-        }, [hasOwnOpenShift, isKhqrTimerReady, isKhqrTimerExpired, khqrInitiatedAt, khqrExpiresAt, effectiveShop?.id, activeShift?.id, activeShift?.status, activeShift?.cashierId, userProfile?.uid, billRef]);
-
+        }, [isPaymentVerified, hasOwnOpenShift, isVerificationWindowOpen, khqrInitiatedAt, khqrExpiresAt, khqrGraceExpiresAt, effectiveShop?.id, activeShift?.id, activeShift?.status, activeShift?.cashierId, userProfile?.uid, billRef]);
         const handleRedeemChange = (rawVal) => {
             const digits = String(rawVal ?? '').replace(/[^0-9]/g, '');
             if (!digits) {
@@ -6465,9 +6465,10 @@
                                         type="button"
                                         disabled={isProcessing}
                                         onClick={() => handleAutoVerifiedMatch(verifiedAbaPayload, true)}
-                                        className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black uppercase shrink-0 transition shadow"
+                                        className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-black uppercase shrink-0 flex items-center gap-1.5 shadow-sm transition active:scale-95"
                                     >
-                                        <i className="fas fa-redo mr-1"></i>Retry Submit
+                                        <i className={`fas ${isProcessing ? 'fa-spinner fa-spin' : 'fa-rotate-right'}`}></i>
+                                        <span>Retry Submit</span>
                                     </button>
                                 ) : (
                                     <span className={`px-2.5 py-1 rounded-xl border text-[10px] font-black uppercase shrink-0 ${
@@ -6485,32 +6486,67 @@
                             <div
                                 role="alert"
                                 className={`p-3 rounded-2xl border-2 text-xs flex flex-wrap items-center justify-between gap-2.5 animate-fade-in-up ${
-                                    dark
-                                        ? 'bg-rose-950/45 border-rose-500/60 text-rose-100'
-                                        : 'bg-rose-50 border-rose-300 text-rose-950'
+                                    isInSettlementGrace
+                                        ? dark
+                                            ? 'bg-amber-950/45 border-amber-500/60 text-amber-100'
+                                            : 'bg-amber-50 border-amber-300 text-amber-950'
+                                        : dark
+                                            ? 'bg-rose-950/45 border-rose-500/60 text-rose-100'
+                                            : 'bg-rose-50 border-rose-300 text-rose-950'
                                 }`}
                             >
                                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                                    <div className="w-8 h-8 rounded-full bg-rose-600 text-white flex items-center justify-center shrink-0 shadow">
-                                        <i className="fas fa-hourglass-end"></i>
+                                    <div className={`w-8 h-8 rounded-full text-white flex items-center justify-center shrink-0 shadow ${
+                                        isInSettlementGrace ? 'bg-amber-500' : 'bg-rose-600'
+                                    }`}>
+                                        <i className={`fas ${isInSettlementGrace ? 'fa-satellite-dish' : 'fa-hourglass-end'}`}></i>
                                     </div>
                                     <div className="min-w-0">
-                                        <div className="font-black text-rose-700 dark:text-rose-300 uppercase tracking-wide">
-                                            KHQR Code Timer Expired
+                                        <div className={`font-black uppercase tracking-wide ${
+                                            isInSettlementGrace
+                                                ? 'text-amber-700 dark:text-amber-300'
+                                                : 'text-rose-700 dark:text-rose-300'
+                                        }`}>
+                                            {isInSettlementGrace
+                                                ? `QR Scan Closed — Checking Bank Settlement (${Math.floor(remainingGraceSec / 60)}:${String(remainingGraceSec % 60).padStart(2, '0')})`
+                                                : 'KHQR Payment Session Expired'}
                                         </div>
-                                        <div className={`text-[11px] leading-snug ${dark ? 'text-rose-100/90' : 'text-rose-800'}`}>
-                                            This QR payment session has timed out. Please restart the timer to generate a fresh valid KHQR code before scanning.
+                                        <div className={`text-[11px] leading-snug ${
+                                            isInSettlementGrace
+                                                ? dark ? 'text-amber-100/90' : 'text-amber-900'
+                                                : dark ? 'text-rose-100/90' : 'text-rose-800'
+                                        }`}>
+                                            {isInSettlementGrace
+                                                ? 'Already scanned & paid in your banking app? We are still listening for bank confirmation automatically — no need to restart.'
+                                                : 'This QR session and bank settlement window have ended. Generate a fresh KHQR code to pay.'}
                                         </div>
                                     </div>
                                 </div>
-                                <button
-                                    type="button"
-                                    onClick={handleExtendValidTimer}
-                                    className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-black uppercase shrink-0 flex items-center gap-1.5 shadow-sm transition active:scale-95"
-                                >
-                                    <i className="fas fa-redo"></i>
-                                    <span>Restart KHQR Timer</span>
-                                </button>
+                                <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                                    {isInSettlementGrace && (
+                                        <button
+                                            type="button"
+                                            disabled={isCheckingLiveAba}
+                                            onClick={() => checkLivePaymentNow({ triggerScan: true, includeClipboard: false })}
+                                            className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-black uppercase flex items-center gap-1.5 shadow-sm transition active:scale-95"
+                                        >
+                                            <i className={`fas ${isCheckingLiveAba ? 'fa-spinner fa-spin' : 'fa-sync-alt'}`}></i>
+                                            <span>{isCheckingLiveAba ? 'Checking...' : 'I Already Paid — Check Now'}</span>
+                                        </button>
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={handleExtendValidTimer}
+                                        className={`px-3 py-2 rounded-xl text-white text-[11px] font-black uppercase flex items-center gap-1.5 shadow-sm transition active:scale-95 ${
+                                            isInSettlementGrace
+                                                ? 'bg-slate-700 hover:bg-slate-600'
+                                                : 'bg-rose-600 hover:bg-rose-700'
+                                        }`}
+                                    >
+                                        <i className="fas fa-redo"></i>
+                                        <span>Generate New KHQR</span>
+                                    </button>
+                                </div>
                             </div>
                         )}
 
@@ -7180,19 +7216,15 @@
                                                 <button
                                                     type="button"
                                                     onClick={toggleBakongIcon}
-                                                    className={`px-2 py-1 rounded-lg text-[10px] font-black border transition flex items-center gap-1 ${
-                                                        showBakongIcon
-                                                            ? dark
-                                                                ? 'bg-rose-500/15 text-rose-300 border-rose-500/35 hover:bg-rose-600 hover:text-white'
-                                                                : 'bg-rose-50 text-rose-600 border-rose-200 hover:bg-rose-600 hover:text-white'
-                                                            : dark
-                                                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35 hover:bg-emerald-600 hover:text-white'
-                                                                : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-600 hover:text-white'
+                                                    className={`px-2 py-1 rounded-lg border text-[10px] font-black transition flex items-center gap-1 ${
+                                                        dark
+                                                            ? 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-700'
+                                                            : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
                                                     }`}
-                                                    title={showBakongIcon ? 'Bakong Red Icon ON (EC-Q 25% recovery) — Tap for Pure Fast QR (EC-L)' : 'Pure Fast QR (EC-L) — Tap to restore Bakong Red Icon (EC-Q)'}
+                                                    title={showBakongIcon ? 'Switch to Fast Pure QR (EC-L)' : 'Show Bakong center icon (EC-Q)'}
                                                 >
-                                                    <i className={`fas ${showBakongIcon ? 'fa-shield-alt' : 'fa-bolt'} text-[9px]`}></i>
-                                                    <span>{showBakongIcon ? 'Bakong' : 'Fast Pure'}</span>
+                                                    <i className={`fas ${showBakongIcon ? 'fa-shield-alt text-rose-500' : 'fa-bolt text-amber-500'} text-[9px]`}></i>
+                                                    <span>{showBakongIcon ? 'Bakong' : 'Pure'}</span>
                                                 </button>
                                             )}
                                             {qrImageDataUrl && (
@@ -7222,18 +7254,19 @@
                                                     ? 'Expired'
                                                     : `${Math.floor(remainingValidSec / 60)}:${String(remainingValidSec % 60).padStart(2, '0')}`}
                                             </span>
-                                            {(isKhqrTimerExpired || remainingValidSec <= 45) && (
+                                            {(isKhqrTimerExpired || remainingValidSec <= 45) && !verifiedAbaPayload && (
                                                 <button
                                                     type="button"
                                                     onClick={handleExtendValidTimer}
-                                                    className={`px-2 py-1 rounded-lg text-white text-[10px] font-bold transition ${
+                                                    className={`px-2 py-1 rounded-lg text-white text-[10px] font-bold transition flex items-center gap-1 ${
                                                         isKhqrTimerExpired
                                                             ? 'bg-rose-600 hover:bg-rose-700'
                                                             : 'bg-blue-600 hover:bg-blue-700'
                                                     }`}
-                                                    title={isKhqrTimerExpired ? 'Restart a fresh KHQR verification timer window' : 'Extend QR valid timer by 2 minutes'}
+                                                    title="Regenerate a brand-new KHQR code (invalidates previous QR)"
                                                 >
-                                                    {isKhqrTimerExpired ? 'Restart' : '+2m'}
+                                                    <i className="fas fa-rotate text-[9px]"></i>
+                                                    <span>Regenerate</span>
                                                 </button>
                                             )}
                                         </div>
@@ -7312,23 +7345,46 @@
                                                                     </div>
                                                                 )}
                                                                 {isKhqrTimerExpired && !verifiedAbaPayload && (
-                                                                    <div className="absolute inset-0 bg-white/85 backdrop-blur-[1px] rounded-xl flex flex-col items-center justify-center p-3 text-center gap-2 z-20">
-                                                                        <div className="w-10 h-10 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center">
-                                                                            <i className="fas fa-hourglass-end text-base"></i>
+                                                                    <div className="absolute inset-0 bg-white/90 backdrop-blur-[1px] rounded-xl flex flex-col items-center justify-center p-3 text-center gap-1.5 z-20">
+                                                                        <div className={`w-9 h-9 rounded-full flex items-center justify-center ${
+                                                                            isInSettlementGrace
+                                                                                ? 'bg-amber-100 text-amber-600'
+                                                                                : 'bg-rose-100 text-rose-600'
+                                                                        }`}>
+                                                                            <i className={`fas ${isInSettlementGrace ? 'fa-satellite-dish' : 'fa-hourglass-end'} text-sm`}></i>
                                                                         </div>
-                                                                        <div className="text-xs font-black text-rose-700 leading-tight">
-                                                                            KHQR Timer Expired
+                                                                        <div className={`text-xs font-black leading-tight ${
+                                                                            isInSettlementGrace ? 'text-amber-700' : 'text-rose-700'
+                                                                        }`}>
+                                                                            {isInSettlementGrace ? 'Scan Closed — Checking Bank' : 'KHQR Session Expired'}
                                                                         </div>
                                                                         <p className="text-[10px] text-slate-600 leading-snug">
-                                                                            Restart timer to get a fresh valid QR code
+                                                                            {isInSettlementGrace
+                                                                                ? `Listening for in-flight payments (${Math.floor(remainingGraceSec / 60)}:${String(remainingGraceSec % 60).padStart(2, '0')})`
+                                                                                : 'Generate a fresh valid QR code to scan'}
                                                                         </p>
+                                                                        {isInSettlementGrace && (
+                                                                            <button
+                                                                                type="button"
+                                                                                disabled={isCheckingLiveAba}
+                                                                                onClick={(e) => { e.stopPropagation(); checkLivePaymentNow({ triggerScan: true, includeClipboard: false }); }}
+                                                                                className="w-full px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[10px] font-black shadow-sm flex items-center justify-center gap-1.5 transition active:scale-95"
+                                                                            >
+                                                                                <i className={`fas ${isCheckingLiveAba ? 'fa-spinner fa-spin' : 'fa-sync-alt'} text-[9px]`}></i>
+                                                                                <span>{isCheckingLiveAba ? 'Checking...' : 'I Already Paid — Check'}</span>
+                                                                            </button>
+                                                                        )}
                                                                         <button
                                                                             type="button"
                                                                             onClick={(e) => { e.stopPropagation(); handleExtendValidTimer(); }}
-                                                                            className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-black shadow-md flex items-center gap-1.5 transition active:scale-95"
+                                                                            className={`w-full px-2.5 py-1.5 rounded-xl text-white text-[10px] font-black shadow-sm flex items-center justify-center gap-1.5 transition active:scale-95 ${
+                                                                                isInSettlementGrace
+                                                                                    ? 'bg-slate-700 hover:bg-slate-800'
+                                                                                    : 'bg-rose-600 hover:bg-rose-700'
+                                                                            }`}
                                                                         >
-                                                                            <i className="fas fa-redo text-[10px]"></i>
-                                                                            <span>Restart Timer</span>
+                                                                            <i className="fas fa-redo text-[9px]"></i>
+                                                                            <span>Generate New KHQR</span>
                                                                         </button>
                                                                     </div>
                                                                 )}
@@ -7434,18 +7490,120 @@
                                         <div className="w-full max-w-[330px] flex items-center gap-2">
                                             <button
                                                 type="button"
-                                                disabled={savingKhqrImage || (isKhqrTimerExpired && !verifiedAbaPayload)}
+                                                disabled={savingKhqrImage || isTooCloseToSaveQr || (isKhqrTimerExpired && !verifiedAbaPayload)}
                                                 onClick={handleSaveKhqrToGallery}
                                                 className={`flex-1 min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 shadow-sm transition active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed ${
                                                     dark
                                                         ? 'bg-blue-600 hover:bg-blue-500 text-white'
                                                         : 'bg-blue-600 hover:bg-blue-700 text-white'
                                                 }`}
-                                                title="Save KHQR image to your phone gallery to scan in ABA Mobile"
+                                                title={isTooCloseToSaveQr ? 'Less than 25s left — tap Regenerate before saving KHQR' : 'Save KHQR image to your phone gallery to scan in ABA Mobile'}
                                             >
-                                                <i className={`fas ${savingKhqrImage ? 'fa-spinner fa-spin' : 'fa-download'}`}></i>
-                                                <span>{savingKhqrImage ? 'Saving KHQR...' : 'Save KHQR to Gallery'}</span>
+                                                <i className={`fas ${savingKhqrImage ? 'fa-spinner fa-spin' : isTooCloseToSaveQr ? 'fa-clock' : 'fa-download'}`}></i>
+                                                <span>
+                                                    {savingKhqrImage
+                                                        ? 'Saving KHQR...'
+                                                        : isTooCloseToSaveQr
+                                                            ? 'Regenerate to Save (<25s)'
+                                                            : 'Save KHQR to Gallery'}
+                                                </span>
                                             </button>
+                                        </div>
+                                    )}
+
+                                    {b2cMode && (
+                                        <div className={`w-full max-w-[330px] px-3 py-2.5 rounded-xl border text-[11px] space-y-1.5 ${
+                                            verifiedAbaPayload
+                                                ? dark
+                                                    ? 'bg-emerald-950/35 border-emerald-500/40 text-emerald-200'
+                                                    : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                                                : isInSettlementGrace
+                                                    ? dark
+                                                        ? 'bg-amber-950/35 border-amber-500/40 text-amber-200'
+                                                        : 'bg-amber-50 border-amber-200 text-amber-900'
+                                                    : isKhqrTimerExpired
+                                                        ? dark
+                                                            ? 'bg-rose-950/35 border-rose-500/40 text-rose-200'
+                                                            : 'bg-rose-50 border-rose-200 text-rose-900'
+                                                        : dark
+                                                            ? 'bg-slate-900/80 border-slate-800 text-slate-200'
+                                                            : 'bg-white border-slate-200 text-slate-700'
+                                        }`}>
+                                            <div className="flex items-center justify-between gap-2">
+                                                <div className="flex items-center gap-2 min-w-0">
+                                                    <span className={`w-2 h-2 rounded-full shrink-0 ${
+                                                        verifiedAbaPayload
+                                                            ? 'bg-emerald-500'
+                                                            : isInSettlementGrace
+                                                                ? 'bg-amber-500 animate-ping'
+                                                                : isKhqrTimerExpired
+                                                                    ? 'bg-rose-500'
+                                                                    : 'bg-emerald-500 animate-ping'
+                                                    }`}></span>
+                                                    <span className="font-extrabold truncate">
+                                                        {verifiedAbaPayload
+                                                            ? `Payment Verified (APV: ${verifiedAbaPayload.apv || 'OK'})`
+                                                            : isInSettlementGrace
+                                                                ? `Checking bank settlement (${Math.floor(remainingGraceSec / 60)}:${String(remainingGraceSec % 60).padStart(2, '0')})`
+                                                                : isKhqrTimerExpired
+                                                                    ? 'KHQR Expired — Generate new QR'
+                                                                    : 'Listening for ABA KHQR...'}
+                                                    </span>
+                                                </div>
+                                                {!verifiedAbaPayload && (
+                                                    isInSettlementGrace ? (
+                                                        <div className="flex items-center gap-1 shrink-0">
+                                                            <button
+                                                                type="button"
+                                                                disabled={isCheckingLiveAba}
+                                                                onClick={() => checkLivePaymentNow({ triggerScan: true, includeClipboard: false })}
+                                                                className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[10px] font-black flex items-center gap-1 transition active:scale-95"
+                                                            >
+                                                                <i className={`fas ${isCheckingLiveAba ? 'fa-spinner fa-spin' : 'fa-sync-alt'} text-[9px]`}></i>
+                                                                <span>{isCheckingLiveAba ? 'Checking...' : 'Check Now'}</span>
+                                                            </button>
+                                                            <button
+                                                                type="button"
+                                                                onClick={handleExtendValidTimer}
+                                                                className="px-2 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-[10px] font-black flex items-center gap-1 transition active:scale-95"
+                                                            >
+                                                                <i className="fas fa-redo text-[9px]"></i>
+                                                                <span>New QR</span>
+                                                            </button>
+                                                        </div>
+                                                    ) : isKhqrTimerExpired ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={handleExtendValidTimer}
+                                                            className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-black shrink-0 flex items-center gap-1 transition active:scale-95"
+                                                        >
+                                                            <i className="fas fa-redo text-[9px]"></i>
+                                                            <span>New KHQR</span>
+                                                        </button>
+                                                    ) : (
+                                                        <button
+                                                            type="button"
+                                                            disabled={isCheckingLiveAba}
+                                                            onClick={() => checkLivePaymentNow({ triggerScan: true, includeClipboard: false })}
+                                                            className={`px-2.5 py-1 rounded-lg text-[10px] font-black shrink-0 flex items-center gap-1 border transition active:scale-95 disabled:opacity-50 ${
+                                                                dark
+                                                                    ? 'bg-emerald-500/15 hover:bg-emerald-600 text-emerald-300 hover:text-white border-emerald-500/35'
+                                                                    : 'bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border-emerald-200'
+                                                            }`}
+                                                        >
+                                                            <i className={`fas ${isCheckingLiveAba ? 'fa-spinner fa-spin' : 'fa-sync-alt'} text-[9px]`}></i>
+                                                            <span>{isCheckingLiveAba ? 'Checking...' : 'Check Now'}</span>
+                                                        </button>
+                                                    )
+                                                )}
+                                            </div>
+                                            {!verifiedAbaPayload && (!isKhqrTimerExpired || isInSettlementGrace) && (
+                                                <div className={`text-[10px] leading-snug ${dark ? 'text-slate-400' : 'text-slate-500'}`}>
+                                                    {isInSettlementGrace
+                                                        ? <>Already paid in ABA Mobile? Tap <strong>Check Now</strong> — no need to generate a new QR.</>
+                                                        : <>Order submits automatically once payment is verified. Tap <strong>Check Now</strong> after returning from ABA Mobile.</>}
+                                                </div>
+                                            )}
                                         </div>
                                     )}
 
@@ -7550,18 +7708,42 @@
                                                 </div>
 
                                                 <div className="w-full flex items-center justify-between gap-2 text-[11px] text-slate-500 px-1">
-                                                    {isKhqrTimerExpired ? (
+                                                    {isInSettlementGrace ? (
+                                                        <>
+                                                            <span className="flex items-center gap-1.5 font-bold text-amber-600 truncate">
+                                                                <i className="fas fa-satellite-dish shrink-0"></i>
+                                                                <span>Checking Bank ({Math.floor(remainingGraceSec / 60)}:{String(remainingGraceSec % 60).padStart(2, '0')})</span>
+                                                            </span>
+                                                            <div className="flex items-center gap-1 shrink-0">
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={isCheckingLiveAba}
+                                                                    onClick={() => checkLivePaymentNow({ triggerScan: true, includeClipboard: false })}
+                                                                    className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-black text-[10px] transition"
+                                                                >
+                                                                    <i className={`fas ${isCheckingLiveAba ? 'fa-spinner fa-spin' : 'fa-sync-alt'} mr-1`}></i>Check Now
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={handleExtendValidTimer}
+                                                                    className="px-2 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-white font-black text-[10px] transition"
+                                                                >
+                                                                    <i className="fas fa-redo mr-1"></i>New QR
+                                                                </button>
+                                                            </div>
+                                                        </>
+                                                    ) : isKhqrTimerExpired ? (
                                                         <>
                                                             <span className="flex items-center gap-1.5 font-bold text-rose-600">
                                                                 <i className="fas fa-hourglass-end"></i>
-                                                                Timer Expired — Paused
+                                                                Session Expired — Paused
                                                             </span>
                                                             <button
                                                                 type="button"
                                                                 onClick={handleExtendValidTimer}
                                                                 className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-black text-[10px] transition"
                                                             >
-                                                                <i className="fas fa-redo mr-1"></i>Restart Timer
+                                                                <i className="fas fa-redo mr-1"></i>Generate New KHQR
                                                             </button>
                                                         </>
                                                     ) : (
@@ -7580,12 +7762,18 @@
                                                 <div className="w-full flex items-center gap-2">
                                                     <button
                                                         type="button"
-                                                        disabled={savingKhqrImage || (isKhqrTimerExpired && !verifiedAbaPayload)}
+                                                        disabled={savingKhqrImage || isTooCloseToSaveQr || (isKhqrTimerExpired && !verifiedAbaPayload)}
                                                         onClick={handleSaveKhqrToGallery}
                                                         className="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-45 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition"
                                                     >
-                                                        <i className={`fas ${savingKhqrImage ? 'fa-spinner fa-spin' : 'fa-download'}`}></i>
-                                                        <span>{savingKhqrImage ? 'Saving...' : 'Save KHQR'}</span>
+                                                        <i className={`fas ${savingKhqrImage ? 'fa-spinner fa-spin' : isTooCloseToSaveQr ? 'fa-clock' : 'fa-download'}`}></i>
+                                                        <span>
+                                                            {savingKhqrImage
+                                                                ? 'Saving...'
+                                                                : isTooCloseToSaveQr
+                                                                    ? 'Regenerate (<25s)'
+                                                                    : 'Save KHQR'}
+                                                        </span>
                                                     </button>
                                                     <button
                                                         type="button"
@@ -7866,58 +8054,82 @@
                                 Cancel
                             </button>
                             <button
-                                onClick={() => onConfirm({
-                                    method: isSplitMethod ? 'Split (Cash + KHQR)' : method,
-                                    isSplitPayment: isSplitMethod,
-                                    splitCashAmount: isSplitMethod ? splitCashAmount : (method === 'Cash' ? netTotal : 0),
-                                    splitKhqrAmount: isSplitMethod ? splitKhqrAmount : (method === 'KHQR' ? netTotal : 0),
-                                    invoiceNo: billRef,
-                                    tendered: method === 'Cash' ? totalTendered : netTotal,
-                                    tenderedUSD: (method === 'Cash' || isSplitMethod) ? usdAmount : 0,
-                                    tenderedKHR: (method === 'Cash' || isSplitMethod) ? khrAmount : 0,
-                                    exchangeRate: validRate,
-                                    change: method === 'Cash' ? change : 0,
-                                    changeBreakdown: method === 'Cash' && change > 0 ? {
-                                        mode: changeMode,
-                                        usd: changeMode === 'dual' ? smartChange.usdBills : 0,
-                                        khr: changeMode === 'dual' ? smartChange.roundedKhrRemainder : Math.round(change / 100) * 100
-                                    } : null,
-                                    discount: totalDiscount,
-                                    redemptionAmount: parsedRedemption,
-                                    pointsRedeemed: effectivePointsUsed,
-                                    rewardProductClaimed: claimFreeProduct && resolvedRewardSelection ? resolvedRewardSelection.name : null,
-                                    addedRewardProduct: (claimFreeProduct && resolvedRewardSelection?.source === 'catalog') ? resolvedRewardSelection.product : null,
-                                    manualDiscount: parsedManualDiscount,
-                                    manualDiscountPct: parsedManualDiscountPct,
-                                    manualDiscountType,
-                                    linkedVoidCredit,
-                                    voidCreditApplied,
-                                    apvRef: apvRefInput.trim(),
-                                    verifiedAba: verifiedAbaPayload,
-                                    autoVerified: Boolean(verifiedAbaPayload),
-                                    khqrCurrency,
-                                    fulfilmentType,
-                                    pickupMinutes: isDeliveryOrder ? null : safePickupMinutes,
-                                    expectedReadyAtMs: etaScheduleMeta.expectedReadyAtMs,
-                                    deliveryZoneEta: isDeliveryOrder ? etaScheduleMeta.badgeText : '',
-                                    deliveryAddress: trimmedDeliveryAddress,
-                                    deliveryNote: String(deliveryNote || '').trim()
-                                })}
-                                disabled={!canPay || isProcessing}
+                                onClick={async () => {
+                                    if (!canPay || isProcessing || hasAutoConfirmedRef.current || autoSubmitStatus === 'submitting') return;
+                                    if (b2cMode && netTotal > 0 && !verifiedAbaPayload) return;
+                                    hasAutoConfirmedRef.current = true;
+                                    try {
+                                        const res = await onConfirm({
+                                            method: isSplitMethod ? 'Split (Cash + KHQR)' : method,
+                                            isSplitPayment: isSplitMethod,
+                                            splitCashAmount: isSplitMethod ? splitCashAmount : (method === 'Cash' ? netTotal : 0),
+                                            splitKhqrAmount: isSplitMethod ? splitKhqrAmount : (method === 'KHQR' ? netTotal : 0),
+                                            invoiceNo: billRef,
+                                            tendered: method === 'Cash' ? totalTendered : netTotal,
+                                            tenderedUSD: (method === 'Cash' || isSplitMethod) ? usdAmount : 0,
+                                            tenderedKHR: (method === 'Cash' || isSplitMethod) ? khrAmount : 0,
+                                            exchangeRate: validRate,
+                                            change: method === 'Cash' ? change : 0,
+                                            changeBreakdown: method === 'Cash' && change > 0 ? {
+                                                mode: changeMode,
+                                                usd: changeMode === 'dual' ? smartChange.usdBills : 0,
+                                                khr: changeMode === 'dual' ? smartChange.roundedKhrRemainder : Math.round(change / 100) * 100
+                                            } : null,
+                                            discount: totalDiscount,
+                                            redemptionAmount: parsedRedemption,
+                                            pointsRedeemed: effectivePointsUsed,
+                                            rewardProductClaimed: claimFreeProduct && resolvedRewardSelection ? resolvedRewardSelection.name : null,
+                                            addedRewardProduct: (claimFreeProduct && resolvedRewardSelection?.source === 'catalog') ? resolvedRewardSelection.product : null,
+                                            manualDiscount: parsedManualDiscount,
+                                            manualDiscountPct: parsedManualDiscountPct,
+                                            manualDiscountType,
+                                            linkedVoidCredit,
+                                            voidCreditApplied,
+                                            apvRef: apvRefInput.trim(),
+                                            verifiedAba: verifiedAbaPayload,
+                                            autoVerified: Boolean(verifiedAbaPayload),
+                                            khqrCurrency,
+                                            fulfilmentType,
+                                            pickupMinutes: isDeliveryOrder ? null : safePickupMinutes,
+                                            expectedReadyAtMs: etaScheduleMeta.expectedReadyAtMs,
+                                            deliveryZoneEta: isDeliveryOrder ? etaScheduleMeta.badgeText : '',
+                                            deliveryAddress: trimmedDeliveryAddress,
+                                            deliveryNote: String(deliveryNote || '').trim()
+                                        });
+                                        if (res === false || res?.ok === false) {
+                                            hasAutoConfirmedRef.current = false;
+                                        }
+                                    } catch (err) {
+                                        hasAutoConfirmedRef.current = false;
+                                    }
+                                }}
+                                disabled={!canPay || isProcessing || autoSubmitStatus === 'submitting'}
                                 className="flex-[2] min-h-[46px] py-3 font-extrabold text-xs sm:text-sm text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:from-slate-300 disabled:to-slate-300 dark:disabled:from-slate-800 dark:disabled:to-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed rounded-2xl shadow-md shadow-emerald-600/20 flex items-center justify-center gap-2 transition active:scale-[0.99]"
                             >
-                                {isProcessing ? <div className="loader w-4 h-4"></div> : <i className="fas fa-check"></i>}
+                                {isProcessing || autoSubmitStatus === 'submitting' ? (
+                                    <div className="loader w-4 h-4"></div>
+                                ) : isKhqrVerificationPending ? (
+                                    <i className={`fas ${isKhqrTimerExpired && !isInSettlementGrace ? 'fa-hourglass-end' : 'fa-spinner fa-spin'}`}></i>
+                                ) : (
+                                    <i className="fas fa-check"></i>
+                                )}
                                 {isBelowVoidCredit
                                     ? `Add +៛${khrFormatter.format(voidCreditShortfall)} More (No-Refund)`
                                     : isMissingDeliveryAddress
                                         ? 'Enter Delivery Address'
-                                        : verifiedAbaPayload
-                                            ? 'Complete Verified Order'
-                                            : b2cMode
-                                                ? (isDeliveryOrder ? 'Submit Delivery Order' : 'Submit Pickup Order')
-                                                : linkedVoidCredit
-                                                    ? (isSplitMethod ? 'Complete Split Exchange' : 'Complete Exchange Sale')
-                                                    : (isSplitMethod ? 'Complete Split Sale' : 'Complete Sale')}
+                                        : isKhqrVerificationPending
+                                            ? (isInSettlementGrace
+                                                ? 'Checking Bank Settlement...'
+                                                : isKhqrTimerExpired
+                                                    ? 'KHQR Expired — Generate New QR'
+                                                    : 'Waiting for KHQR Payment...')
+                                            : verifiedAbaPayload
+                                                ? 'Complete Verified Order'
+                                                : b2cMode
+                                                    ? (isDeliveryOrder ? 'Submit Delivery Order' : 'Submit Pickup Order')
+                                                    : linkedVoidCredit
+                                                        ? (isSplitMethod ? 'Complete Split Exchange' : 'Complete Exchange Sale')
+                                                        : (isSplitMethod ? 'Complete Split Sale' : 'Complete Sale')}
                             </button>
                         </div>
                     </div>
@@ -10207,6 +10419,13 @@
 
             setSubmittingOrder(true);
             try {
+                // Phase 1: Defense-in-depth gate — block unpaid B2C submission before any Firestore reads/writes
+                if (grandTotal > 0 && !isVerifiedPaid) {
+                    const msg = 'KHQR payment auto-verification is not completed yet. Please scan and pay first.';
+                    showToast(msg, 'error');
+                    return { ok: false, error: msg };
+                }
+
                 // Only run blocking pre-submit stock check for unpaid/manual orders (never delay verified KHQR)
                 if (!isVerifiedPaid) {
                     const stockCheck = await verifyCartStockBeforeCheckout();
@@ -10237,6 +10456,11 @@
                 const discountKHR = Math.max(0, Number(paymentData?.discount) || 0);
                 const voidCreditKHR = Math.max(0, Number(paymentData?.voidCreditApplied) || 0);
                 const totalKHR = Math.max(0, subtotalKHR + deliveryFeeKHR - discountKHR - voidCreditKHR);
+                if (totalKHR > 0 && !isVerifiedPaid) {
+                    const msg = 'KHQR payment auto-verification is required before submitting this order.';
+                    showToast(msg, 'error');
+                    return { ok: false, error: msg };
+                }
                 const rawMethod = String(paymentData?.method || 'KHQR');
                 const normalizedMethod = rawMethod.toUpperCase().includes('KHQR') && !paymentData?.isSplitPayment
                     ? 'KHQR'
