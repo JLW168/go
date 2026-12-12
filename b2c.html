@@ -1682,6 +1682,124 @@
         );
     });
 
+    const LocationPermissionModal = memo(({ open, reason = 'first_time', requesting = false, appName = 'Solaris Store', dark = false, onAllow, onChooseBranch, onDismiss }) => {
+        const isFirstTime = reason === 'first_time';
+        const isDenied = reason === 'denied';
+        const isDisabled = reason === 'disabled';
+        const isUnsupported = reason === 'unsupported';
+
+        const headerGradient = isFirstTime
+            ? 'from-blue-600 via-indigo-600 to-slate-900'
+            : (isDenied || isDisabled)
+                ? 'from-amber-600 via-orange-600 to-slate-900'
+                : 'from-slate-700 via-slate-800 to-slate-950';
+
+        const badgeLabel = isFirstTime
+            ? 'Location Permission'
+            : isDenied
+                ? 'Permission Off'
+                : isDisabled
+                    ? 'GPS Off'
+                    : 'GPS Unavailable';
+
+        const titleText = isFirstTime
+            ? 'Use Your Location?'
+            : isDenied
+                ? 'Location Permission Off'
+                : isDisabled
+                    ? 'Device Location is Off'
+                    : 'Location Unavailable';
+
+        const descriptionText = isFirstTime
+            ? `Detect your location to connect to the nearest ${appName} shop?`
+            : isDenied
+                ? 'Location is blocked. Allow location to find your nearest shop?'
+                : isDisabled
+                    ? 'Device location is disabled. Turn on GPS to find your nearest shop?'
+                    : 'GPS is not supported on this device. Choose a shop to continue shopping.';
+
+        const handleNoAction = () => {
+            if (typeof onChooseBranch === 'function') {
+                onChooseBranch();
+            } else if (typeof onDismiss === 'function') {
+                onDismiss();
+            }
+        };
+
+        return (
+            <ModalShell open={open} onClose={handleNoAction} dark={dark} maxWidth="sm:max-w-sm" noPadding={true}>
+                {/* Compact Branded Header */}
+                <div className={`bg-gradient-to-br ${headerGradient} text-white px-5 py-4 relative`}>
+                    <button
+                        type="button"
+                        onClick={handleNoAction}
+                        aria-label="Close location prompt"
+                        className="absolute top-3 right-3 w-8 h-8 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/20 flex items-center justify-center transition active:scale-95"
+                    >
+                        <i className="fas fa-times text-xs"></i>
+                    </button>
+
+                    <div className="space-y-2.5 pr-9">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 border border-white/20 text-[10px] font-black uppercase tracking-wider text-white/95">
+                            <i className={`fas ${isFirstTime ? 'fa-location-crosshairs text-emerald-300' : 'fa-location-dot text-amber-200'} text-[9px]`}></i>
+                            <span>{badgeLabel}</span>
+                        </span>
+
+                        <div className="flex items-center gap-3">
+                            <div className="w-10 h-10 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                                <i className={`fas ${isFirstTime ? 'fa-location-dot' : isDenied ? 'fa-location-pin-lock' : 'fa-compass'} text-base text-white`}></i>
+                            </div>
+                            <h3 className="font-black text-base leading-snug">{titleText}</h3>
+                        </div>
+                    </div>
+                </div>
+
+                {/* Brief Body + Yes / No Actions */}
+                <div className="p-5 space-y-4">
+                    <p className={`text-xs sm:text-sm font-medium leading-relaxed ${dark ? 'text-slate-300' : 'text-slate-600'}`}>
+                        {descriptionText}
+                    </p>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                        <button
+                            type="button"
+                            disabled={requesting}
+                            onClick={handleNoAction}
+                            className={`min-h-[44px] py-2.5 px-4 rounded-2xl border text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 transition active:scale-[0.99] ${
+                                dark
+                                    ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                                    : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
+                            }`}
+                        >
+                            <span>No</span>
+                        </button>
+
+                        {isUnsupported ? (
+                            <button
+                                type="button"
+                                onClick={handleNoAction}
+                                className="min-h-[44px] py-2.5 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-blue-600/20 flex items-center justify-center gap-1.5 transition active:scale-[0.99]"
+                            >
+                                <i className="fas fa-store text-xs"></i>
+                                <span>Select Shop</span>
+                            </button>
+                        ) : (
+                            <button
+                                type="button"
+                                disabled={requesting}
+                                onClick={onAllow}
+                                className="min-h-[44px] py-2.5 px-4 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-60 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-blue-600/20 flex items-center justify-center gap-1.5 transition active:scale-[0.99]"
+                            >
+                                <i className={`fas ${requesting ? 'fa-spinner fa-spin' : 'fa-check'} text-xs`}></i>
+                                <span>{requesting ? 'Locating...' : 'Yes'}</span>
+                            </button>
+                        )}
+                    </div>
+                </div>
+            </ModalShell>
+        );
+    });
+
     const StarRatingDisplay = memo(({ ratingAvg = 0, reviewCount = 0, dark = false, size = 'sm', showNumeric = true, emptyLabel = 'New' }) => {
         const count = Math.max(0, Math.round(Number(reviewCount) || 0));
         const avg = count > 0 ? Math.max(0, Math.min(5, Number(ratingAvg) || 0)) : 0;
@@ -2966,6 +3084,7 @@
         activeView,
         pwaState,
         onOpenShopModal,
+        onOpenLocationModal,
         onOpenCustomerAuth,
         onOpenOrders,
         onToggleDark,
@@ -3002,7 +3121,7 @@
                     }`}
                 >
                     <span className="flex items-center gap-1.5 min-w-0">
-                        <i className={`fas ${gpsStatus === 'locating' ? 'fa-spinner fa-spin text-blue-500' : 'fa-location-dot text-emerald-500'} text-xs shrink-0`}></i>
+                        <i className={`fas ${gpsStatus === 'locating' ? 'fa-spinner fa-spin text-blue-500' : (gpsStatus === 'denied' || gpsStatus === 'disabled') ? 'fa-location-dot text-amber-500' : 'fa-location-dot text-emerald-500'} text-xs shrink-0`}></i>
                         <span className="text-[11px] font-extrabold truncate">
                             {activeShop?.name || 'Select Branch'}
                             {distanceText ? (
@@ -3012,6 +3131,24 @@
                     </span>
                     <i className="fas fa-chevron-right text-[9px] opacity-45 shrink-0"></i>
                 </button>
+
+                {/* Phase 3: 1-Tap Disabled-GPS Recovery Trigger */}
+                {(gpsStatus === 'denied' || gpsStatus === 'disabled') && typeof onOpenLocationModal === 'function' && (
+                    <button
+                        type="button"
+                        onClick={onOpenLocationModal}
+                        aria-label="Location is disabled — tap to enable GPS"
+                        title={gpsStatus === 'denied' ? 'Location permission blocked — tap to enable' : 'Device GPS turned off — tap to enable'}
+                        className={`h-9 px-2.5 rounded-xl border flex items-center justify-center gap-1 text-[10px] font-black shrink-0 transition active:scale-95 ${
+                            dark
+                                ? 'bg-amber-950/50 hover:bg-amber-900/60 border-amber-500/45 text-amber-300'
+                                : 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-700 shadow-2xs'
+                        }`}
+                    >
+                        <i className="fas fa-location-crosshairs text-[11px]"></i>
+                        <span>GPS Off</span>
+                    </button>
+                )}
 
                 {/* Customer Login & Account Icon Menu */}
                 <div className="relative shrink-0" ref={menuRef}>
@@ -8853,6 +8990,9 @@
         const [dataSourceMode, setDataSourceMode] = useState('connecting'); // 'connecting' | 'live' | 'sandbox'
         const [syncWatchdogStatus, setSyncWatchdogStatus] = useState('idle'); // 'idle' | 'fetching' | 'slow' | 'timeout' | 'offline' | 'permission' | 'live'
         const [syncRetryNonce, setSyncRetryNonce] = useState(0);
+        const handleRetrySmartFetch = useCallback(() => {
+            setSyncRetryNonce(n => n + 1);
+        }, []);
         const autoRetryCountRef = useRef(0);
         const autoRetryTimerRef = useRef(null);
         const [authMode, setAuthMode] = useState('initializing'); // 'initializing' | 'anonymous' | 'public' | 'employee' | 'none'
@@ -8890,6 +9030,14 @@
         });
         const [customerAreaLabel, setCustomerAreaLabel] = useState(() => readCachedCustomerCoords()?.label || '');
         const [gpsStatus, setGpsStatus] = useState(() => (readCachedCustomerCoords() ? 'ready' : 'idle'));
+        const [showLocationModal, setShowLocationModal] = useState(false);
+        const [locationPromptReason, setLocationPromptReason] = useState('first_time'); // 'first_time' | 'denied' | 'disabled' | 'unsupported'
+        const [locationRequesting, setLocationRequesting] = useState(false);
+        const [locationPermissionState, setLocationPermissionState] = useState('unknown'); // 'unknown' | 'prompt' | 'granted' | 'denied' | 'disabled' | 'unsupported'
+        const locationDismissedSessionRef = useRef(false);
+        const pendingGpsAttachToastRef = useRef(false);
+        const geoWatchIdRef = useRef(null);
+        const locationUiGuardRef = useRef({ activeView: 'store', showCheckoutModal: false, showStaffLoginModal: false });
         const [searchQuery, setSearchQuery] = useState('');
         const debouncedSearch = useDebounce(searchQuery, 120);
         const [selectedCategory, setSelectedCategory] = useState('All');
@@ -8966,208 +9114,214 @@
             : authMode === 'public'
                 ? 'public'
                 : '';
+        // Keep latest UI guard flags accessible to geolocation callbacks without re-subscribing watchers
+        locationUiGuardRef.current = { activeView, showCheckoutModal, showStaffLoginModal };
 
-        const handleRetrySmartFetch = useCallback(() => {
-            if (autoRetryTimerRef.current) {
-                clearTimeout(autoRetryTimerRef.current);
-                autoRetryTimerRef.current = null;
-            }
-            autoRetryCountRef.current = 0;
-            if (!isDbReady) {
-                setAuthMode(b2cDb ? 'public' : 'none');
-            }
-            if (b2cAuth && authMode === 'public' && !b2cAuth.currentUser) {
-                withTimeout(b2cAuth.signInAnonymously(), 4000, 'Anonymous Auth Retry').catch(() => {});
-            }
-            setSyncWatchdogStatus('fetching');
-            setDataSourceMode('connecting');
-            setSyncRetryNonce(n => n + 1);
-            showToast('Re-syncing live branch & product catalog...', 'info');
-        }, [isDbReady, authMode, showToast]);
-
-        // Phase 3: Bounded Automatic Background Retry (3s -> 8s backoff) on Transient Failures
-        useEffect(() => {
-            if (autoRetryTimerRef.current) {
-                clearTimeout(autoRetryTimerRef.current);
-                autoRetryTimerRef.current = null;
-            }
-            if (syncWatchdogStatus === 'live') {
-                autoRetryCountRef.current = 0;
-                return;
-            }
-            const isTransientFailure = syncWatchdogStatus === 'timeout' || syncWatchdogStatus === 'offline';
-            const isOnlineNow = typeof navigator === 'undefined' || navigator.onLine !== false;
-            if (!isDbReady || !isTransientFailure || !isOnlineNow) return;
-
-            const backoffScheduleMs = [3000, 8000];
-            const attemptIdx = autoRetryCountRef.current;
-            if (attemptIdx >= backoffScheduleMs.length) return;
-
-            const delayMs = backoffScheduleMs[attemptIdx];
-            autoRetryTimerRef.current = setTimeout(() => {
-                autoRetryTimerRef.current = null;
-                autoRetryCountRef.current = attemptIdx + 1;
-                if (b2cAuth && authMode === 'public' && !b2cAuth.currentUser) {
-                    withTimeout(b2cAuth.signInAnonymously(), 4000, 'Anonymous Auto-Retry').catch(() => {});
-                }
-                console.info(`[Solaris SmartFetch] Auto-retrying live sync (attempt ${attemptIdx + 1}/${backoffScheduleMs.length}) after ${delayMs}ms...`);
-                setSyncWatchdogStatus('fetching');
-                setDataSourceMode('connecting');
-                setSyncRetryNonce(n => n + 1);
-            }, delayMs);
-
-            return () => {
-                if (autoRetryTimerRef.current) {
-                    clearTimeout(autoRetryTimerRef.current);
-                    autoRetryTimerRef.current = null;
-                }
-            };
-        }, [syncWatchdogStatus, isDbReady, authMode]);
-
-        // Phase 3: Automatic window.online / window.offline Recovery
-        useEffect(() => {
-            const handleOnline = () => {
-                autoRetryCountRef.current = 0;
-                if (autoRetryTimerRef.current) {
-                    clearTimeout(autoRetryTimerRef.current);
-                    autoRetryTimerRef.current = null;
-                }
-                if (!b2cDb) return;
-                if (b2cAuth && authMode === 'public' && !b2cAuth.currentUser) {
-                    withTimeout(b2cAuth.signInAnonymously(), 4000, 'Anonymous Online Recovery').catch(() => {});
-                }
-                if (!isDbReady) {
-                    setAuthMode('public');
-                }
-                console.info('[Solaris SmartFetch] Network restored (online) — re-syncing live catalog...');
-                setSyncWatchdogStatus('fetching');
-                setDataSourceMode('connecting');
-                setSyncRetryNonce(n => n + 1);
-                showToast('Back online — syncing live stock...', 'info');
-            };
-
-            const handleOffline = () => {
-                if (autoRetryTimerRef.current) {
-                    clearTimeout(autoRetryTimerRef.current);
-                    autoRetryTimerRef.current = null;
-                }
-                setSyncWatchdogStatus(prev => (prev === 'permission' ? prev : 'offline'));
-            };
-
-            window.addEventListener('online', handleOnline);
-            window.addEventListener('offline', handleOffline);
-            return () => {
-                window.removeEventListener('online', handleOnline);
-                window.removeEventListener('offline', handleOffline);
-            };
-        }, [authMode, isDbReady, showToast]);
-
-        // Phase 3 (Cost Optimization): Pause Front Store Firestore listeners on idle background tabs (>60s hidden)
-        // Never pauses during active KHQR checkout or POS Back Office; resumes via Phase 2 Delta Sync (0-3 reads).
-        useEffect(() => {
-            const IDLE_PAUSE_DELAY_MS = 60000;
-            let pauseTimer = null;
-
-            const clearPauseTimer = () => {
-                if (pauseTimer !== null) {
-                    clearTimeout(pauseTimer);
-                    pauseTimer = null;
-                }
-            };
-
-            const evaluateVisibility = () => {
-                const isProtectedSession = showCheckoutModal || activeView === 'pos_queue';
-                if (document.visibilityState === 'hidden' && !isProtectedSession) {
-                    clearPauseTimer();
-                    pauseTimer = setTimeout(() => {
-                        pauseTimer = null;
-                        if (document.visibilityState === 'hidden') {
-                            console.info('[Solaris CostGuard] Tab idle >60s — pausing storefront Firestore listeners to save reads.');
-                            setIsStorefrontStreamPaused(true);
-                        }
-                    }, IDLE_PAUSE_DELAY_MS);
-                } else {
-                    clearPauseTimer();
-                    setIsStorefrontStreamPaused(prev => {
-                        if (prev) {
-                            console.info('[Solaris CostGuard] Tab active — resuming storefront via IndexedDB Delta Sync.');
-                        }
-                        return false;
-                    });
-                }
-            };
-
-            evaluateVisibility();
-            document.addEventListener('visibilitychange', evaluateVisibility);
-            window.addEventListener('focus', evaluateVisibility);
-            return () => {
-                clearPauseTimer();
-                document.removeEventListener('visibilitychange', evaluateVisibility);
-                window.removeEventListener('focus', evaluateVisibility);
-            };
-        }, [showCheckoutModal, activeView]);
-
-        // Smart Device Location Auto-Detection (calculates live distance to nearest shop on load + watches movement)
-        useEffect(() => {
-            const applyFallbackIfMissing = () => {
-                setCustomerCoords(prev => {
-                    if (prev) return prev;
-                    const fallbackArea = PHNOM_PENH_PRESET_AREAS[0];
-                    setCustomerAreaLabel(`${fallbackArea.label} (Est.)`);
-                    setGpsStatus('estimated');
-                    return { lat: fallbackArea.lat, lng: fallbackArea.lng };
-                });
-            };
-
-            if (!navigator.geolocation) {
-                applyFallbackIfMissing();
-                return;
-            }
-
-            let active = true;
-            let watchId = null;
-            setGpsStatus(prev => (prev === 'ready' ? 'ready' : 'locating'));
-
-            const onPosition = (pos) => {
-                if (!active) return;
-                const nextCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-                setCustomerCoords(prev => {
-                    if (prev && computeHaversineKm(prev.lat, prev.lng, nextCoords.lat, nextCoords.lng) < 0.03) {
-                        return prev;
-                    }
-                    return nextCoords;
-                });
-                setCustomerAreaLabel('Device GPS');
-                setGpsStatus('ready');
-                writeCachedCustomerCoords(nextCoords.lat, nextCoords.lng, 'Device GPS');
-            };
-
-            const onError = () => {
-                if (!active) return;
-                applyFallbackIfMissing();
-            };
-
-            navigator.geolocation.getCurrentPosition(onPosition, onError, {
-                enableHighAccuracy: true,
-                timeout: 6500,
-                maximumAge: 60000
+        const applyEstimatedFallbackCoords = useCallback(() => {
+            setCustomerCoords(prev => {
+                if (prev) return prev;
+                const fallbackArea = PHNOM_PENH_PRESET_AREAS[0];
+                setCustomerAreaLabel(`${fallbackArea.label} (Est.)`);
+                return { lat: fallbackArea.lat, lng: fallbackArea.lng };
             });
+        }, []);
 
+        const openLocationPromptIfAllowed = useCallback((reason = 'first_time', force = false) => {
+            const { activeView: viewNow, showCheckoutModal: inCheckout, showStaffLoginModal: inStaffLogin } = locationUiGuardRef.current;
+            if (!force && (viewNow !== 'store' || inCheckout || inStaffLogin)) return;
+            if (!force && reason === 'first_time' && locationDismissedSessionRef.current) return;
+            setLocationPromptReason(reason);
+            setShowLocationModal(true);
+        }, []);
+
+        const stopLiveGeoWatch = useCallback(() => {
+            if (geoWatchIdRef.current !== null && navigator.geolocation?.clearWatch) {
+                try { navigator.geolocation.clearWatch(geoWatchIdRef.current); } catch (e) {}
+                geoWatchIdRef.current = null;
+            }
+        }, []);
+
+        const startLiveGeoWatch = useCallback(() => {
+            if (!navigator.geolocation?.watchPosition) return;
+            stopLiveGeoWatch();
             try {
-                watchId = navigator.geolocation.watchPosition(onPosition, () => {}, {
-                    enableHighAccuracy: false,
-                    timeout: 15000,
-                    maximumAge: 30000
-                });
+                geoWatchIdRef.current = navigator.geolocation.watchPosition(
+                    (pos) => {
+                        const nextCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+                        setCustomerCoords(prev => {
+                            if (prev && computeHaversineKm(prev.lat, prev.lng, nextCoords.lat, nextCoords.lng) < 0.03) {
+                                return prev;
+                            }
+                            return nextCoords;
+                        });
+                        setCustomerAreaLabel('Device GPS');
+                        setGpsStatus('ready');
+                        setLocationPermissionState('granted');
+                        setShowLocationModal(false);
+                        writeCachedCustomerCoords(nextCoords.lat, nextCoords.lng, 'Device GPS');
+                    },
+                    (err) => {
+                        const errCode = Number(err?.code) || 0;
+                        if (errCode === 1) {
+                            stopLiveGeoWatch();
+                            setGpsStatus('denied');
+                            setLocationPermissionState('denied');
+                            applyEstimatedFallbackCoords();
+                            openLocationPromptIfAllowed('denied', false);
+                        } else if (errCode === 2) {
+                            setGpsStatus('disabled');
+                            setLocationPermissionState('disabled');
+                            applyEstimatedFallbackCoords();
+                            openLocationPromptIfAllowed('disabled', false);
+                        }
+                    },
+                    { enableHighAccuracy: false, timeout: 15000, maximumAge: 30000 }
+                );
             } catch (e) {}
+        }, [stopLiveGeoWatch, applyEstimatedFallbackCoords, openLocationPromptIfAllowed]);
+
+        const requestDeviceLocation = useCallback(({ fromUserAction = false } = {}) => {
+            if (!navigator.geolocation) {
+                setGpsStatus('unsupported');
+                setLocationPermissionState('unsupported');
+                applyEstimatedFallbackCoords();
+                openLocationPromptIfAllowed('unsupported', fromUserAction);
+                if (fromUserAction) showToast('Geolocation is not supported on this device.', 'error');
+                return;
+            }
+            if (fromUserAction) {
+                locationDismissedSessionRef.current = false;
+                try { localStorage.setItem('solaris_b2c_loc_prompt_seen_v1', '1'); } catch (e) {}
+            }
+            setLocationRequesting(true);
+            setGpsStatus('locating');
+            navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                    const nextCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+                    if (fromUserAction) {
+                        userManuallySelectedShopRef.current = false;
+                        pendingGpsAttachToastRef.current = true;
+                    }
+                    setCustomerCoords(prev => {
+                        if (prev && computeHaversineKm(prev.lat, prev.lng, nextCoords.lat, nextCoords.lng) < 0.03) {
+                            return prev;
+                        }
+                        return nextCoords;
+                    });
+                    setCustomerAreaLabel('Device GPS');
+                    setGpsStatus('ready');
+                    setLocationPermissionState('granted');
+                    setLocationRequesting(false);
+                    setShowLocationModal(false);
+                    try { localStorage.setItem('solaris_b2c_loc_prompt_seen_v1', '1'); } catch (e) {}
+                    writeCachedCustomerCoords(nextCoords.lat, nextCoords.lng, 'Device GPS');
+                    startLiveGeoWatch();
+                    if (fromUserAction && shops.length === 0) {
+                        pendingGpsAttachToastRef.current = false;
+                        showToast('Location updated from GPS.', 'success');
+                    }
+                },
+                (err) => {
+                    const errCode = Number(err?.code) || 0;
+                    const reason = errCode === 1 ? 'denied' : 'disabled';
+                    setLocationRequesting(false);
+                    setGpsStatus(reason);
+                    setLocationPermissionState(reason);
+                    applyEstimatedFallbackCoords();
+                    openLocationPromptIfAllowed(reason, fromUserAction);
+                    if (fromUserAction) {
+                        showToast(
+                            reason === 'denied'
+                                ? 'Location permission is blocked. Enable it in browser settings or pick a branch.'
+                                : 'Device GPS appears turned off. Enable Location Services or pick a branch.',
+                            'error'
+                        );
+                    }
+                },
+                { enableHighAccuracy: true, timeout: 8000, maximumAge: fromUserAction ? 10000 : 60000 }
+            );
+        }, [applyEstimatedFallbackCoords, openLocationPromptIfAllowed, startLiveGeoWatch, showToast]);
+
+        // Phase 1: Live Geolocation Permission & Disabled-GPS Detection Engine (+ App-Resume Check)
+        useEffect(() => {
+            let active = true;
+            let permStatusObj = null;
+
+            const evaluatePermission = async (fromResume = false) => {
+                if (!active) return;
+                if (!navigator.geolocation) {
+                    setGpsStatus('unsupported');
+                    setLocationPermissionState('unsupported');
+                    applyEstimatedFallbackCoords();
+                    if (!fromResume) openLocationPromptIfAllowed('unsupported', false);
+                    return;
+                }
+
+                if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+                    try {
+                        const status = await navigator.permissions.query({ name: 'geolocation' });
+                        if (!active) return;
+
+                        const handlePermState = (stateVal, isResumeCheck = false) => {
+                            if (!active) return;
+                            if (stateVal === 'granted') {
+                                setLocationPermissionState('granted');
+                                requestDeviceLocation({ fromUserAction: false });
+                            } else if (stateVal === 'denied') {
+                                stopLiveGeoWatch();
+                                setGpsStatus('denied');
+                                setLocationPermissionState('denied');
+                                applyEstimatedFallbackCoords();
+                                openLocationPromptIfAllowed('denied', !isResumeCheck);
+                            } else {
+                                setLocationPermissionState('prompt');
+                                applyEstimatedFallbackCoords();
+                                if (!isResumeCheck) openLocationPromptIfAllowed('first_time', false);
+                            }
+                        };
+
+                        if (!permStatusObj) {
+                            permStatusObj = status;
+                            status.onchange = () => handlePermState(status.state, false);
+                        }
+                        handlePermState(status.state, fromResume);
+                        return;
+                    } catch (e) {}
+                }
+
+                // Fallback for iOS Safari / browsers without navigator.permissions.query('geolocation')
+                let hasSeenPrompt = false;
+                try { hasSeenPrompt = localStorage.getItem('solaris_b2c_loc_prompt_seen_v1') === '1'; } catch (e) {}
+
+                if (!hasSeenPrompt && !fromResume) {
+                    setLocationPermissionState('prompt');
+                    applyEstimatedFallbackCoords();
+                    openLocationPromptIfAllowed('first_time', false);
+                } else {
+                    requestDeviceLocation({ fromUserAction: false });
+                }
+            };
+
+            evaluatePermission(false);
+
+            const handleResumeCheck = () => {
+                if (!active || document.visibilityState === 'hidden') return;
+                evaluatePermission(true);
+            };
+
+            document.addEventListener('visibilitychange', handleResumeCheck);
+            window.addEventListener('focus', handleResumeCheck);
 
             return () => {
                 active = false;
-                if (watchId !== null && navigator.geolocation?.clearWatch) {
-                    try { navigator.geolocation.clearWatch(watchId); } catch (e) {}
+                if (permStatusObj) {
+                    try { permStatusObj.onchange = null; } catch (e) {}
                 }
+                document.removeEventListener('visibilitychange', handleResumeCheck);
+                window.removeEventListener('focus', handleResumeCheck);
+                stopLiveGeoWatch();
             };
-        }, []);
+        }, [applyEstimatedFallbackCoords, openLocationPromptIfAllowed, requestDeviceLocation, stopLiveGeoWatch]);
 
         // Tier 2 Async Full-Catalog Hydration from App IndexedDB (non-blocking warm cache)
         useEffect(() => {
@@ -9852,6 +10006,54 @@
         }, [evaluatedShops, selectedShopId]);
 
         const activeShop = activeShopEval?.shop || null;
+
+        // Phase 3: Automatic Nearest-Shop Attachment on Live GPS Lock (respects manual branch selection & reconciles cart)
+        useEffect(() => {
+            if (!customerCoords || gpsStatus !== 'ready' || evaluatedShops.length === 0) return;
+            if (userManuallySelectedShopRef.current) return;
+
+            const nearestEval = evaluatedShops.find(ev => ev.distanceKm !== null) || evaluatedShops[0];
+            const nearestShop = nearestEval?.shop;
+            if (!nearestShop?.id) return;
+
+            const distSuffix = nearestEval.distanceKm !== null ? ` (${formatDistanceKm(nearestEval.distanceKm)})` : '';
+            const branchChanged = selectedShopId !== nearestShop.id;
+
+            if (branchChanged) {
+                setSelectedShopId(nearestShop.id);
+                SolarisSWRCache.writeSelectedShopId(nearestShop.id);
+
+                let removedCount = 0;
+                let clampedCount = 0;
+                setCart(prevCart => {
+                    if (!Array.isArray(prevCart) || prevCart.length === 0) return prevCart;
+                    const nextCart = [];
+                    prevCart.forEach(item => {
+                        const prod = productsById.get(item.productId);
+                        const avail = prod ? computeSellableQty(prod, nearestShop.id, activeReservationMap) : 0;
+                        const livePrice = prod ? getShopPrice(prod, nearestShop.id) : item.unitPrice;
+                        if (avail <= 0) {
+                            removedCount += 1;
+                        } else if (item.quantity > avail) {
+                            clampedCount += 1;
+                            nextCart.push({ ...item, quantity: avail, unitPrice: livePrice });
+                        } else {
+                            nextCart.push({ ...item, unitPrice: livePrice });
+                        }
+                    });
+                    return nextCart;
+                });
+
+                if (pendingGpsAttachToastRef.current || removedCount > 0 || clampedCount > 0) {
+                    pendingGpsAttachToastRef.current = false;
+                    const cartNote = (removedCount > 0 || clampedCount > 0) ? ' • Cart adjusted for live stock.' : '';
+                    showToast(`Nearest branch attached: ${nearestShop.name}${distSuffix}${cartNote}`, 'success');
+                }
+            } else if (pendingGpsAttachToastRef.current) {
+                pendingGpsAttachToastRef.current = false;
+                showToast(`Nearest branch confirmed: ${nearestShop.name}${distSuffix}`, 'success');
+            }
+        }, [customerCoords, gpsStatus, evaluatedShops, selectedShopId, productsById, activeReservationMap, showToast]);
 
         // Phase 4 (5,000+ Scale): Branch-scoped reservation map with stable reference
         // Reservations at other branches never trigger a 5,000-item storefront re-filter
@@ -11907,28 +12109,19 @@
         }, [isDbReady, authMode, employeeProfile, authUser, orders, reservations, appendAuditLog, showToast]);
 
         const handleRequestGPS = useCallback(() => {
-            if (!navigator.geolocation) {
-                showToast('Geolocation is not supported on this device.', 'error');
-                return;
-            }
-            setGpsStatus('locating');
-            navigator.geolocation.getCurrentPosition(
-                (pos) => {
-                    const nextCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-                    userManuallySelectedShopRef.current = false;
-                    setCustomerCoords(nextCoords);
-                    setCustomerAreaLabel('Device GPS');
-                    setGpsStatus('ready');
-                    writeCachedCustomerCoords(nextCoords.lat, nextCoords.lng, 'Device GPS');
-                    showToast('Location updated from GPS.', 'success');
-                },
-                () => {
-                    setGpsStatus('estimated');
-                    showToast('Unable to access GPS. Please pick a preset area.', 'error');
-                },
-                { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }
-            );
-        }, [showToast]);
+            requestDeviceLocation({ fromUserAction: true });
+        }, [requestDeviceLocation]);
+
+        const handleDismissLocationModal = useCallback(() => {
+            locationDismissedSessionRef.current = true;
+            try { localStorage.setItem('solaris_b2c_loc_prompt_seen_v1', '1'); } catch (e) {}
+            setShowLocationModal(false);
+        }, []);
+
+        const handleChooseBranchFromLocationModal = useCallback(() => {
+            handleDismissLocationModal();
+            setShowShopModal(true);
+        }, [handleDismissLocationModal]);
 
         const handleTriggerPwaInstall = useCallback(async () => {
             if (!window.SolarisB2CPWAManager) return;
@@ -12392,9 +12585,6 @@
                                                         <span className="truncate max-w-[140px]">"{searchQuery.trim()}"</span>
                                                     </span>
                                                 )}
-                                                <span className="font-semibold opacity-65 tabular-nums px-1">
-                                                    {visibleProducts.length} item{visibleProducts.length === 1 ? '' : 's'}
-                                                </span>
                                             </div>
                                             <button
                                                 type="button"
@@ -12403,10 +12593,8 @@
                                                     setSelectedSubCategory('All');
                                                     setSearchQuery('');
                                                 }}
-                                                className={`min-h-[30px] px-2.5 py-1 rounded-full text-[11px] font-extrabold inline-flex items-center gap-1.5 transition active:scale-95 shrink-0 ${
-                                                    dark
-                                                        ? 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30'
-                                                        : 'bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200'
+                                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-extrabold transition shrink-0 ${
+                                                    dark ? 'bg-slate-800 hover:bg-slate-700 text-slate-200' : 'bg-slate-200/80 hover:bg-slate-300/80 text-slate-700'
                                                 }`}
                                             >
                                                 <i className="fas fa-rotate-left text-[9px]"></i>
@@ -12415,6 +12603,31 @@
                                         </div>
                                     )}
                                 </div>
+
+                                {/* Phase 3: Subtle Disabled-GPS Status Banner with 1-Tap Recovery */}
+                                {(gpsStatus === 'denied' || gpsStatus === 'disabled') && (
+                                    <div className={`px-3.5 py-2.5 rounded-2xl border flex items-center justify-between gap-2.5 text-xs animate-fade-up ${
+                                        dark
+                                            ? 'bg-amber-950/35 border-amber-500/35 text-amber-200'
+                                            : 'bg-amber-50 border-amber-200 text-amber-950'
+                                    }`}>
+                                        <span className="flex items-center gap-2 font-semibold min-w-0">
+                                            <i className="fas fa-location-crosshairs text-amber-500 shrink-0"></i>
+                                            <span className="truncate">
+                                                {gpsStatus === 'denied'
+                                                    ? 'Location permission is blocked — enable GPS to auto-attach your nearest branch.'
+                                                    : 'Device location is turned off — enable GPS to auto-attach your nearest branch.'}
+                                            </span>
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={() => openLocationPromptIfAllowed(gpsStatus === 'denied' ? 'denied' : 'disabled', true)}
+                                            className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-extrabold shrink-0 shadow-xs transition active:scale-95"
+                                        >
+                                            Enable Location
+                                        </button>
+                                    </div>
+                                )}
 
                                 {/* Non-Intrusive Watchdog Timeout / Offline / Permission Sync Banner (Slow-network notice hidden from customer view) */}
                                 {(['timeout', 'offline', 'permission'].includes(syncWatchdogStatus)) && (() => {
@@ -12576,6 +12789,7 @@
                                     activeView={activeView}
                                     pwaState={pwaState}
                                     onOpenShopModal={() => setShowShopModal(true)}
+                                    onOpenLocationModal={() => openLocationPromptIfAllowed(gpsStatus === 'denied' ? 'denied' : 'disabled', true)}
                                     onOpenCustomerAuth={openCustomerAuth}
                                     onOpenOrders={() => setActiveView('orders')}
                                     onToggleDark={() => setDark(d => !d)}
@@ -14392,6 +14606,18 @@
                         })}
                     </div>
                 </ModalShell>
+
+                {/* Friendly Location Permission & Disabled-GPS Alert Modal */}
+                <LocationPermissionModal
+                    open={showLocationModal}
+                    reason={locationPromptReason}
+                    requesting={locationRequesting}
+                    appName={appName}
+                    dark={dark}
+                    onAllow={handleRequestGPS}
+                    onChooseBranch={handleChooseBranchFromLocationModal}
+                    onDismiss={handleDismissLocationModal}
+                />
 
                 {/* POS Staff Login Modal */}
                 <ModalShell open={showStaffLoginModal} onClose={() => setShowStaffLoginModal(false)} dark={dark} maxWidth="sm:max-w-md" noPadding={true}>
