@@ -7195,7 +7195,7 @@
         );
     });
 
-    const POSHeader = ({ userProfile, activeShop, activeShift, otherOpenShifts = [], skipReceiptModal = true, onToggleSkipReceipt, onOpenSyncModal, onOpenInstallModal, onOpenShiftModal, onOpenHistoryModal, onOpenDailyReportModal, onOpenBankAutoSumModal, onOpenKhqrSimulatorModal }) => {
+    const POSHeader = ({ userProfile, activeShop, activeShift, otherOpenShifts = [], skipReceiptModal = true, onToggleSkipReceipt, onOpenSyncModal, onOpenInstallModal, onOpenShiftModal, onOpenHistoryModal, onOpenDailyReportModal, onOpenBankAutoSumModal, onOpenKhqrSimulatorModal, b2cCounts = null, onOpenB2CModal }) => {
         const { systemConfig, products } = useData();
         const [syncState, setSyncState] = useState(() => window.SolarisSyncEngine?.getState() || { isOnline: true, isSyncing: false, pendingWrites: 0, queuedRetries: 0, lastCloudSyncMs: 0 });
         const [isFs, setIsFs] = useState(() => !!(document.fullscreenElement || document.webkitFullscreenElement));
@@ -7405,6 +7405,54 @@
                                 }`}></span>
                                 <i className={`fas fa-sync-alt text-[11px] ${isBusy ? 'fa-spin' : ''}`}></i>
                                 <span className="hidden md:inline">{statusLabel}</span>
+                            </button>
+                        );
+                    })()}
+
+                    {/* B2C Online Orders & Reservations Queue Button (Shop-Scoped Attention Badge) */}
+                    {(() => {
+                        const newOrders = Number(b2cCounts?.newOrdersCount) || 0;
+                        const activeOrders = Number(b2cCounts?.activeOrdersCount) || 0;
+                        const activeRes = Number(b2cCounts?.activeReservationsCount) || 0;
+                        const expiredRes = Number(b2cCounts?.expiredReservationsCount) || 0;
+                        const urgentTotal = Number(b2cCounts?.urgentCount) || (newOrders + expiredRes);
+                        const attentionTotal = Number(b2cCounts?.attentionCount) || (activeOrders + expiredRes);
+                        const badgeCount = attentionTotal > 0 ? attentionTotal : activeRes;
+                        const isUrgent = urgentTotal > 0;
+                        const isWarm = !isUrgent && badgeCount > 0;
+                        const tooltipText = activeShop?.name
+                            ? `B2C Online (${activeShop.name}) • ${newOrders} New, ${activeOrders} Active Orders, ${activeRes} Holds${expiredRes > 0 ? ` (${expiredRes} Expired)` : ''}`
+                            : 'B2C Online Orders & Reservations';
+                        return (
+                            <button
+                                type="button"
+                                onClick={() => typeof onOpenB2CModal === 'function' && onOpenB2CModal()}
+                                className={`relative h-8 sm:h-9 px-2 sm:px-2.5 rounded-xl border flex items-center justify-center gap-1.5 shrink-0 transition active:scale-95 text-xs font-black ${
+                                    isUrgent
+                                        ? 'bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border-rose-500/50 shadow-sm shadow-rose-950/40'
+                                        : isWarm
+                                            ? 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border-amber-500/45'
+                                            : 'bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border-slate-700'
+                                }`}
+                                title={tooltipText}
+                                aria-label={tooltipText}
+                            >
+                                <i className={`fas fa-bag-shopping text-[11px] sm:text-xs ${
+                                    isUrgent ? 'text-rose-400' : isWarm ? 'text-amber-400' : 'text-blue-400'
+                                }`}></i>
+                                <span>B2C</span>
+                                {badgeCount > 0 && (
+                                    <span className={`min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-black leading-none flex items-center justify-center tabular-nums shadow-sm ${
+                                        isUrgent
+                                            ? 'bg-rose-500 text-white animate-pulse'
+                                            : 'bg-amber-400 text-slate-950'
+                                    }`}>
+                                        {badgeCount > 99 ? '99+' : badgeCount}
+                                    </span>
+                                )}
+                                {isUrgent && (
+                                    <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-slate-900 animate-ping pointer-events-none"></span>
+                                )}
                             </button>
                         );
                     })()}
@@ -7954,19 +8002,9 @@
                                     EXCHANGED &rarr; {saleData.linkedReplacementReceiptNo}
                                 </div>
                             )}
-                        </div>
-
-                        <div className="space-y-0.5 text-[11px] border-b border-dashed border-slate-300 pb-2">
-                            <div className="flex justify-between"><span>Receipt:</span><strong>{saleData.receiptNo}</strong></div>
-                            <div className="flex justify-between"><span>Date:</span><span>{safeFormatDateTime(saleData.timestamp || saleData.createdAt)}</span></div>
-                            <div className="flex justify-between"><span>Cashier:</span><span>{saleData.cashierName || 'Cashier'}</span></div>
-                            {saleData.customerName && saleData.customerName !== 'Walk-in' && (
-                                <div className="flex justify-between"><span>Customer:</span><strong>{saleData.customerName}</strong></div>
-                            )}
-                            {saleData.linkedVoidReceiptNo && (
-                                <div className="flex justify-between text-sky-700 font-bold">
-                                    <span>Exchange Ref:</span>
-                                    <span>{saleData.linkedVoidReceiptNo}</span>
+                            {saleData.origin === 'B2C_ONLINE' && (
+                                <div className="mt-1 inline-block px-2 py-0.5 bg-blue-100 text-blue-800 font-black rounded text-[10px]">
+                                    B2C ONLINE • {saleData.fulfilmentType === 'delivery' ? 'DELIVERY' : 'STORE PICKUP'}
                                 </div>
                             )}
                         </div>
@@ -7988,6 +8026,12 @@
 
                         <div className="space-y-1 text-xs">
                             <div className="flex justify-between"><span>Subtotal:</span><span>៛{khrFormatter.format(subtotalAmt)}</span></div>
+                            {Number(saleData.deliveryFee) > 0 && (
+                                <div className="flex justify-between text-sky-700 font-bold">
+                                    <span>Delivery Fee:</span>
+                                    <span>+៛{khrFormatter.format(Number(saleData.deliveryFee) || 0)}</span>
+                                </div>
+                            )}
                             {discountAmt > 0 && (
                                 <div className="flex justify-between text-rose-600 font-bold">
                                     <span>Discount:</span>
@@ -15779,7 +15823,7 @@
     // ========================================================================
     // 10. STANDALONE POS TERMINAL WORKSPACE
     // ========================================================================
-    const POSTerminal = ({ userProfile, profileReady = true, activeShopId, setActiveShopId, activeShift, setActiveShift, otherOpenShifts = [], onPeerShiftClosed, isVirtualKeyboardEnabled, setIsVirtualKeyboardEnabled, showShiftModal, setShowShiftModal, showHistoryModal, setShowHistoryModal, showDailyReportModal, setShowDailyReportModal, showBankAutoSumModal, setShowBankAutoSumModal, showKhqrSimulatorModal, setShowKhqrSimulatorModal, showSyncModal = false, skipReceiptModal = true }) => {
+    const POSTerminal = ({ userProfile, profileReady = true, activeShopId, setActiveShopId, activeShift, setActiveShift, otherOpenShifts = [], onPeerShiftClosed, isVirtualKeyboardEnabled, setIsVirtualKeyboardEnabled, showShiftModal, setShowShiftModal, showHistoryModal, setShowHistoryModal, showDailyReportModal, setShowDailyReportModal, showBankAutoSumModal, setShowBankAutoSumModal, showKhqrSimulatorModal, setShowKhqrSimulatorModal, showSyncModal = false, showB2CModal = false, skipReceiptModal = true }) => {
         const { products, catalogStatus, vendors, shops, devices, customers, loyaltyRules, systemConfig, currentDeviceId, forceLiveSync, authUid } = useData();
         const [searchTerm, setSearchTerm] = useState('');
         const [selectedCategory, setSelectedCategory] = useState('All');
@@ -15876,7 +15920,8 @@
             (showBankAutoSumModal && canOpenBankAutoSum) ||
             showKhqrSimulatorModal ||
             showQuickGroupModal ||
-            showSyncModal
+            showSyncModal ||
+            showB2CModal
         );
         const isAnyModalOpenRef = useRef(isAnyModalOpen);
         useEffect(() => {
@@ -18457,8 +18502,1562 @@
         );
     }
 
+    // ========================================================================
+    // 11.5 B2C ONLINE QUEUE DATA ENGINE (SHOP-SCOPED • LOW-RAM • ZERO-IDLE READS)
+    // ========================================================================
+    let _b2cOrdersIndexUnsupported = false;
+    let _b2cReservationsIndexUnsupported = false;
+
+    const getB2COrderSortMs = (order) =>
+        Number(order?.createdAtMs) ||
+        safeToDate(order?.createdAt)?.getTime() ||
+        Number(order?.updatedAtMs) ||
+        0;
+
+    const useB2CBranchQueue = ({ activeShopId = '', accessibleShopIds = [], authUid = null, isModalOpen = false }) => {
+        const [orders, setOrders] = useState([]);
+        const [reservations, setReservations] = useState([]);
+        const [paymentsByOrderId, setPaymentsByOrderId] = useState(() => new Map());
+        const [loading, setLoading] = useState(false);
+        const [paymentsLoading, setPaymentsLoading] = useState(false);
+        const [expiryTick, setExpiryTick] = useState(0);
+
+        const targetShopId = useMemo(() => {
+            const clean = String(activeShopId || '').trim();
+            if (!clean) return '';
+            if (Array.isArray(accessibleShopIds) && accessibleShopIds.length > 0 && !accessibleShopIds.includes(clean)) {
+                return '';
+            }
+            return clean;
+        }, [activeShopId, accessibleShopIds]);
+
+        // 1. Real-time shop-scoped listeners for /b2c_orders & active /b2c_stock_reservations
+        useEffect(() => {
+            if (!authUid || !targetShopId) {
+                setOrders([]);
+                setReservations([]);
+                setPaymentsByOrderId(new Map());
+                setLoading(false);
+                return;
+            }
+
+            let cancelled = false;
+            let unsubOrders = () => {};
+            let unsubReservations = () => {};
+            setLoading(true);
+
+            const applyOrdersSnap = (snap) => {
+                if (cancelled) return;
+                const list = snap.docs
+                    .map(d => ({ id: d.id, ...(d.data() || {}) }))
+                    .sort((a, b) => getB2COrderSortMs(b) - getB2COrderSortMs(a));
+                setOrders(list);
+                setLoading(false);
+                if (!snap.metadata?.fromCache) {
+                    window.SolarisSyncEngine?.markCloudSynced?.();
+                }
+            };
+
+            const attachOrdersListener = (useFallback = false) => {
+                if (cancelled) return;
+                try { unsubOrders(); } catch (e) {}
+                const q = useFallback
+                    ? db.collection('b2c_orders').where('shopId', '==', targetShopId).limit(80)
+                    : db.collection('b2c_orders').where('shopId', '==', targetShopId).orderBy('createdAtMs', 'desc').limit(60);
+
+                unsubOrders = q.onSnapshot(applyOrdersSnap, (err) => {
+                    if (cancelled) return;
+                    if (!useFallback && isFirestoreMissingIndexError(err)) {
+                        _b2cOrdersIndexUnsupported = true;
+                        attachOrdersListener(true);
+                        return;
+                    }
+                    window.SolarisSyncEngine?.reportListenerError?.('b2c_orders', err);
+                    setLoading(false);
+                });
+            };
+
+            const applyReservationsSnap = (snap, filterShopInMemory = false) => {
+                if (cancelled) return;
+                const list = [];
+                snap.docs.forEach(d => {
+                    const data = d.data() || {};
+                    if (data.state !== 'active') return;
+                    if (filterShopInMemory && String(data.shopId || '') !== targetShopId) return;
+                    list.push({ id: d.id, ...data });
+                });
+                list.sort((a, b) => (Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0));
+                setReservations(list);
+            };
+
+            const attachReservationsListener = (useFallback = false) => {
+                if (cancelled) return;
+                try { unsubReservations(); } catch (e) {}
+                const q = useFallback
+                    ? db.collection('b2c_stock_reservations').where('state', '==', 'active')
+                    : db.collection('b2c_stock_reservations').where('shopId', '==', targetShopId).where('state', '==', 'active');
+
+                unsubReservations = q.onSnapshot(
+                    (snap) => applyReservationsSnap(snap, useFallback),
+                    (err) => {
+                        if (cancelled) return;
+                        if (!useFallback && isFirestoreMissingIndexError(err)) {
+                            _b2cReservationsIndexUnsupported = true;
+                            attachReservationsListener(true);
+                            return;
+                        }
+                        window.SolarisSyncEngine?.reportListenerError?.('b2c_stock_reservations', err);
+                    }
+                );
+            };
+
+            attachOrdersListener(_b2cOrdersIndexUnsupported);
+            attachReservationsListener(_b2cReservationsIndexUnsupported);
+
+            return () => {
+                cancelled = true;
+                try { unsubOrders(); } catch (e) {}
+                try { unsubReservations(); } catch (e) {}
+            };
+        }, [authUid, targetShopId]);
+
+        // 2. On-demand /b2c_payments lookup (0 background reads while B2C modal is closed)
+        const fetchShopPayments = useCallback(async () => {
+            if (!authUid || !targetShopId) {
+                setPaymentsByOrderId(new Map());
+                return new Map();
+            }
+            setPaymentsLoading(true);
+            try {
+                const q = db.collection('b2c_payments').where('shopId', '==', targetShopId).limit(80);
+                let snap = null;
+                try {
+                    snap = await q.get({ source: 'server' });
+                } catch (e) {
+                    snap = await q.get();
+                }
+                const nextMap = new Map();
+                (snap?.docs || []).forEach(d => {
+                    const data = { id: d.id, ...(d.data() || {}) };
+                    const oid = String(data.orderId || d.id.replace(/^pay_/, '')).trim();
+                    if (oid) nextMap.set(oid, data);
+                });
+                setPaymentsByOrderId(nextMap);
+                return nextMap;
+            } catch (err) {
+                window.SolarisSyncEngine?.reportListenerError?.('b2c_payments', err);
+                return new Map();
+            } finally {
+                setPaymentsLoading(false);
+            }
+        }, [authUid, targetShopId]);
+
+        useEffect(() => {
+            if (!isModalOpen || !authUid || !targetShopId) return;
+            fetchShopPayments();
+        }, [isModalOpen, authUid, targetShopId, orders.length, fetchShopPayments]);
+
+        // 3. Lightweight 30s expiration ticker (active only when shop has live reservations)
+        useEffect(() => {
+            if (reservations.length === 0) return;
+            const timer = setInterval(() => setExpiryTick(t => t + 1), 30000);
+            return () => clearInterval(timer);
+        }, [reservations.length]);
+
+        // 4. Register with SolarisSyncEngine so tapping Live Sync refreshes B2C tickets
+        useEffect(() => {
+            if (!authUid || !targetShopId || !window.SolarisSyncEngine?.registerRefresher) return;
+            const fetchServerFirst = async (q) => {
+                try {
+                    return await q.get({ source: 'server' });
+                } catch (e) {
+                    if (isFirestoreMissingIndexError(e)) throw e;
+                    return await q.get();
+                }
+            };
+
+            return window.SolarisSyncEngine.registerRefresher('b2cQueue', async () => {
+                const fetchOrders = async () => {
+                    if (!_b2cOrdersIndexUnsupported) {
+                        try {
+                            return await fetchServerFirst(
+                                db.collection('b2c_orders').where('shopId', '==', targetShopId).orderBy('createdAtMs', 'desc').limit(60)
+                            );
+                        } catch (err) {
+                            if (!isFirestoreMissingIndexError(err)) throw err;
+                            _b2cOrdersIndexUnsupported = true;
+                        }
+                    }
+                    return await fetchServerFirst(
+                        db.collection('b2c_orders').where('shopId', '==', targetShopId).limit(80)
+                    );
+                };
+
+                const fetchReservations = async () => {
+                    if (!_b2cReservationsIndexUnsupported) {
+                        try {
+                            const snap = await fetchServerFirst(
+                                db.collection('b2c_stock_reservations').where('shopId', '==', targetShopId).where('state', '==', 'active')
+                            );
+                            return { snap, filterInMemory: false };
+                        } catch (err) {
+                            if (!isFirestoreMissingIndexError(err)) throw err;
+                            _b2cReservationsIndexUnsupported = true;
+                        }
+                    }
+                    const snap = await fetchServerFirst(
+                        db.collection('b2c_stock_reservations').where('state', '==', 'active')
+                    );
+                    return { snap, filterInMemory: true };
+                };
+
+                const [ordRes, resRes] = await Promise.allSettled([
+                    fetchOrders(),
+                    fetchReservations(),
+                    isModalOpen ? fetchShopPayments() : Promise.resolve(null)
+                ]);
+
+                let ordersCount = 0;
+                let activeReservationsCount = 0;
+
+                if (ordRes.status === 'fulfilled' && ordRes.value) {
+                    const list = ordRes.value.docs
+                        .map(d => ({ id: d.id, ...(d.data() || {}) }))
+                        .sort((a, b) => getB2COrderSortMs(b) - getB2COrderSortMs(a));
+                    ordersCount = list.length;
+                    setOrders(list);
+                }
+
+                if (resRes.status === 'fulfilled' && resRes.value?.snap) {
+                    const { snap, filterInMemory } = resRes.value;
+                    const list = [];
+                    snap.docs.forEach(d => {
+                        const data = d.data() || {};
+                        if (data.state !== 'active') return;
+                        if (filterInMemory && String(data.shopId || '') !== targetShopId) return;
+                        list.push({ id: d.id, ...data });
+                    });
+                    list.sort((a, b) => (Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0));
+                    activeReservationsCount = list.length;
+                    setReservations(list);
+                }
+
+                return {
+                    ok: ordRes.status === 'fulfilled' || resRes.status === 'fulfilled',
+                    ordersCount,
+                    activeReservationsCount
+                };
+            });
+        }, [authUid, targetShopId, isModalOpen, fetchShopPayments]);
+
+        // 5. Shop-scoped derived collections & attention counters
+        const { activeOrders, counts } = useMemo(() => {
+            const nowMs = Date.now();
+            const activeList = [];
+            let newOrdersCount = 0;
+            let paidUnsyncedCount = 0;
+
+            for (let i = 0; i < orders.length; i++) {
+                const o = orders[i];
+                const st = String(o?.orderStatus || '').toLowerCase();
+                const isClosed = st === 'completed' || st === 'cancelled' || st === 'rejected';
+                if (!isClosed) {
+                    activeList.push(o);
+                    if (st === 'submitted') newOrdersCount += 1;
+                }
+                if (
+                    String(o?.paymentStatus || '').toLowerCase() === 'paid' &&
+                    String(o?.posSyncStatus || '') !== 'synced' &&
+                    st !== 'cancelled' &&
+                    st !== 'rejected'
+                ) {
+                    paidUnsyncedCount += 1;
+                }
+            }
+
+            let activeReservationsCount = 0;
+            let expiredReservationsCount = 0;
+            for (let i = 0; i < reservations.length; i++) {
+                const r = reservations[i];
+                if (r?.state !== 'active') continue;
+                activeReservationsCount += 1;
+                const expMs = Number(r.expiresAtMs) || 0;
+                if (expMs > 0 && expMs <= nowMs) {
+                    expiredReservationsCount += 1;
+                }
+            }
+
+            const activeOrdersCount = activeList.length;
+            const urgentCount = newOrdersCount + expiredReservationsCount;
+            const attentionCount = activeOrdersCount + expiredReservationsCount;
+
+            return {
+                activeOrders: activeList,
+                counts: {
+                    newOrdersCount,
+                    activeOrdersCount,
+                    paidUnsyncedCount,
+                    activeReservationsCount,
+                    expiredReservationsCount,
+                    urgentCount,
+                    attentionCount
+                }
+            };
+        }, [orders, reservations, expiryTick]);
+
+        return {
+            shopId: targetShopId,
+            orders,
+            activeOrders,
+            reservations,
+            paymentsByOrderId,
+            loading,
+            paymentsLoading,
+            counts,
+            refreshPayments: fetchShopPayments
+        };
+    };
+
+    const B2CQueueModal = ({
+        show,
+        onClose,
+        b2cQueue,
+        activeShop,
+        availableShops = [],
+        onShopChange,
+        activeShift = null,
+        userProfile = null,
+        onOpenShiftModal,
+        onUpdateOrderStage = null,
+        onDispatchOrder = null,
+        onSyncOrderToPOS = null,
+        onRejectOrder = null,
+        onReleaseReservation = null,
+        onReleaseExpiredReservations = null,
+        busyActionId = '',
+        actionFeedback = null,
+        onClearActionFeedback = null,
+        onPrintReceipt = null,
+        hasReceiptOpen = false
+    }) => {
+        const { products, forceLiveSync } = useData();
+        const [activeTab, setActiveTab] = useState('orders'); // 'orders' | 'reservations'
+        const [stageFilter, setStageFilter] = useState('all'); // 'all' | 'submitted' | 'preparing' | 'ready_or_dispatch' | 'closed'
+        const [searchQuery, setSearchQuery] = useState('');
+        const [refreshing, setRefreshing] = useState(false);
+        const [noticeBanner, setNoticeBanner] = useState('');
+        const [nowMs, setNowMs] = useState(() => Date.now());
+        const [dispatchModalOrder, setDispatchModalOrder] = useState(null);
+        const [riderForm, setRiderForm] = useState({ name: '', phone: '' });
+        const [rejectModalOrder, setRejectModalOrder] = useState(null);
+        const [rejectReason, setRejectReason] = useState('');
+        const [collectPayOrder, setCollectPayOrder] = useState(null);
+        const [collectPayMethod, setCollectPayMethod] = useState('Cash'); // 'Cash' | 'KHQR'
+        const [collectPayApv, setCollectPayApv] = useState('');
+        const [noticeActionType, setNoticeActionType] = useState(''); // '' | 'open_shift'
+        const noticeTimerRef = useRef(null);
+
+        const QUICK_REJECT_REASONS = ['Out of stock', 'Item damaged', 'Customer requested cancel', 'Unable to deliver'];
+
+        const hasOwnOpenShift = isShiftOwnedByUser(activeShift, userProfile);
+        const canSwitchBranch = Array.isArray(availableShops) && availableShops.length > 1;
+        const exchangeRate = Math.max(100, Number(activeShop?.khqrConfig?.exchangeRate) || 4000);
+        const orders = b2cQueue?.orders || [];
+        const reservations = b2cQueue?.reservations || [];
+        const paymentsByOrderId = b2cQueue?.paymentsByOrderId || new Map();
+        const counts = b2cQueue?.counts || {};
+
+        // Single shared 1-second ticker (runs ONLY while B2CQueueModal is open)
+        useEffect(() => {
+            if (!show) {
+                setDispatchModalOrder(null);
+                setRejectModalOrder(null);
+                setCollectPayOrder(null);
+                setCollectPayApv('');
+                setNoticeActionType('');
+                return;
+            }
+            setNowMs(Date.now());
+            const timer = setInterval(() => setNowMs(Date.now()), 1000);
+            return () => clearInterval(timer);
+        }, [show]);
+
+        useEffect(() => () => {
+            if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+        }, []);
+
+        const showInlineNotice = useCallback((msg, actionType = '') => {
+            setNoticeBanner(String(msg || ''));
+            setNoticeActionType(actionType || '');
+            if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+            noticeTimerRef.current = setTimeout(() => {
+                noticeTimerRef.current = null;
+                setNoticeBanner('');
+                setNoticeActionType('');
+            }, actionType === 'open_shift' ? 6000 : 3800);
+        }, []);
+
+        const productsById = useMemo(() => {
+            const map = new Map();
+            for (let i = 0; i < (products || []).length; i++) {
+                const p = products[i];
+                if (p?.id) map.set(p.id, p);
+            }
+            return map;
+        }, [products]);
+
+        const ordersById = useMemo(() => {
+            const map = new Map();
+            for (let i = 0; i < orders.length; i++) {
+                const o = orders[i];
+                if (o?.id) map.set(o.id, o);
+            }
+            return map;
+        }, [orders]);
+
+        const { activeOrders, closedOrders, stageCounts } = useMemo(() => {
+            const activeList = [];
+            const closedList = [];
+            let submitted = 0;
+            let preparing = 0;
+            let readyOrDispatch = 0;
+
+            for (let i = 0; i < orders.length; i++) {
+                const o = orders[i];
+                if (!o) continue;
+                const st = String(o.orderStatus || '').toLowerCase();
+                if (st === 'cancelled' || st === 'rejected') {
+                    closedList.push(o);
+                    continue;
+                }
+                if (st === 'completed') continue;
+                activeList.push(o);
+                if (o.fulfilmentStatus === 'ready_for_pickup' || o.fulfilmentStatus === 'out_for_delivery' || st === 'ready') {
+                    readyOrDispatch += 1;
+                } else if (st === 'preparing' || o.fulfilmentStatus === 'preparing') {
+                    preparing += 1;
+                } else {
+                    submitted += 1;
+                }
+            }
+
+            return {
+                activeOrders: activeList,
+                closedOrders: closedList,
+                stageCounts: {
+                    all: activeList.length,
+                    submitted,
+                    preparing,
+                    readyOrDispatch,
+                    closed: closedList.length
+                }
+            };
+        }, [orders]);
+
+        const filteredOrders = useMemo(() => {
+            const source = stageFilter === 'closed' ? closedOrders : activeOrders;
+            const q = searchQuery.trim().toLowerCase();
+            return source.filter(o => {
+                const st = String(o.orderStatus || '').toLowerCase();
+                const isReadyOrOut = o.fulfilmentStatus === 'ready_for_pickup' || o.fulfilmentStatus === 'out_for_delivery' || st === 'ready';
+                if (stageFilter === 'submitted' && (st !== 'submitted' || isReadyOrOut)) return false;
+                if (stageFilter === 'preparing' && (isReadyOrOut || (st !== 'preparing' && o.fulfilmentStatus !== 'preparing'))) return false;
+                if (stageFilter === 'ready_or_dispatch' && !isReadyOrOut) return false;
+                if (!q) return true;
+                const payDoc = paymentsByOrderId.get(o.id);
+                const hay = `${o.orderNo || ''} ${o.customerName || ''} ${o.customerPhone || ''} ${o.apvRef || ''} ${payDoc?.apvRef || ''} ${o.verifiedTrxId || ''} ${(o.items || []).map(i => i.name).join(' ')}`.toLowerCase();
+                return hay.includes(q);
+            });
+        }, [activeOrders, closedOrders, stageFilter, searchQuery, paymentsByOrderId]);
+
+        const reservationRows = useMemo(() => {
+            const q = searchQuery.trim().toLowerCase();
+            return reservations
+                .filter(r => r && r.state === 'active')
+                .map(r => {
+                    const prod = productsById.get(r.productId);
+                    const linkedOrder = ordersById.get(r.orderId);
+                    const expiresAtMs = Number(r.expiresAtMs) || 0;
+                    const isExpired = expiresAtMs > 0 && expiresAtMs <= nowMs;
+                    const remainingSec = expiresAtMs > nowMs ? Math.ceil((expiresAtMs - nowMs) / 1000) : 0;
+                    const minsLeft = Math.floor(remainingSec / 60);
+                    const secsLeft = remainingSec % 60;
+                    const productName = prod?.name || linkedOrder?.items?.find(i => i.productId === r.productId)?.name || r.productId || 'Unknown Item';
+                    return {
+                        ...r,
+                        productName,
+                        orderNo: linkedOrder?.orderNo || r.orderNo || r.orderId || '—',
+                        customerName: linkedOrder?.customerName || 'Online Customer',
+                        customerPhone: linkedOrder?.customerPhone || '',
+                        isExpired,
+                        countdownLabel: expiresAtMs <= 0
+                            ? 'Active'
+                            : isExpired
+                                ? 'Expired'
+                                : `${String(minsLeft).padStart(2, '0')}:${String(secsLeft).padStart(2, '0')}`
+                    };
+                })
+                .filter(row => {
+                    if (!q) return true;
+                    const hay = `${row.productName} ${row.orderNo} ${row.customerName} ${row.customerPhone}`.toLowerCase();
+                    return hay.includes(q);
+                });
+        }, [reservations, productsById, ordersById, nowMs, searchQuery]);
+
+        const expiredReservationsCount = useMemo(
+            () => reservationRows.filter(r => r.isExpired).length,
+            [reservationRows]
+        );
+
+        const handleRefresh = async () => {
+            if (refreshing) return;
+            setRefreshing(true);
+            try {
+                await Promise.allSettled([
+                    b2cQueue?.refreshPayments?.(),
+                    typeof forceLiveSync === 'function' ? forceLiveSync({ fullReconcile: false }) : Promise.resolve()
+                ]);
+            } finally {
+                setRefreshing(false);
+            }
+        };
+
+        const computeOrderEta = (order) => {
+            const isDelivery = order.fulfilmentType === 'delivery';
+            const isDone = ['completed', 'cancelled', 'rejected'].includes(String(order.orderStatus || '').toLowerCase());
+            const createdMs = getB2COrderSortMs(order) || nowMs;
+            const fallbackMs = isDelivery ? (35 * 60 * 1000) : ((Number(order.pickupMinutes) || 20) * 60 * 1000);
+            const targetMs = Number(order.expectedReadyAtMs) > createdMs
+                ? Number(order.expectedReadyAtMs)
+                : (createdMs + fallbackMs);
+            const remainingSec = Math.max(0, Math.ceil((targetMs - nowMs) / 1000));
+            const mins = Math.floor(remainingSec / 60);
+            const secs = remainingSec % 60;
+            const targetClock = new Date(targetMs).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+            return {
+                isDelivery,
+                isDue: !isDone && remainingSec <= 0,
+                targetClock,
+                etaLabel: isDelivery ? (order.deliveryZoneEta || '25–40 mins') : `${Number(order.pickupMinutes) || 20} mins`,
+                countdown: isDone
+                    ? String(order.orderStatus || '').toUpperCase()
+                    : remainingSec <= 0
+                        ? 'DUE NOW'
+                        : `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+            };
+        };
+
+        const invokeOrNotify = (handler, ...args) => {
+            if (typeof handler === 'function') {
+                handler(...args);
+            } else {
+                showInlineNotice('This action will be activated in the next sub-phase (Phase 4C).');
+            }
+        };
+
+        const openDispatchDialog = (order) => {
+            setRiderForm({
+                name: String(order?.riderName || '').trim(),
+                phone: String(order?.riderPhone || '').trim()
+            });
+            setDispatchModalOrder(order);
+        };
+
+        const handleConfirmDispatch = async (e) => {
+            e.preventDefault();
+            if (!dispatchModalOrder || typeof onDispatchOrder !== 'function') return;
+            const ok = await onDispatchOrder(dispatchModalOrder, {
+                riderName: riderForm.name.trim() || 'Assigned Rider',
+                riderPhone: riderForm.phone.trim()
+            });
+            if (ok !== false) {
+                setDispatchModalOrder(null);
+                setRiderForm({ name: '', phone: '' });
+            }
+        };
+
+        const openRejectDialog = (order) => {
+            setRejectReason('');
+            setRejectModalOrder(order);
+        };
+
+        const handleConfirmReject = async (e) => {
+            e.preventDefault();
+            if (!rejectModalOrder || typeof onRejectOrder !== 'function') return;
+            const cleanReason = rejectReason.trim() || 'Rejected by cashier';
+            const ok = await onRejectOrder(rejectModalOrder, cleanReason);
+            if (ok !== false) {
+                setRejectModalOrder(null);
+                setRejectReason('');
+            }
+        };
+
+        // Phase 4C-1: Pre-Sync Validation Gates (Idempotency -> Open Shift -> Delivery Prepayment -> Counter-Payment Picker)
+        const handleStartSyncOrder = (order, isPaid) => {
+            if (!order) return;
+            // 1. Idempotency Gate
+            if (String(order.posSyncStatus || '').toLowerCase() === 'synced') {
+                showInlineNotice(`Order ${order.orderNo || order.id} is already synced to POS (${order.posReceiptNo || order.posSaleId || 'Synced'}).`);
+                return;
+            }
+            // 2. Open-Shift Gate
+            if (!hasOwnOpenShift) {
+                showInlineNotice('Open your own shift first before completing & syncing B2C orders to POS.', 'open_shift');
+                return;
+            }
+            // 3. Delivery Prepayment Gate
+            if (order.fulfilmentType === 'delivery' && !isPaid) {
+                showInlineNotice('Delivery Prepayment Gate: Online payment must be verified as PAID before completing a Delivery order.');
+                return;
+            }
+            // 4. Unpaid Store Pickup -> Open Counter-Payment Picker Mini-Dialog
+            if (!isPaid) {
+                setCollectPayMethod('Cash');
+                setCollectPayApv('');
+                setCollectPayOrder(order);
+                return;
+            }
+            // Already-paid order -> Hand off to Phase 4C-2 atomic sync engine
+            if (typeof onSyncOrderToPOS === 'function') {
+                onSyncOrderToPOS(order, {
+                    collectStorePayment: false,
+                    collectedMethod: order.paymentMethod || 'KHQR',
+                    apvRef: ''
+                });
+            } else {
+                showInlineNotice(`Order ${order.orderNo || order.id} passed all gates! Atomic POS sync engine activates in Phase 4C-2.`);
+            }
+        };
+
+        const handleConfirmCollectAndSync = async (e) => {
+            e.preventDefault();
+            if (!collectPayOrder) return;
+            const targetOrder = collectPayOrder;
+            const chosenMethod = collectPayMethod === 'KHQR' ? 'KHQR' : 'Cash';
+            const cleanApv = chosenMethod === 'KHQR' ? collectPayApv.trim() : '';
+
+            if (typeof onSyncOrderToPOS === 'function') {
+                const res = await onSyncOrderToPOS(targetOrder, {
+                    collectStorePayment: true,
+                    collectedMethod: chosenMethod,
+                    apvRef: cleanApv
+                });
+                if (res !== false) {
+                    setCollectPayOrder(null);
+                    setCollectPayApv('');
+                }
+            } else {
+                setCollectPayOrder(null);
+                setCollectPayApv('');
+                showInlineNotice(`Validated (${chosenMethod === 'Cash' ? 'Cash Drawer' : 'Bank / KHQR'} at counter)! Atomic POS sync engine activates in Phase 4C-2.`);
+            }
+        };
+
+        if (!show) return null;
+
+        return (
+            <React.Fragment>
+            <Modal show={show} onClose={onClose} maxWidth="max-w-5xl" zIndexClass="z-[215]" disableEsc={Boolean(dispatchModalOrder || rejectModalOrder || collectPayOrder || hasReceiptOpen)}>
+                <ModalHeader
+                    title={`B2C Online Queue — ${activeShop?.name || 'No Branch Assigned'}`}
+                    onClose={onClose}
+                />
+
+                {/* Top Sub-Navigation Bar: Active Orders / Active Reservations + Branch Scope + Refresh */}
+                <div className="px-4 sm:px-5 py-2.5 bg-slate-900/80 border-b border-slate-700/80 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+                    <div className="inline-flex items-center p-1 rounded-xl bg-slate-950/70 border border-slate-700/90 gap-1">
+                        <button
+                            type="button"
+                            onClick={() => setActiveTab('orders')}
+                            className={`px-3 sm:px-4 py-1.5 rounded-lg text-xs font-black flex items-center gap-2 transition ${
+                                activeTab === 'orders'
+                                    ? 'bg-blue-600 text-white shadow'
+                                    : 'text-slate-400 hover:text-white hover:bg-slate-800/70'
+                            }`}
+                        >
+                            <i className="fas fa-bell-concierge text-[11px]"></i>
+                            <span>Active Orders</span>
+                            <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-black leading-none ${
+                                activeTab === 'orders'
+                                    ? 'bg-white/20 text-white'
+                                    : (counts.newOrdersCount || 0) > 0
+                                        ? 'bg-rose-500 text-white'
+                                        : 'bg-slate-800 text-slate-300'
+                            }`}>
+                                {stageCounts.all}
+                            </span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setActiveTab('reservations')}
+                            className={`px-3 sm:px-4 py-1.5 rounded-lg text-xs font-black flex items-center gap-2 transition ${
+                                activeTab === 'reservations'
+                                    ? 'bg-amber-500 text-slate-950 shadow'
+                                    : 'text-slate-400 hover:text-white hover:bg-slate-800/70'
+                            }`}
+                        >
+                            <i className="fas fa-lock text-[11px]"></i>
+                            <span>Active Reservations</span>
+                            <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-black leading-none ${
+                                activeTab === 'reservations'
+                                    ? 'bg-slate-950/20 text-slate-950'
+                                    : expiredReservationsCount > 0
+                                        ? 'bg-rose-500 text-white'
+                                        : 'bg-slate-800 text-slate-300'
+                            }`}>
+                                {reservationRows.length}
+                            </span>
+                        </button>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                        {canSwitchBranch ? (
+                            <div className="relative">
+                                <i className="fas fa-store text-emerald-400 text-[10px] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+                                <select
+                                    value={activeShop?.id || ''}
+                                    onChange={(e) => typeof onShopChange === 'function' && onShopChange(e.target.value)}
+                                    aria-label="Filter B2C Queue by Shop"
+                                    className="h-8 pl-7 pr-7 rounded-xl bg-slate-950/80 border border-slate-700 hover:border-blue-500 text-xs font-bold text-white outline-none appearance-none max-w-[180px] truncate cursor-pointer"
+                                >
+                                    {availableShops.map(sh => (
+                                        <option key={sh.id} value={sh.id}>{sh.name}</option>
+                                    ))}
+                                </select>
+                                <i className="fas fa-chevron-down text-[9px] text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+                            </div>
+                        ) : (
+                            <span className="h-8 px-2.5 rounded-xl bg-slate-950/70 border border-slate-700 text-[11px] font-bold text-slate-200 inline-flex items-center gap-1.5">
+                                <i className="fas fa-store text-emerald-400 text-[10px]"></i>
+                                <span className="truncate max-w-[150px]">{activeShop?.name || 'Unassigned'}</span>
+                                <i className="fas fa-lock text-slate-500 text-[9px]"></i>
+                            </span>
+                        )}
+
+                        <button
+                            type="button"
+                            disabled={refreshing}
+                            onClick={handleRefresh}
+                            className="h-8 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 transition"
+                            title="Refresh B2C orders, reservations & payment records"
+                        >
+                            <i className={`fas fa-sync-alt text-[10px] ${refreshing || b2cQueue?.paymentsLoading ? 'fa-spin text-blue-400' : ''}`}></i>
+                            <span className="hidden sm:inline">Refresh</span>
+                        </button>
+                    </div>
+                </div>
+
+                <ModalBody>
+                    <div className="space-y-3.5">
+                        {/* Shift Status Banner (Informative — viewing/preparing works anytime; POS Sync requires own open shift) */}
+                        {!hasOwnOpenShift && (
+                            <div className="px-3.5 py-2.5 rounded-xl bg-amber-950/30 border border-amber-500/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <div className="flex items-center gap-2 text-amber-200 min-w-0">
+                                    <i className="fas fa-clock text-amber-400 shrink-0"></i>
+                                    <span>
+                                        Your shift is currently <strong>Closed</strong>. You can view &amp; prepare B2C orders now, and open your shift when ready to <strong>Complete &amp; Sync POS</strong>.
+                                    </span>
+                                </div>
+                                {typeof onOpenShiftModal === 'function' && (
+                                    <button
+                                        type="button"
+                                        onClick={() => { onClose(); onOpenShiftModal(); }}
+                                        className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[11px] shrink-0 transition"
+                                    >
+                                        Open My Shift
+                                    </button>
+                                )}
+                            </div>
+                        )}
+
+                        {noticeBanner && (
+                            <div className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold flex flex-wrap items-center justify-between gap-2 animate-fade-in-up ${
+                                noticeActionType === 'open_shift'
+                                    ? 'bg-amber-600/20 border-amber-500/50 text-amber-200'
+                                    : 'bg-blue-600/20 border-blue-500/40 text-blue-200'
+                            }`}>
+                                <span className="flex items-center gap-2 min-w-0 flex-1">
+                                    <i className={`fas ${noticeActionType === 'open_shift' ? 'fa-exclamation-triangle text-amber-400' : 'fa-info-circle text-blue-400'} shrink-0`}></i>
+                                    <span className="break-words">{noticeBanner}</span>
+                                </span>
+                                <div className="flex items-center gap-2 shrink-0">
+                                    {noticeActionType === 'open_shift' && typeof onOpenShiftModal === 'function' && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setNoticeBanner('');
+                                                setNoticeActionType('');
+                                                onClose();
+                                                onOpenShiftModal();
+                                            }}
+                                            className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[11px] transition"
+                                        >
+                                            Open My Shift
+                                        </button>
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={() => { setNoticeBanner(''); setNoticeActionType(''); }}
+                                        className="text-slate-400 hover:text-white"
+                                    >
+                                        <i className="fas fa-times text-xs"></i>
+                                    </button>
+                                </div>
+                            </div>
+                        )}
+
+                        {actionFeedback?.message && (
+                            <div className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold flex flex-wrap items-center justify-between gap-2 animate-fade-in-up ${
+                                actionFeedback.type === 'error'
+                                    ? 'bg-rose-600/20 border-rose-500/45 text-rose-200'
+                                    : actionFeedback.type === 'info'
+                                        ? 'bg-blue-600/20 border-blue-500/40 text-blue-200'
+                                        : 'bg-emerald-600/20 border-emerald-500/45 text-emerald-200'
+                            }`}>
+                                <span className="flex items-center gap-2 min-w-0 flex-1">
+                                    <i className={`fas ${
+                                        actionFeedback.type === 'error'
+                                            ? 'fa-exclamation-circle text-rose-400'
+                                            : actionFeedback.type === 'info'
+                                                ? 'fa-info-circle text-blue-400'
+                                                : 'fa-check-circle text-emerald-400'
+                                    } shrink-0`}></i>
+                                    <span className="break-words">{actionFeedback.message}</span>
+                                </span>
+                                <div className="flex items-center gap-2 shrink-0">
+                                    {actionFeedback.saleData && typeof onPrintReceipt === 'function' && (
+                                        <button
+                                            type="button"
+                                            onClick={() => onPrintReceipt(actionFeedback.saleData)}
+                                            className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-black text-[11px] inline-flex items-center gap-1.5 shadow transition"
+                                        >
+                                            <i className="fas fa-print text-[10px]"></i>
+                                            <span>Print Receipt</span>
+                                        </button>
+                                    )}
+                                    {typeof onClearActionFeedback === 'function' && (
+                                        <button type="button" onClick={onClearActionFeedback} className="text-slate-400 hover:text-white shrink-0">
+                                            <i className="fas fa-times text-xs"></i>
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Search + Filter Toolbar */}
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                            <div className="relative flex-1 max-w-md">
+                                <i className="fas fa-search absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs pointer-events-none"></i>
+                                <input
+                                    type="text"
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                    placeholder={activeTab === 'orders'
+                                        ? 'Search order #, customer, phone, APV, or item...'
+                                        : 'Search product, order #, or customer...'}
+                                    className="w-full h-9 bg-slate-900 text-white pl-8 pr-8 rounded-xl border border-slate-700 focus:border-blue-500 outline-none text-xs"
+                                />
+                                {searchQuery && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setSearchQuery('')}
+                                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs"
+                                    >
+                                        <i className="fas fa-times-circle"></i>
+                                    </button>
+                                )}
+                            </div>
+
+                            {activeTab === 'orders' ? (
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    {[
+                                        { id: 'all', label: 'All Active', count: stageCounts.all, activeCls: 'bg-blue-600 text-white border-blue-500' },
+                                        { id: 'submitted', label: 'New', count: stageCounts.submitted, activeCls: 'bg-rose-600 text-white border-rose-500' },
+                                        { id: 'preparing', label: 'Preparing', count: stageCounts.preparing, activeCls: 'bg-indigo-600 text-white border-indigo-500' },
+                                        { id: 'ready_or_dispatch', label: 'Ready / Out', count: stageCounts.readyOrDispatch, activeCls: 'bg-emerald-600 text-white border-emerald-500' },
+                                        { id: 'closed', label: 'Cancelled', count: stageCounts.closed, activeCls: 'bg-slate-600 text-white border-slate-500' }
+                                    ].map(pill => {
+                                        const active = stageFilter === pill.id;
+                                        return (
+                                            <button
+                                                key={pill.id}
+                                                type="button"
+                                                onClick={() => setStageFilter(pill.id)}
+                                                className={`h-8 px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1.5 transition ${
+                                                    active
+                                                        ? `${pill.activeCls} shadow-sm`
+                                                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
+                                                }`}
+                                            >
+                                                <span>{pill.label}</span>
+                                                <span className={`px-1.5 py-0.2 rounded-full text-[9.5px] font-mono font-black ${
+                                                    active ? 'bg-black/25 text-white' : 'bg-slate-800 text-slate-400'
+                                                }`}>
+                                                    {pill.count}
+                                                </span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            ) : (
+                                expiredReservationsCount > 0 && (
+                                    <button
+                                        type="button"
+                                        disabled={busyActionId === '__release_expired__'}
+                                        onClick={() => invokeOrNotify(onReleaseExpiredReservations)}
+                                        className="h-8 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-black text-xs inline-flex items-center gap-1.5 shadow transition"
+                                    >
+                                        <i className={`fas ${busyActionId === '__release_expired__' ? 'fa-spinner fa-spin' : 'fa-clock-rotate-left'} text-[11px]`}></i>
+                                        <span>Release {expiredReservationsCount} Expired</span>
+                                    </button>
+                                )
+                            )}
+                        </div>
+
+                        {/* TAB 1: ACTIVE ORDERS */}
+                        {activeTab === 'orders' && (
+                            b2cQueue?.loading && orders.length === 0 ? (
+                                <div className="py-12 text-center space-y-2">
+                                    <div className="loader mx-auto"></div>
+                                    <div className="text-xs text-slate-400">Loading B2C orders for {activeShop?.name || 'branch'}...</div>
+                                </div>
+                            ) : filteredOrders.length === 0 ? (
+                                <div className="py-10 px-4 rounded-2xl bg-slate-900/70 border border-slate-700/80 text-center space-y-1.5">
+                                    <i className="fas fa-inbox text-2xl text-slate-500"></i>
+                                    <div className="text-sm font-black text-slate-200">
+                                        {stageFilter === 'closed'
+                                            ? 'No cancelled or rejected B2C orders'
+                                            : searchQuery.trim()
+                                                ? 'No B2C orders match your search'
+                                                : 'All caught up — no active B2C orders'}
+                                    </div>
+                                    <p className="text-xs text-slate-400">
+                                        Incoming online pickup &amp; delivery tickets for <strong>{activeShop?.name || 'your branch'}</strong> will appear here live.
+                                    </p>
+                                </div>
+                            ) : (
+                                <div className="grid grid-cols-1 xl:grid-cols-2 gap-3.5">
+                                    {filteredOrders.map(order => {
+                                        const st = String(order.orderStatus || '').toLowerCase();
+                                        const isDone = st === 'completed' || st === 'cancelled' || st === 'rejected';
+                                        const isDelivery = order.fulfilmentType === 'delivery';
+                                        const isReadyOrOut = order.fulfilmentStatus === 'ready_for_pickup' || order.fulfilmentStatus === 'out_for_delivery' || st === 'ready';
+                                        const isPreparing = !isReadyOrOut && (st === 'preparing' || order.fulfilmentStatus === 'preparing');
+                                        const currentStep = isDone ? 4 : isReadyOrOut ? 3 : isPreparing ? 2 : 1;
+                                        const eta = computeOrderEta(order);
+                                        const payDoc = paymentsByOrderId.get(order.id) || null;
+                                        const apvCode = String(order.apvRef || order.verifiedAba?.apv || payDoc?.apvRef || '').trim();
+                                        const trxCode = String(order.verifiedTrxId || order.verifiedAba?.trxId || payDoc?.trxId || '').trim();
+                                        const paymentStatus = String(order.paymentStatus || payDoc?.status || 'unpaid').toLowerCase();
+                                        const isPaid = paymentStatus === 'paid';
+                                        const cleanPhone = String(order.customerPhone || '').trim();
+                                        const dialHref = cleanPhone ? `tel:${cleanPhone.replace(/[^+\d]/g, '')}` : '';
+                                        const orderRate = Math.max(100, Number(order.exchangeRate) || exchangeRate);
+                                        const isBusy = busyActionId === order.id;
+                                        const steps = [
+                                            { num: 1, label: 'Submitted' },
+                                            { num: 2, label: 'Preparing' },
+                                            { num: 3, label: isDelivery ? 'Out Delivery' : 'Ready Pickup' },
+                                            { num: 4, label: 'Synced POS' }
+                                        ];
+
+                                        return (
+                                            <div
+                                                key={order.id}
+                                                className={`rounded-2xl border overflow-hidden flex flex-col justify-between bg-slate-900/80 transition ${
+                                                    currentStep === 1 && !isDone
+                                                        ? 'border-rose-500/50 shadow-md shadow-rose-950/30'
+                                                        : 'border-slate-700/90'
+                                                }`}
+                                            >
+                                                <div className="p-3.5 space-y-2.5">
+                                                    {/* Card Header: Order #, Fulfilment & Payment Badges, Amount */}
+                                                    <div className="flex items-start justify-between gap-2">
+                                                        <div className="min-w-0 space-y-1">
+                                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                                                <span className="font-mono font-black text-xs sm:text-sm text-blue-400">
+                                                                    {order.orderNo || order.id}
+                                                                </span>
+                                                                <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                                                                    isDelivery
+                                                                        ? 'bg-sky-500/15 text-sky-300 border border-sky-500/35'
+                                                                        : 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/35'
+                                                                }`}>
+                                                                    <i className={`fas ${isDelivery ? 'fa-motorcycle' : 'fa-store'} mr-1 text-[9px]`}></i>
+                                                                    {isDelivery ? 'Delivery' : 'Pickup'}
+                                                                </span>
+                                                                <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase border ${
+                                                                    isPaid
+                                                                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                                                                        : 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                                                                }`}>
+                                                                    {order.paymentMethod || payDoc?.method || 'KHQR'} • {isPaid ? 'PAID' : 'UNPAID'}
+                                                                </span>
+                                                            </div>
+                                                            <div className="text-[11px] text-slate-400 font-mono">
+                                                                {safeFormatDateTime(getB2COrderSortMs(order), '-')}
+                                                            </div>
+                                                        </div>
+                                                        <div className="text-right shrink-0">
+                                                            <div className="text-sm sm:text-base font-black font-mono text-emerald-400 leading-tight">
+                                                                ៛{khrFormatter.format(Number(order.totalKHR) || 0)}
+                                                            </div>
+                                                            <div className="text-[10px] font-mono text-slate-400">
+                                                                {usdFormatter.format((Number(order.totalKHR) || 0) / orderRate)}
+                                                            </div>
+                                                        </div>
+                                                    </div>
+
+                                                    {/* Customer Contact Strip + 1-Click Call */}
+                                                    <div className="px-2.5 py-2 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
+                                                        <div className="flex items-center gap-2 min-w-0">
+                                                            <div className="w-8 h-8 rounded-lg bg-blue-600/20 border border-blue-500/30 text-blue-300 font-black text-xs flex items-center justify-center shrink-0">
+                                                                {(order.customerName || 'C').trim().charAt(0).toUpperCase()}
+                                                            </div>
+                                                            <div className="min-w-0">
+                                                                <div className="text-xs font-bold text-white truncate">{order.customerName || 'Online Customer'}</div>
+                                                                <div className="text-[11px] font-mono text-slate-400 truncate">{cleanPhone || 'No phone provided'}</div>
+                                                            </div>
+                                                        </div>
+                                                        {dialHref ? (
+                                                            <a
+                                                                href={dialHref}
+                                                                className="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black inline-flex items-center gap-1.5 shrink-0 transition"
+                                                                title={`Call ${order.customerName || 'Customer'} (${cleanPhone})`}
+                                                            >
+                                                                <i className="fas fa-phone text-[10px]"></i>
+                                                                <span>Call</span>
+                                                            </a>
+                                                        ) : (
+                                                            <span className="text-[10px] text-slate-500 font-semibold shrink-0">No Phone</span>
+                                                        )}
+                                                    </div>
+
+                                                    {/* 4-Step Visual Progress Tracker */}
+                                                    {!isDone && (
+                                                        <div className="grid grid-cols-4 gap-1.5">
+                                                            {steps.map(step => {
+                                                                const reached = currentStep >= step.num;
+                                                                const isCur = currentStep === step.num;
+                                                                return (
+                                                                    <div key={step.num} className="space-y-1">
+                                                                        <div className={`h-1.5 rounded-full ${
+                                                                            reached
+                                                                                ? isCur ? 'bg-blue-500' : 'bg-emerald-500'
+                                                                                : 'bg-slate-800'
+                                                                        }`}></div>
+                                                                        <div className={`text-[9.5px] font-bold text-center truncate ${
+                                                                            isCur ? 'text-blue-400' : reached ? 'text-emerald-400' : 'text-slate-500'
+                                                                        }`}>
+                                                                            {step.label}
+                                                                        </div>
+                                                                    </div>
+                                                                );
+                                                            })}
+                                                        </div>
+                                                    )}
+
+                                                    {/* Live Shared 1-Second ETA Countdown Pill */}
+                                                    <div className={`px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                                                        isDone
+                                                            ? 'bg-slate-950/60 border-slate-800 text-slate-400'
+                                                            : eta.isDue
+                                                                ? 'bg-amber-950/35 border-amber-500/45 text-amber-200'
+                                                                : eta.isDelivery
+                                                                    ? 'bg-sky-950/30 border-sky-500/35 text-sky-200'
+                                                                    : 'bg-emerald-950/25 border-emerald-500/35 text-emerald-200'
+                                                    }`}>
+                                                        <div className="min-w-0 flex items-center gap-2">
+                                                            <i className={`fas ${eta.isDelivery ? 'fa-truck-fast text-sky-400' : 'fa-stopwatch text-emerald-400'} shrink-0`}></i>
+                                                            <div className="min-w-0">
+                                                                <div className="text-[10px] font-black uppercase tracking-wider opacity-80 truncate">
+                                                                    {eta.isDelivery ? 'Delivery ETA' : 'Store Pickup Timer'}
+                                                                </div>
+                                                                <div className="text-[11px] font-semibold truncate">
+                                                                    Target ~{eta.targetClock} ({eta.etaLabel})
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                        <span className={`px-2 py-0.5 rounded-lg font-mono text-[11px] font-black tabular-nums shrink-0 ${
+                                                            isDone
+                                                                ? 'bg-slate-800 text-slate-300'
+                                                                : eta.isDue
+                                                                    ? 'bg-amber-500 text-slate-950'
+                                                                    : eta.isDelivery
+                                                                        ? 'bg-sky-600 text-white'
+                                                                        : 'bg-emerald-600 text-white'
+                                                        }`}>
+                                                            {eta.countdown}
+                                                        </span>
+                                                    </div>
+
+                                                    {/* Delivery Address, Rider, Notes & Verified Payment / APV Details */}
+                                                    <div className="space-y-1.5">
+                                                        {isDelivery && order.deliveryAddress && (
+                                                            <div className="px-2.5 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 text-[11px] text-slate-200 flex items-start gap-2">
+                                                                <i className="fas fa-location-dot text-sky-400 mt-0.5 shrink-0"></i>
+                                                                <span className="break-words">{order.deliveryAddress}</span>
+                                                            </div>
+                                                        )}
+                                                        {order.riderName && (
+                                                            <div className="px-2.5 py-1.5 rounded-lg bg-indigo-950/35 border border-indigo-500/35 text-[11px] text-indigo-200 flex items-center justify-between gap-2">
+                                                                <span className="font-bold truncate"><i className="fas fa-motorcycle mr-1.5"></i>Rider: {order.riderName}</span>
+                                                                {order.riderPhone && (
+                                                                    <a href={`tel:${String(order.riderPhone).replace(/[^+\d]/g, '')}`} className="font-mono underline shrink-0">
+                                                                        {order.riderPhone}
+                                                                    </a>
+                                                                )}
+                                                            </div>
+                                                        )}
+                                                        {order.notes && (
+                                                            <div className="px-2.5 py-1.5 rounded-lg bg-amber-950/30 border border-amber-500/35 text-[11px] text-amber-200 flex items-start gap-2">
+                                                                <i className="fas fa-comment-dots text-amber-400 mt-0.5 shrink-0"></i>
+                                                                <span className="break-words">{order.notes}</span>
+                                                            </div>
+                                                        )}
+                                                        {(apvCode || trxCode) && (
+                                                            <div className="px-2.5 py-1.5 rounded-lg bg-emerald-950/30 border border-emerald-500/30 text-[10.5px] font-mono text-emerald-300 flex items-center justify-between gap-2">
+                                                                <span><i className="fas fa-shield-check mr-1"></i>APV: <strong>{apvCode || 'VERIFIED'}</strong></span>
+                                                                {trxCode && <span className="truncate opacity-80">Trx: {trxCode}</span>}
+                                                            </div>
+                                                        )}
+                                                    </div>
+
+                                                    {/* Compact Item List */}
+                                                    <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1 text-xs">
+                                                        <div className="flex items-center justify-between text-[10px] font-bold uppercase text-slate-400 pb-1 border-b border-slate-800">
+                                                            <span>Items ({(order.items || []).reduce((s, it) => s + (Number(it.quantity) || 1), 0)})</span>
+                                                            <span>Line Total</span>
+                                                        </div>
+                                                        <div className="space-y-1 max-h-28 overflow-y-auto pr-0.5">
+                                                            {(order.items || []).map((it, idx) => (
+                                                                <div key={idx} className="flex items-center justify-between gap-2">
+                                                                    <span className="truncate text-slate-200">
+                                                                        <strong className="text-blue-400 mr-1">{it.quantity}×</strong>
+                                                                        {it.name}
+                                                                    </span>
+                                                                    <span className="font-mono font-bold text-slate-200 shrink-0">
+                                                                        ៛{khrFormatter.format(Number(it.lineTotal) || ((Number(it.unitPrice ?? it.price) || 0) * (Number(it.quantity) || 1)))}
+                                                                    </span>
+                                                                </div>
+                                                            ))}
+                                                        </div>
+                                                    </div>
+                                                </div>
+
+                                                {/* Card Footer Actions */}
+                                                {!isDone ? (
+                                                    <div className="px-3.5 py-2.5 bg-slate-950/80 border-t border-slate-800 flex flex-wrap items-center gap-1.5">
+                                                        {currentStep === 1 && (
+                                                            <button
+                                                                type="button"
+                                                                disabled={isBusy}
+                                                                onClick={() => invokeOrNotify(onUpdateOrderStage, order, { orderStatus: 'preparing', fulfilmentStatus: 'preparing' }, 'ORDER_ACCEPTED')}
+                                                                className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-[11px] font-black inline-flex items-center gap-1.5 transition"
+                                                            >
+                                                                <i className={`fas ${isBusy ? 'fa-spinner fa-spin' : 'fa-fire-burner'} text-[10px]`}></i>
+                                                                <span>Accept &amp; Prepare</span>
+                                                            </button>
+                                                        )}
+                                                        {!isDelivery && currentStep === 2 && (
+                                                            <button
+                                                                type="button"
+                                                                disabled={isBusy}
+                                                                onClick={() => invokeOrNotify(onUpdateOrderStage, order, { orderStatus: 'ready', fulfilmentStatus: 'ready_for_pickup' }, 'ORDER_READY_PICKUP')}
+                                                                className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-[11px] font-black inline-flex items-center gap-1.5 transition"
+                                                            >
+                                                                <i className={`fas ${isBusy ? 'fa-spinner fa-spin' : 'fa-bag-shopping'} text-[10px]`}></i>
+                                                                <span>Mark Ready</span>
+                                                            </button>
+                                                        )}
+                                                        {isDelivery && order.fulfilmentStatus !== 'out_for_delivery' && (
+                                                            <button
+                                                                type="button"
+                                                                disabled={isBusy}
+                                                                onClick={() => openDispatchDialog(order)}
+                                                                className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-[11px] font-black inline-flex items-center gap-1.5 transition"
+                                                            >
+                                                                <i className="fas fa-motorcycle text-[10px]"></i>
+                                                                <span>Dispatch Rider</span>
+                                                            </button>
+                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            disabled={isBusy}
+                                                            onClick={() => handleStartSyncOrder(order, isPaid)}
+                                                            className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-black inline-flex items-center gap-1.5 transition"
+                                                            title={hasOwnOpenShift ? 'Complete order & sync into your open shift POS sales' : 'Requires your own open shift to sync POS sale'}
+                                                        >
+                                                            <i className={`fas ${isBusy ? 'fa-spinner fa-spin' : 'fa-check-double'} text-[10px]`}></i>
+                                                            <span>Complete &amp; Sync POS</span>
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            disabled={isBusy}
+                                                            onClick={() => openRejectDialog(order)}
+                                                            className="h-8 px-2.5 rounded-lg bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/35 text-[11px] font-bold ml-auto transition disabled:opacity-50"
+                                                        >
+                                                            Reject
+                                                        </button>
+                                                    </div>
+                                                ) : (
+                                                    <div className="px-3.5 py-2 bg-slate-950/60 border-t border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
+                                                        <span className="font-black uppercase">{order.orderStatus}</span>
+                                                        {order.cancelReason && <span className="truncate max-w-[220px]">{order.cancelReason}</span>}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )
+                        )}
+
+                        {/* TAB 2: ACTIVE STOCK RESERVATIONS */}
+                        {activeTab === 'reservations' && (
+                            reservationRows.length === 0 ? (
+                                <div className="py-10 px-4 rounded-2xl bg-slate-900/70 border border-slate-700/80 text-center space-y-1.5">
+                                    <i className="fas fa-shield-check text-2xl text-emerald-400 opacity-75"></i>
+                                    <div className="text-sm font-black text-slate-200">No Active Stock Holds</div>
+                                    <p className="text-xs text-slate-400">
+                                        All branch inventory for <strong>{activeShop?.name || 'this shop'}</strong> is currently free and available.
+                                    </p>
+                                </div>
+                            ) : (
+                                <div className="rounded-2xl border border-slate-700/90 overflow-hidden bg-slate-900/70">
+                                    <div className="overflow-x-auto max-h-[54dvh]">
+                                        <table className="w-full text-left border-collapse text-xs">
+                                            <thead className="bg-slate-950/90 text-slate-400 uppercase text-[10px] font-black border-b border-slate-800 sticky top-0 z-10">
+                                                <tr>
+                                                    <th className="py-2.5 px-3">Product &amp; Order #</th>
+                                                    <th className="py-2.5 px-3 text-center">Held Qty</th>
+                                                    <th className="py-2.5 px-3">Customer</th>
+                                                    <th className="py-2.5 px-3">Hold Timer</th>
+                                                    <th className="py-2.5 px-3 text-right">Action</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-slate-800/80">
+                                                {reservationRows.map(row => {
+                                                    const cleanPhone = String(row.customerPhone || '').trim();
+                                                    const dialHref = cleanPhone ? `tel:${cleanPhone.replace(/[^+\d]/g, '')}` : '';
+                                                    const isBusy = busyActionId === row.id;
+                                                    return (
+                                                        <tr key={row.id} className="hover:bg-slate-800/50 transition">
+                                                            <td className="py-2.5 px-3">
+                                                                <div className="font-bold text-white truncate max-w-[220px]" title={row.productName}>{row.productName}</div>
+                                                                <div className="text-[10.5px] font-mono text-blue-400">{row.orderNo}</div>
+                                                            </td>
+                                                            <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                                                                <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 font-mono font-black">
+                                                                    ×{row.quantity}
+                                                                </span>
+                                                            </td>
+                                                            <td className="py-2.5 px-3">
+                                                                <div className="font-bold text-slate-200 truncate max-w-[160px]">{row.customerName}</div>
+                                                                {cleanPhone && <div className="text-[10.5px] font-mono text-slate-400">{cleanPhone}</div>}
+                                                            </td>
+                                                            <td className="py-2.5 px-3 whitespace-nowrap">
+                                                                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono text-[10.5px] font-black border ${
+                                                                    row.isExpired
+                                                                        ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                                                                        : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                                                                }`}>
+                                                                    <i className={`fas ${row.isExpired ? 'fa-hourglass-end' : 'fa-clock'} text-[9px]`}></i>
+                                                                    <span>{row.countdownLabel}</span>
+                                                                </span>
+                                                            </td>
+                                                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                                                <div className="inline-flex items-center gap-1.5">
+                                                                    {dialHref && (
+                                                                        <a
+                                                                            href={dialHref}
+                                                                            className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-black inline-flex items-center gap-1 transition"
+                                                                        >
+                                                                            <i className="fas fa-phone text-[9px]"></i>
+                                                                            <span>Call</span>
+                                                                        </a>
+                                                                    )}
+                                                                    <button
+                                                                        type="button"
+                                                                        disabled={isBusy}
+                                                                        onClick={() => invokeOrNotify(onReleaseReservation, row)}
+                                                                        className={`h-7 px-2.5 rounded-lg text-[10.5px] font-black transition disabled:opacity-50 ${
+                                                                            row.isExpired
+                                                                                ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                                                                                : 'bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/35'
+                                                                        }`}
+                                                                    >
+                                                                        {isBusy ? '...' : 'Release'}
+                                                                    </button>
+                                                                </div>
+                                                            </td>
+                                                        </tr>
+                                                    );
+                                                })}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            )
+                        )}
+                    </div>
+                </ModalBody>
+
+                <ModalFooter>
+                    <div className="mr-auto text-[11px] text-slate-400 flex items-center gap-2 flex-wrap">
+                        <span>Paid Unsynced: <strong className={(counts.paidUnsyncedCount || 0) > 0 ? 'text-amber-300' : 'text-emerald-400'}>{counts.paidUnsyncedCount || 0}</strong></span>
+                        <span>•</span>
+                        <span>Active Holds: <strong className="text-slate-200">{counts.activeReservationsCount || 0}</strong></span>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        className="px-5 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-white font-bold text-xs transition"
+                    >
+                        Close
+                    </button>
+                </ModalFooter>
+            </Modal>
+
+            {/* Phase 4B: Dispatch Rider Mini-Dialog */}
+            {dispatchModalOrder && (
+                <Modal show={true} onClose={() => setDispatchModalOrder(null)} maxWidth="max-w-sm" zIndexClass="z-[235]">
+                    <ModalHeader
+                        title={`Dispatch Rider — ${dispatchModalOrder.orderNo || dispatchModalOrder.id}`}
+                        onClose={() => setDispatchModalOrder(null)}
+                    />
+                    <form onSubmit={handleConfirmDispatch}>
+                        <ModalBody>
+                            <div className="space-y-3 text-xs">
+                                <div className="p-2.5 rounded-xl bg-slate-900/70 border border-slate-700 space-y-1">
+                                    <div className="font-bold text-white truncate">
+                                        {dispatchModalOrder.customerName || 'Online Customer'}
+                                        {dispatchModalOrder.customerPhone ? ` • ${dispatchModalOrder.customerPhone}` : ''}
+                                    </div>
+                                    {dispatchModalOrder.deliveryAddress && (
+                                        <div className="text-[11px] text-slate-400 break-words">
+                                            <i className="fas fa-location-dot text-sky-400 mr-1.5"></i>
+                                            {dispatchModalOrder.deliveryAddress}
+                                        </div>
+                                    )}
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-300 mb-1">Rider Name</label>
+                                    <input
+                                        type="text"
+                                        autoFocus
+                                        value={riderForm.name}
+                                        onChange={e => setRiderForm(f => ({ ...f, name: e.target.value }))}
+                                        placeholder="e.g. Dara / Grab / Virak Buntham"
+                                        className="w-full bg-slate-900 text-white px-3 py-2.5 rounded-xl border border-slate-600 focus:border-indigo-500 outline-none text-sm"
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-300 mb-1">Rider Phone (Optional)</label>
+                                    <input
+                                        type="tel"
+                                        value={riderForm.phone}
+                                        onChange={e => setRiderForm(f => ({ ...f, phone: e.target.value }))}
+                                        placeholder="e.g. 012 345 678"
+                                        className="w-full bg-slate-900 text-white px-3 py-2.5 rounded-xl border border-slate-600 focus:border-indigo-500 outline-none text-sm font-mono"
+                                    />
+                                </div>
+                            </div>
+                        </ModalBody>
+                        <ModalFooter>
+                            <button
+                                type="button"
+                                onClick={() => setDispatchModalOrder(null)}
+                                className="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-slate-200 font-bold text-xs transition"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={busyActionId === dispatchModalOrder.id}
+                                className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-black text-xs inline-flex items-center gap-1.5 transition"
+                            >
+                                <i className={`fas ${busyActionId === dispatchModalOrder.id ? 'fa-spinner fa-spin' : 'fa-motorcycle'}`}></i>
+                                <span>Dispatch Now</span>
+                            </button>
+                        </ModalFooter>
+                    </form>
+                </Modal>
+            )}
+
+            {/* Phase 4B: Reject Order Mini-Dialog (Releases Active Stock Holds Atomically) */}
+            {rejectModalOrder && (
+                <Modal show={true} onClose={() => setRejectModalOrder(null)} maxWidth="max-w-sm" zIndexClass="z-[235]">
+                    <ModalHeader
+                        title={`Reject Order — ${rejectModalOrder.orderNo || rejectModalOrder.id}`}
+                        onClose={() => setRejectModalOrder(null)}
+                    />
+                    <form onSubmit={handleConfirmReject}>
+                        <ModalBody>
+                            <div className="space-y-3 text-xs">
+                                <div className="p-2.5 rounded-xl bg-rose-950/30 border border-rose-500/35 text-rose-200 leading-snug">
+                                    <i className="fas fa-exclamation-triangle text-rose-400 mr-1.5"></i>
+                                    Rejecting this order will automatically release all active stock holds for <strong>{rejectModalOrder.orderNo || rejectModalOrder.id}</strong> back to live inventory.
+                                </div>
+                                <div className="space-y-1.5">
+                                    <label className="block text-xs font-bold text-slate-300">Quick Reason</label>
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {QUICK_REJECT_REASONS.map(reason => (
+                                            <button
+                                                key={reason}
+                                                type="button"
+                                                onClick={() => setRejectReason(reason)}
+                                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                                                    rejectReason === reason
+                                                        ? 'bg-rose-600 text-white border-rose-400'
+                                                        : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-slate-500'
+                                                }`}
+                                            >
+                                                {reason}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-300 mb-1">Reject Reason *</label>
+                                    <input
+                                        type="text"
+                                        required
+                                        autoFocus
+                                        value={rejectReason}
+                                        onChange={e => setRejectReason(e.target.value)}
+                                        placeholder="Enter reason for rejecting this order..."
+                                        className="w-full bg-slate-900 text-white px-3 py-2.5 rounded-xl border border-slate-600 focus:border-rose-500 outline-none text-sm"
+                                    />
+                                </div>
+                            </div>
+                        </ModalBody>
+                        <ModalFooter>
+                            <button
+                                type="button"
+                                onClick={() => setRejectModalOrder(null)}
+                                className="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-slate-200 font-bold text-xs transition"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={!rejectReason.trim() || busyActionId === rejectModalOrder.id}
+                                className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-45 text-white font-black text-xs inline-flex items-center gap-1.5 transition"
+                            >
+                                <i className={`fas ${busyActionId === rejectModalOrder.id ? 'fa-spinner fa-spin' : 'fa-ban'}`}></i>
+                                <span>Confirm Reject</span>
+                            </button>
+                        </ModalFooter>
+                    </form>
+                </Modal>
+            )}
+
+            {/* Phase 4C-1: Counter-Payment Picker Mini-Dialog (For Unpaid Store Pickup Orders) */}
+            {collectPayOrder && (
+                <Modal show={true} onClose={() => setCollectPayOrder(null)} maxWidth="max-w-sm" zIndexClass="z-[235]">
+                    <ModalHeader
+                        title={`Collect Counter Payment — ${collectPayOrder.orderNo || collectPayOrder.id}`}
+                        onClose={() => setCollectPayOrder(null)}
+                    />
+                    <form onSubmit={handleConfirmCollectAndSync}>
+                        <ModalBody>
+                            <div className="space-y-3.5 text-xs">
+                                <div className="p-3 rounded-xl bg-slate-900/80 border border-slate-700 flex items-center justify-between gap-2">
+                                    <div className="min-w-0">
+                                        <div className="text-[10px] font-bold uppercase text-slate-400">Amount to Collect</div>
+                                        <div className="text-lg font-black font-mono text-emerald-400">
+                                            ៛{khrFormatter.format(Number(collectPayOrder.totalKHR) || 0)}
+                                        </div>
+                                    </div>
+                                    <div className="text-right min-w-0">
+                                        <div className="font-bold text-white truncate max-w-[140px]">
+                                            {collectPayOrder.customerName || 'Online Customer'}
+                                        </div>
+                                        <div className="text-[10.5px] font-mono text-slate-400">
+                                            {usdFormatter.format((Number(collectPayOrder.totalKHR) || 0) / Math.max(100, Number(collectPayOrder.exchangeRate) || exchangeRate))}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div className="space-y-1.5">
+                                    <label className="block text-xs font-bold text-slate-300">How did the customer pay at the counter?</label>
+                                    <div className="grid grid-cols-2 gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => setCollectPayMethod('Cash')}
+                                            className={`p-3 rounded-xl border text-left transition flex flex-col gap-1 ${
+                                                collectPayMethod === 'Cash'
+                                                    ? 'bg-emerald-600/20 border-emerald-400 text-white shadow'
+                                                    : 'bg-slate-900/70 border-slate-700 text-slate-300 hover:border-slate-500'
+                                            }`}
+                                        >
+                                            <div className="flex items-center justify-between">
+                                                <i className="fas fa-money-bill-wave text-emerald-400 text-sm"></i>
+                                                {collectPayMethod === 'Cash' && <i className="fas fa-check-circle text-emerald-400 text-xs"></i>}
+                                            </div>
+                                            <div className="font-black text-xs">Cash Drawer</div>
+                                            <div className="text-[10px] text-slate-400">Adds to shift Cash total</div>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setCollectPayMethod('KHQR')}
+                                            className={`p-3 rounded-xl border text-left transition flex flex-col gap-1 ${
+                                                collectPayMethod === 'KHQR'
+                                                    ? 'bg-sky-600/20 border-sky-400 text-white shadow'
+                                                    : 'bg-slate-900/70 border-slate-700 text-slate-300 hover:border-slate-500'
+                                            }`}
+                                        >
+                                            <div className="flex items-center justify-between">
+                                                <i className="fas fa-qrcode text-sky-400 text-sm"></i>
+                                                {collectPayMethod === 'KHQR' && <i className="fas fa-check-circle text-sky-400 text-xs"></i>}
+                                            </div>
+                                            <div className="font-black text-xs">Bank / KHQR</div>
+                                            <div className="text-[10px] text-slate-400">Adds to shift Bank total</div>
+                                        </button>
+                                    </div>
+                                </div>
+
+                                {collectPayMethod === 'KHQR' && (
+                                    <div className="animate-fade-in-up">
+                                        <label className="block text-xs font-bold text-slate-300 mb-1">ABA APV / Ref # (Optional)</label>
+                                        <input
+                                            type="text"
+                                            value={collectPayApv}
+                                            onChange={e => setCollectPayApv(e.target.value)}
+                                            placeholder="Enter APV or bank reference..."
+                                            className="w-full bg-slate-900 text-white px-3 py-2 rounded-xl border border-slate-600 focus:border-sky-500 outline-none text-xs font-mono"
+                                        />
+                                    </div>
+                                )}
+                            </div>
+                        </ModalBody>
+                        <ModalFooter>
+                            <button
+                                type="button"
+                                onClick={() => setCollectPayOrder(null)}
+                                className="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-slate-200 font-bold text-xs transition"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={busyActionId === collectPayOrder.id}
+                                className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black text-xs inline-flex items-center gap-1.5 transition"
+                            >
+                                <i className={`fas ${busyActionId === collectPayOrder.id ? 'fa-spinner fa-spin' : 'fa-check-double'}`}></i>
+                                <span>Confirm &amp; Sync POS</span>
+                            </button>
+                        </ModalFooter>
+                    </form>
+                </Modal>
+            )}
+            </React.Fragment>
+        );
+    };
+
     const POSWorkspaceShell = ({ userProfile, authUid = null, profileReady = true }) => {
-        const { shops, systemConfig, forceLiveSync } = useData();
+        const { products, shops, devices, currentDeviceId, systemConfig, forceLiveSync } = useData();
         const [activeShopId, setActiveShopId] = useState('');
         const [activeShift, setActiveShift] = useState(null);
         const [otherOpenShifts, setOtherOpenShifts] = useState([]);
@@ -18470,16 +20069,21 @@
         const [showDailyReportModal, setShowDailyReportModal] = useState(false);
         const [showBankAutoSumModal, setShowBankAutoSumModal] = useState(false);
         const [showKhqrSimulatorModal, setShowKhqrSimulatorModal] = useState(false);
+        const [showB2CModal, setShowB2CModal] = useState(false);
+        const [b2cBusyActionId, setB2cBusyActionId] = useState('');
+        const [b2cActionFeedback, setB2cActionFeedback] = useState(null);
+        const [b2cReceiptSale, setB2cReceiptSale] = useState(null);
+        const b2cFeedbackTimerRef = useRef(null);
         const [skipReceiptModal, setSkipReceiptModal] = useState(() => {
             try { return localStorage.getItem('solaris_pos_skip_receipt_v1') !== 'false'; } catch (e) { return true; }
         });
-
-        const handleToggleSkipReceipt = useCallback(() => {
-            setSkipReceiptModal(prev => {
-                const next = !prev;
-                try { localStorage.setItem('solaris_pos_skip_receipt_v1', String(next)); } catch (e) {}
-                return next;
-            });
+        const showB2CFeedback = useCallback((message, type = 'success', saleData = null) => {
+            setB2cActionFeedback({ message: String(message || ''), type, saleData: saleData || null });
+            if (b2cFeedbackTimerRef.current) clearTimeout(b2cFeedbackTimerRef.current);
+            b2cFeedbackTimerRef.current = setTimeout(() => {
+                b2cFeedbackTimerRef.current = null;
+                setB2cActionFeedback(null);
+            }, saleData ? 12000 : 4200);
         }, []);
 
         const handleOpenLiveSync = useCallback(() => {
@@ -18511,6 +20115,677 @@
             () => availableShops.find(s => s.id === activeShopId) || availableShops[0] || null,
             [availableShops, activeShopId]
         );
+
+        const accessibleShopIds = useMemo(
+            () => availableShops.map(s => String(s.id || '').trim()).filter(Boolean),
+            [availableShops]
+        );
+
+        const b2cQueue = useB2CBranchQueue({
+            activeShopId: activeShop?.id || '',
+            accessibleShopIds,
+            authUid,
+            isModalOpen: showB2CModal
+        });
+
+        // Shop-Scoped Incoming B2C Order Chime & Non-Intrusive Toast Alert
+        const [b2cIncomingToast, setB2cIncomingToast] = useState(null);
+        const seenB2COrderIdsRef = useRef(new Set());
+        const seededB2CShopRef = useRef('');
+        const b2cToastTimerRef = useRef(null);
+
+        const playB2CIncomingChime = useCallback(() => {
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                const ctx = new AudioCtx();
+                if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+                const now = ctx.currentTime;
+                [783.99, 1046.5].forEach((freq, idx) => {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(freq, now + idx * 0.12);
+                    gain.gain.setValueAtTime(0.001, now + idx * 0.12);
+                    gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.12 + 0.02);
+                    gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.12 + 0.26);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(now + idx * 0.12);
+                    osc.stop(now + idx * 0.12 + 0.28);
+                });
+                setTimeout(() => { try { if (ctx.state !== 'closed') ctx.close().catch(() => {}); } catch (e) {} }, 700);
+            } catch (e) {}
+        }, []);
+
+        useEffect(() => {
+            seenB2COrderIdsRef.current = new Set();
+            seededB2CShopRef.current = '';
+            setB2cIncomingToast(null);
+        }, [b2cQueue.shopId]);
+
+        useEffect(() => {
+            if (!b2cQueue.shopId || b2cQueue.loading) return;
+            const currentOrders = b2cQueue.orders || [];
+            if (seededB2CShopRef.current !== b2cQueue.shopId) {
+                seededB2CShopRef.current = b2cQueue.shopId;
+                const seed = new Set();
+                currentOrders.forEach(o => { if (o?.id) seed.add(o.id); });
+                seenB2COrderIdsRef.current = seed;
+                return;
+            }
+            const brandNewSubmitted = [];
+            currentOrders.forEach(o => {
+                if (!o?.id) return;
+                if (!seenB2COrderIdsRef.current.has(o.id)) {
+                    seenB2COrderIdsRef.current.add(o.id);
+                    if (String(o.orderStatus || '').toLowerCase() === 'submitted') {
+                        brandNewSubmitted.push(o);
+                    }
+                }
+            });
+            if (brandNewSubmitted.length > 0) {
+                const latest = brandNewSubmitted[0];
+                playB2CIncomingChime();
+                setB2cIncomingToast({
+                    id: latest.id,
+                    orderNo: latest.orderNo || 'New B2C Order',
+                    customerName: latest.customerName || 'Online Customer',
+                    totalKHR: Number(latest.totalKHR) || 0,
+                    fulfilmentType: latest.fulfilmentType || 'pickup',
+                    count: brandNewSubmitted.length
+                });
+                if (b2cToastTimerRef.current) clearTimeout(b2cToastTimerRef.current);
+                b2cToastTimerRef.current = setTimeout(() => {
+                    b2cToastTimerRef.current = null;
+                    setB2cIncomingToast(null);
+                }, 6500);
+            }
+        }, [b2cQueue.shopId, b2cQueue.loading, b2cQueue.orders, playB2CIncomingChime]);
+
+        useEffect(() => () => {
+            if (b2cToastTimerRef.current) clearTimeout(b2cToastTimerRef.current);
+            if (b2cFeedbackTimerRef.current) clearTimeout(b2cFeedbackTimerRef.current);
+        }, []);
+
+        const appendB2CAuditLog = useCallback((action, details = {}) => {
+            if (!authUid) return;
+            const nowMs = Date.now();
+            const id = `aud_${nowMs}_${Math.random().toString(36).slice(2, 6)}`;
+            db.collection('b2c_audit_logs').doc(id).set({
+                id,
+                action: String(action || 'POS_B2C_EVENT'),
+                details: details && typeof details === 'object' ? details : {},
+                shopId: activeShop?.id || '',
+                shopName: activeShop?.name || '',
+                actorUid: userProfile?.uid || authUid || '',
+                actorName: userProfile?.name || userProfile?.email || 'Cashier',
+                actorRole: userProfile?.role || 'Staff',
+                source: 'POS_TERMINAL',
+                createdAtMs: nowMs,
+                createdAt: firebase.firestore.FieldValue.serverTimestamp()
+            }).catch(() => {});
+        }, [authUid, activeShop?.id, activeShop?.name, userProfile?.uid, userProfile?.name, userProfile?.email, userProfile?.role]);
+
+        // Phase 4A: Update B2C Order Stage (Accept & Prepare / Mark Ready for Pickup)
+        const handleB2CUpdateOrderStage = useCallback(async (order, nextFields = {}, auditAction = 'ORDER_UPDATED') => {
+            if (!order?.id || b2cBusyActionId) return;
+            setB2cBusyActionId(order.id);
+            try {
+                const nowMs = Date.now();
+                const payload = {
+                    ...nextFields,
+                    updatedAtMs: nowMs,
+                    updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+                    updatedBy: userProfile?.name || userProfile?.email || 'Cashier',
+                    updatedByUid: userProfile?.uid || authUid || ''
+                };
+                await window.SolarisSyncEngine.trackWrite(
+                    `B2C Stage ${order.orderNo || order.id}`,
+                    () => db.collection('b2c_orders').doc(order.id).update(payload),
+                    3
+                );
+                appendB2CAuditLog(auditAction, {
+                    orderId: order.id,
+                    orderNo: order.orderNo || order.id,
+                    ...nextFields
+                });
+                const stageLabel = nextFields.fulfilmentStatus === 'ready_for_pickup'
+                    ? 'Ready for Pickup'
+                    : nextFields.orderStatus === 'preparing'
+                        ? 'Preparing'
+                        : 'Updated';
+                showB2CFeedback(`Order ${order.orderNo || order.id} marked as ${stageLabel}.`, 'success');
+            } catch (err) {
+                showB2CFeedback(err?.message || 'Failed to update B2C order stage.', 'error');
+            } finally {
+                setB2cBusyActionId('');
+            }
+        }, [b2cBusyActionId, userProfile?.name, userProfile?.email, userProfile?.uid, authUid, appendB2CAuditLog, showB2CFeedback]);
+
+        // Phase 4B: Dispatch Rider for Delivery B2C Order
+        const handleB2CDispatchOrder = useCallback(async (order, { riderName = 'Assigned Rider', riderPhone = '' } = {}) => {
+            if (!order?.id || b2cBusyActionId) return false;
+            setB2cBusyActionId(order.id);
+            try {
+                const nowMs = Date.now();
+                const cleanRiderName = String(riderName || '').trim() || 'Assigned Rider';
+                const cleanRiderPhone = String(riderPhone || '').trim();
+                const nextOrderStatus = String(order.orderStatus || '').toLowerCase() === 'submitted'
+                    ? 'preparing'
+                    : (order.orderStatus || 'preparing');
+                const payload = {
+                    orderStatus: nextOrderStatus,
+                    fulfilmentStatus: 'out_for_delivery',
+                    riderName: cleanRiderName,
+                    riderPhone: cleanRiderPhone,
+                    dispatchedAtMs: nowMs,
+                    updatedAtMs: nowMs,
+                    updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+                    updatedBy: userProfile?.name || userProfile?.email || 'Cashier',
+                    updatedByUid: userProfile?.uid || authUid || ''
+                };
+                await window.SolarisSyncEngine.trackWrite(
+                    `B2C Dispatch ${order.orderNo || order.id}`,
+                    () => db.collection('b2c_orders').doc(order.id).update(payload),
+                    3
+                );
+                appendB2CAuditLog('ORDER_DISPATCHED', {
+                    orderId: order.id,
+                    orderNo: order.orderNo || order.id,
+                    riderName: cleanRiderName,
+                    riderPhone: cleanRiderPhone
+                });
+                showB2CFeedback(`Dispatched ${order.orderNo || order.id} with rider ${cleanRiderName}.`, 'success');
+                return true;
+            } catch (err) {
+                showB2CFeedback(err?.message || 'Failed to dispatch rider.', 'error');
+                return false;
+            } finally {
+                setB2cBusyActionId('');
+            }
+        }, [b2cBusyActionId, userProfile?.name, userProfile?.email, userProfile?.uid, authUid, appendB2CAuditLog, showB2CFeedback]);
+
+        // Phase 4B: Reject B2C Order & Atomically Release Its Active Stock Reservations
+        const handleB2CRejectOrder = useCallback(async (order, reasonText = 'Rejected by cashier') => {
+            if (!order?.id || b2cBusyActionId) return false;
+            setB2cBusyActionId(order.id);
+            try {
+                const nowMs = Date.now();
+                const cleanReason = String(reasonText || '').trim() || 'Rejected by cashier';
+                const actorName = userProfile?.name || userProfile?.email || 'Cashier';
+                const actorUid = userProfile?.uid || authUid || '';
+                const linkedActiveHolds = (b2cQueue.reservations || []).filter(
+                    r => r?.id && r.orderId === order.id && r.state === 'active'
+                );
+
+                const batch = db.batch();
+                batch.update(db.collection('b2c_orders').doc(order.id), {
+                    orderStatus: 'rejected',
+                    fulfilmentStatus: 'rejected',
+                    cancelReason: cleanReason,
+                    rejectedAtMs: nowMs,
+                    rejectedBy: actorName,
+                    rejectedByUid: actorUid,
+                    updatedAtMs: nowMs,
+                    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                });
+                linkedActiveHolds.forEach(r => {
+                    batch.update(db.collection('b2c_stock_reservations').doc(r.id), {
+                        state: 'released',
+                        releasedAtMs: nowMs,
+                        releaseReason: 'rejected',
+                        releasedBy: actorName,
+                        releasedByUid: actorUid
+                    });
+                });
+
+                await window.SolarisSyncEngine.trackWrite(
+                    `B2C Reject ${order.orderNo || order.id}`,
+                    () => batch.commit(),
+                    3
+                );
+                appendB2CAuditLog('ORDER_REJECTED', {
+                    orderId: order.id,
+                    orderNo: order.orderNo || order.id,
+                    reason: cleanReason,
+                    releasedHoldsCount: linkedActiveHolds.length
+                });
+                showB2CFeedback(
+                    `Rejected ${order.orderNo || order.id}${linkedActiveHolds.length > 0 ? ` & released ${linkedActiveHolds.length} stock hold(s)` : ''}.`,
+                    'info'
+                );
+                return true;
+            } catch (err) {
+                showB2CFeedback(err?.message || 'Failed to reject order.', 'error');
+                return false;
+            } finally {
+                setB2cBusyActionId('');
+            }
+        }, [b2cBusyActionId, b2cQueue.reservations, userProfile?.name, userProfile?.email, userProfile?.uid, authUid, appendB2CAuditLog, showB2CFeedback]);
+
+        // Phase 4A: Release a Single Active Stock Reservation
+        const handleB2CReleaseReservation = useCallback(async (resRow) => {
+            if (!resRow?.id || b2cBusyActionId) return;
+            setB2cBusyActionId(resRow.id);
+            try {
+                const nowMs = Date.now();
+                const releaseReason = resRow.isExpired ? 'expired' : 'manual_cashier_release';
+                await window.SolarisSyncEngine.trackWrite(
+                    `Release Hold ${resRow.orderNo || resRow.id}`,
+                    () => db.collection('b2c_stock_reservations').doc(resRow.id).update({
+                        state: 'released',
+                        releasedAtMs: nowMs,
+                        releaseReason,
+                        releasedBy: userProfile?.name || userProfile?.email || 'Cashier',
+                        releasedByUid: userProfile?.uid || authUid || ''
+                    }),
+                    3
+                );
+                appendB2CAuditLog('RESERVATION_RELEASED', {
+                    reservationId: resRow.id,
+                    orderId: resRow.orderId || '',
+                    orderNo: resRow.orderNo || '',
+                    productId: resRow.productId || '',
+                    productName: resRow.productName || '',
+                    quantity: Number(resRow.quantity) || 0,
+                    reason: releaseReason
+                });
+                showB2CFeedback(`Released ×${resRow.quantity || 1} ${resRow.productName || 'item'} back to live stock.`, 'success');
+            } catch (err) {
+                showB2CFeedback(err?.message || 'Failed to release stock reservation.', 'error');
+            } finally {
+                setB2cBusyActionId('');
+            }
+        }, [b2cBusyActionId, userProfile?.name, userProfile?.email, userProfile?.uid, authUid, appendB2CAuditLog, showB2CFeedback]);
+
+        // Phase 4A: Bulk Release All Expired Stock Reservations for Active Shop
+        const handleB2CReleaseExpiredReservations = useCallback(async () => {
+            if (b2cBusyActionId) return;
+            const nowMs = Date.now();
+            const expiredList = (b2cQueue.reservations || []).filter(
+                r => r?.id && r.state === 'active' && Number(r.expiresAtMs) > 0 && Number(r.expiresAtMs) <= nowMs
+            );
+            if (expiredList.length === 0) {
+                showB2CFeedback('No expired stock reservations to release.', 'info');
+                return;
+            }
+            setB2cBusyActionId('__release_expired__');
+            try {
+                const actorName = userProfile?.name || userProfile?.email || 'Cashier';
+                const actorUid = userProfile?.uid || authUid || '';
+                const CHUNK = 400;
+                for (let i = 0; i < expiredList.length; i += CHUNK) {
+                    const slice = expiredList.slice(i, i + CHUNK);
+                    const batch = db.batch();
+                    slice.forEach(r => {
+                        batch.update(db.collection('b2c_stock_reservations').doc(r.id), {
+                            state: 'released',
+                            releasedAtMs: nowMs,
+                            releaseReason: 'expired',
+                            releasedBy: actorName,
+                            releasedByUid: actorUid
+                        });
+                    });
+                    await window.SolarisSyncEngine.trackWrite('Release Expired B2C Holds', () => batch.commit(), 3);
+                }
+                appendB2CAuditLog('EXPIRED_RESERVATIONS_RELEASED', {
+                    count: expiredList.length,
+                    shopId: activeShop?.id || ''
+                });
+                showB2CFeedback(`Released ${expiredList.length} expired stock hold(s).`, 'success');
+            } catch (err) {
+                showB2CFeedback(err?.message || 'Failed to release expired reservations.', 'error');
+            } finally {
+                setB2cBusyActionId('');
+            }
+        }, [b2cBusyActionId, b2cQueue.reservations, userProfile?.name, userProfile?.email, userProfile?.uid, authUid, activeShop?.id, appendB2CAuditLog, showB2CFeedback]);
+
+        // Phase 4C-2: Shift-Gated Atomic Complete & Sync B2C Order into POS /sales/, /shifts/, /b2c_* & Inventory
+        const handleB2CSyncOrderToPOS = useCallback(async (order, options = {}) => {
+            if (!order?.id || b2cBusyActionId) return false;
+            if (String(order.posSyncStatus || '').toLowerCase() === 'synced') {
+                showB2CFeedback(`Order ${order.orderNo || order.id} is already synced to POS.`, 'info');
+                return false;
+            }
+            if (!isShiftOwnedByUser(activeShift, userProfile)) {
+                showB2CFeedback('Open your own shift first before completing & syncing B2C orders to POS.', 'error');
+                return false;
+            }
+
+            const collectStorePayment = Boolean(options?.collectStorePayment);
+            const collectedMethod = String(options?.collectedMethod || 'Cash').trim();
+            const manualApv = String(options?.apvRef || '').trim();
+            const payDoc = b2cQueue.paymentsByOrderId?.get(order.id) || null;
+            const currentPayStatus = String(order.paymentStatus || payDoc?.status || 'unpaid').toLowerCase();
+            const isDelivery = order.fulfilmentType === 'delivery';
+
+            if (isDelivery && currentPayStatus !== 'paid') {
+                showB2CFeedback('Delivery Prepayment Gate: Online payment must be verified before completing.', 'error');
+                return false;
+            }
+
+            setB2cBusyActionId(order.id);
+            const nowMs = Date.now();
+            const nowIso = new Date(nowMs).toISOString();
+            const targetShopId = String(order.shopId || activeShop?.id || '').trim();
+            const targetShopObj = shops.find(s => s.id === targetShopId) || activeShop || { id: targetShopId, name: order.shopName || 'Shop' };
+            const targetShopName = targetShopObj?.name || order.shopName || 'Shop';
+            const currentDeviceObj = (devices || []).find(d => d.id === currentDeviceId) || null;
+            const actorName = userProfile?.name || userProfile?.email || 'Cashier';
+            const actorUid = userProfile?.uid || authUid || '';
+
+            const posSaleId = String(order.posSaleId || `b2c_sale_${order.id}`).trim();
+            const receiptNo = String(
+                order.posReceiptNo ||
+                order.orderNo ||
+                window.SolarisInvoiceEngine?.allocateInvoiceNumber?.(targetShopObj) ||
+                `B2C-${nowMs.toString().slice(-6)}`
+            ).trim();
+
+            try {
+                // Build O(1) product cost/code lookup for accurate shift gross margin
+                const prodLookup = new Map();
+                for (let i = 0; i < (products || []).length; i++) {
+                    const p = products[i];
+                    if (p?.id) prodLookup.set(p.id, p);
+                }
+
+                const normalizedItems = (order.items || []).map(it => {
+                    const prod = it?.productId ? prodLookup.get(it.productId) : null;
+                    const qty = Math.max(1, parseInt(it.quantity, 10) || 1);
+                    const unitPrice = Number(it.unitPrice ?? it.price) || 0;
+                    const unitCost = Number(it.cost ?? prod?.cost) || 0;
+                    return {
+                        productId: it.productId || '',
+                        code: it.code || prod?.code || '',
+                        name: it.name || prod?.name || 'Item',
+                        price: unitPrice,
+                        originalPrice: unitPrice,
+                        unitPrice,
+                        cost: unitCost,
+                        quantity: qty,
+                        lineTotal: Number(it.lineTotal) || (unitPrice * qty),
+                        note: it.note || ''
+                    };
+                });
+
+                const subtotalKHR = Number(order.subtotalKHR) || normalizedItems.reduce((s, l) => s + l.lineTotal, 0);
+                const deliveryFeeKHR = Number(order.deliveryFeeKHR) || 0;
+                const discountKHR = Math.max(0, Number(order.discountKHR) || 0);
+                const totalKHR = Math.max(0, Number(order.totalKHR) || (subtotalKHR + deliveryFeeKHR - discountKHR));
+                const totalCost = normalizedItems.reduce((s, l) => s + (l.cost * l.quantity), 0);
+                const orderRate = Math.max(100, Number(order.exchangeRate || targetShopObj?.khqrConfig?.exchangeRate) || 4000);
+
+                // Resolve canonical POS payment method & exact Cash vs. Bank/KHQR split
+                let finalPaymentMethod = 'KHQR';
+                let isSplitSale = false;
+                let splitCashAmount = 0;
+                let splitKhqrAmount = totalKHR;
+
+                if (collectStorePayment) {
+                    if (collectedMethod.toLowerCase() === 'cash') {
+                        finalPaymentMethod = 'Cash';
+                        splitCashAmount = totalKHR;
+                        splitKhqrAmount = 0;
+                    } else {
+                        finalPaymentMethod = 'KHQR';
+                        splitCashAmount = 0;
+                        splitKhqrAmount = totalKHR;
+                    }
+                } else {
+                    const rawMethod = String(order.paymentMethod || payDoc?.method || 'KHQR').trim();
+                    const lowerMethod = rawMethod.toLowerCase();
+                    if (order.isSplitPayment === true || lowerMethod.includes('split')) {
+                        isSplitSale = true;
+                        finalPaymentMethod = 'Split (Cash + KHQR)';
+                        splitCashAmount = Math.min(totalKHR, Math.max(0, Number(order.splitCashAmount) || 0));
+                        splitKhqrAmount = Math.max(0, totalKHR - splitCashAmount);
+                    } else if (lowerMethod === 'cash') {
+                        finalPaymentMethod = 'Cash';
+                        splitCashAmount = totalKHR;
+                        splitKhqrAmount = 0;
+                    } else {
+                        finalPaymentMethod = 'KHQR';
+                        splitCashAmount = 0;
+                        splitKhqrAmount = totalKHR;
+                    }
+                }
+
+                const apvCode = manualApv || String(order.apvRef || order.verifiedAba?.apv || payDoc?.apvRef || '').trim();
+                const trxCode = String(order.verifiedTrxId || order.verifiedAba?.trxId || payDoc?.trxId || '').trim();
+                const isAbaVerified = Boolean(order.verifiedAba || order.autoVerified || (splitKhqrAmount > 0 && (apvCode || trxCode)));
+                const fulfilmentType = isDelivery ? 'delivery' : 'pickup';
+
+                const saleObj = {
+                    id: posSaleId,
+                    receiptNo,
+                    origin: 'B2C_ONLINE',
+                    b2cOrderId: order.id,
+                    b2cOrderNo: receiptNo,
+                    shopId: targetShopId,
+                    shopName: targetShopName,
+                    deviceId: currentDeviceObj?.id || '',
+                    deviceName: currentDeviceObj?.name || 'POS-01',
+                    shiftId: activeShift.id,
+                    shiftName: activeShift.shiftName || '',
+                    cashierId: actorUid,
+                    cashierUid: actorUid,
+                    cashierName: actorName,
+                    customerId: order.customerAccountId || null,
+                    customerAccountId: order.customerAccountId || null,
+                    customerName: order.customerName || 'Online Customer',
+                    customerPhone: order.customerPhone || '',
+                    fulfilmentType,
+                    items: normalizedItems,
+                    subtotal: subtotalKHR,
+                    deliveryFee: deliveryFeeKHR,
+                    totalCost,
+                    discount: discountKHR,
+                    manualDiscount: 0,
+                    manualDiscountPct: 0,
+                    redemptionAmount: 0,
+                    pointsRedeemed: Number(order.pointsRedeemed) || 0,
+                    grandTotal: totalKHR,
+                    total: totalKHR,
+                    paymentMethod: finalPaymentMethod,
+                    paymentStatus: 'paid',
+                    isSplitPayment: isSplitSale,
+                    splitCashAmount,
+                    splitKhqrAmount,
+                    amountTendered: totalKHR,
+                    exchangeRate: orderRate,
+                    changeDue: 0,
+                    status: 'paid',
+                    abaVerified: isAbaVerified,
+                    abaTrxId: trxCode || null,
+                    abaApv: apvCode || null,
+                    apvRef: apvCode || null,
+                    verifiedTrxId: trxCode || null,
+                    abaPayer: order.verifiedAba
+                        ? `${order.verifiedAba.payerName || 'ABA Customer'} (${order.verifiedAba.maskedAccount || '*ABA'})`
+                        : (collectStorePayment && splitKhqrAmount > 0 ? 'Collected at Counter' : null),
+                    abaPaymentChannel: order.verifiedAba?.paymentChannel || (splitKhqrAmount > 0 ? 'ABA PAY' : null),
+                    abaSourceBank: order.verifiedAba?.sourceBank || (splitKhqrAmount > 0 ? 'ABA Bank' : null),
+                    createdAt: nowIso,
+                    createdAtMs: Number(order.createdAtMs) || nowMs,
+                    updatedAtMs: nowMs
+                };
+
+                const linkedActiveHolds = (b2cQueue.reservations || []).filter(
+                    r => r?.id && r.orderId === order.id && r.state === 'active'
+                );
+
+                // 1. Atomic Firestore Batch: /sales, /b2c_orders, /b2c_stock_reservations, /b2c_payments, /shifts, /productMovement
+                const batch = db.batch();
+
+                batch.set(db.collection('sales').doc(posSaleId), {
+                    ...saleObj,
+                    timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+                    createdAt: firebase.firestore.FieldValue.serverTimestamp()
+                }, { merge: true });
+
+                batch.update(db.collection('b2c_orders').doc(order.id), {
+                    orderNo: receiptNo,
+                    orderStatus: 'completed',
+                    fulfilmentStatus: isDelivery ? 'delivered' : 'collected',
+                    paymentMethod: finalPaymentMethod,
+                    paymentStatus: 'paid',
+                    posSyncStatus: 'synced',
+                    posSaleId,
+                    posReceiptNo: receiptNo,
+                    shiftId: activeShift.id,
+                    shiftName: activeShift.shiftName || '',
+                    syncedAtMs: nowMs,
+                    syncedBy: actorName,
+                    syncedByUid: actorUid,
+                    updatedAtMs: nowMs,
+                    updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+                    ...(apvCode ? { apvRef: apvCode } : {}),
+                    ...(collectStorePayment ? { paidAtMs: nowMs, collectedAtCounter: true, collectedBy: actorName } : {})
+                });
+
+                linkedActiveHolds.forEach(r => {
+                    batch.update(db.collection('b2c_stock_reservations').doc(r.id), {
+                        state: 'consumed',
+                        consumedAtMs: nowMs,
+                        consumedBy: actorName,
+                        consumedByUid: actorUid
+                    });
+                });
+
+                batch.set(db.collection('b2c_payments').doc(`pay_${order.id}`), {
+                    id: `pay_${order.id}`,
+                    orderId: order.id,
+                    orderNo: receiptNo,
+                    receiptNo,
+                    shopId: targetShopId,
+                    amountKHR: totalKHR,
+                    method: finalPaymentMethod,
+                    status: 'paid',
+                    ...(apvCode ? { apvRef: apvCode } : {}),
+                    ...(trxCode ? { trxId: trxCode } : {}),
+                    ...(collectStorePayment ? { paidAtMs: nowMs, collectedBy: actorName, collectedByUid: actorUid } : {}),
+                    syncedAtMs: nowMs,
+                    updatedAtMs: nowMs
+                }, { merge: true });
+
+                const shiftPatch = {
+                    totalSales: firebase.firestore.FieldValue.increment(totalKHR),
+                    transactionCount: firebase.firestore.FieldValue.increment(1)
+                };
+                if (splitCashAmount > 0) {
+                    shiftPatch.totalCashSales = firebase.firestore.FieldValue.increment(splitCashAmount);
+                }
+                if (splitKhqrAmount > 0) {
+                    shiftPatch.totalKHQRSales = firebase.firestore.FieldValue.increment(splitKhqrAmount);
+                }
+                batch.set(db.collection('shifts').doc(activeShift.id), shiftPatch, { merge: true });
+
+                const stockAdjustments = [];
+                normalizedItems.forEach((line, idx) => {
+                    if (!line.productId) return;
+                    if (targetShopObj?.manageStock !== false) {
+                        stockAdjustments.push({
+                            productId: line.productId,
+                            shopId: targetShopId,
+                            qtyDelta: -line.quantity
+                        });
+                    }
+                    const movId = `mov_${order.id}_${idx}`;
+                    batch.set(db.collection('productMovement').doc(movId), {
+                        id: movId,
+                        productId: line.productId,
+                        productCode: line.code || '',
+                        productName: line.name || '',
+                        shopId: targetShopId,
+                        type: 'B2C Sale',
+                        quantityChange: -line.quantity,
+                        from: targetShopName,
+                        to: saleObj.customerName,
+                        referenceNo: receiptNo,
+                        referenceId: posSaleId,
+                        orderNo: receiptNo,
+                        note: `B2C Online (${fulfilmentType})`,
+                        performedBy: actorName,
+                        performedByUid: actorUid,
+                        shiftId: activeShift.id,
+                        timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+                        createdAtMs: nowMs
+                    }, { merge: true });
+                });
+
+                await window.SolarisSyncEngine.trackWrite(`B2C POS Sync ${receiptNo}`, () => batch.commit(), 3);
+
+                // 2. Safe Stock Deduction (0ms local delta + update-only Cloud sync to avoid zombie SKUs)
+                if (stockAdjustments.length > 0) {
+                    stockAdjustments.forEach(adj => {
+                        window.SolarisSmartProductEngine?.applyLocalStockDelta?.(adj.productId, adj.shopId, adj.qtyDelta);
+                    });
+                    window.SolarisSmartProductEngine?.syncCloudStockDeltas?.(stockAdjustments, `B2C Stock ${receiptNo}`).catch(() => {});
+                }
+
+                // 3. Instant Local POS Sales Ledger & Open Shift State Parity
+                window.SolarisLocalSalesStore?.recordSale?.(saleObj);
+
+                setActiveShift(prev => {
+                    if (!prev || prev.id !== activeShift.id) return prev;
+                    const updatedShift = {
+                        ...prev,
+                        totalSales: (Number(prev.totalSales) || 0) + totalKHR,
+                        totalCashSales: (Number(prev.totalCashSales) || 0) + splitCashAmount,
+                        totalKHQRSales: (Number(prev.totalKHQRSales) || 0) + splitKhqrAmount,
+                        transactionCount: (Number(prev.transactionCount) || 0) + 1
+                    };
+                    const shiftCacheKey = getUserScopedShiftCacheKey(targetShopId, userProfile?.uid);
+                    if (shiftCacheKey && isShiftOwnedByUser(updatedShift, userProfile)) {
+                        try { localStorage.setItem(shiftCacheKey, JSON.stringify(updatedShift)); } catch (e) {}
+                    }
+                    try {
+                        const cachedShifts = JSON.parse(localStorage.getItem('solaris_shifts_report_cache_v1') || '[]');
+                        const nextCached = [
+                            updatedShift,
+                            ...(Array.isArray(cachedShifts) ? cachedShifts.filter(s => s.id !== updatedShift.id) : [])
+                        ].slice(0, 200);
+                        localStorage.setItem('solaris_shifts_report_cache_v1', JSON.stringify(nextCached));
+                    } catch (e) {}
+                    return updatedShift;
+                });
+
+                appendB2CAuditLog('POS_SALE_SYNCED', {
+                    orderId: order.id,
+                    orderNo: receiptNo,
+                    posSaleId,
+                    receiptNo,
+                    shiftId: activeShift.id,
+                    paymentMethod: finalPaymentMethod,
+                    totalKHR,
+                    consumedHoldsCount: linkedActiveHolds.length
+                });
+
+                b2cQueue.refreshPayments?.();
+
+                showB2CFeedback(
+                    `Order ${receiptNo} completed & synced to your ${activeShift.shiftName || 'AM'} Shift (${finalPaymentMethod} • ៛${khrFormatter.format(totalKHR)}).`,
+                    'success',
+                    saleObj
+                );
+                return saleObj;
+            } catch (err) {
+                db.collection('b2c_orders').doc(order.id).update({
+                    posSyncStatus: 'needs_reconciliation',
+                    posSyncError: err?.message || 'POS sync failed',
+                    updatedAtMs: Date.now()
+                }).catch(() => {});
+                showB2CFeedback(`POS Sync Failed: ${err?.message || 'Please check connection and retry.'}`, 'error');
+                return false;
+            } finally {
+                setB2cBusyActionId('');
+            }
+        }, [
+            b2cBusyActionId, activeShift, userProfile, b2cQueue.paymentsByOrderId, b2cQueue.reservations, b2cQueue.refreshPayments,
+            activeShop, shops, devices, currentDeviceId, products, authUid, appendB2CAuditLog, showB2CFeedback
+        ]);
 
         const canViewDailySalesSummary = canAccessDailySalesSummary(userProfile);
 
@@ -18704,12 +20979,81 @@
 
         return (
             <div className="fixed inset-0 h-full w-full bg-slate-950 flex flex-col overflow-hidden pt-[env(safe-area-inset-top)]">
+                {b2cIncomingToast && (
+                    <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[190] w-[92vw] max-w-md animate-fade-in-up">
+                        <div className="bg-slate-900/95 border border-rose-500/60 rounded-2xl shadow-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5 backdrop-blur-md">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setB2cIncomingToast(null);
+                                    setShowB2CModal(true);
+                                }}
+                                className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+                            >
+                                <div className="w-9 h-9 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-400 flex items-center justify-center shrink-0">
+                                    <i className="fas fa-bag-shopping text-sm animate-bounce"></i>
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                    <div className="text-xs font-black text-white flex items-center gap-1.5">
+                                        <span className="truncate">
+                                            {b2cIncomingToast.count > 1
+                                                ? `${b2cIncomingToast.count} New B2C Orders`
+                                                : `New B2C Order • ${b2cIncomingToast.orderNo}`}
+                                        </span>
+                                        <span className="px-1.5 py-0.5 rounded bg-rose-500 text-white text-[9px] font-black uppercase shrink-0">
+                                            {b2cIncomingToast.fulfilmentType === 'delivery' ? 'Delivery' : 'Pickup'}
+                                        </span>
+                                    </div>
+                                    <div className="text-[11px] text-slate-300 truncate mt-0.5">
+                                        {b2cIncomingToast.customerName} • <strong className="text-emerald-400 font-mono">៛{khrFormatter.format(b2cIncomingToast.totalKHR)}</strong> — Tap to open
+                                    </div>
+                                </div>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setB2cIncomingToast(null)}
+                                className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center shrink-0 transition"
+                                aria-label="Dismiss B2C alert"
+                            >
+                                <i className="fas fa-times text-xs"></i>
+                            </button>
+                        </div>
+                    </div>
+                )}
                 <InstallAppModal show={showInstallModal} onClose={() => setShowInstallModal(false)} appName={systemConfig?.appName || 'POS Terminal'} />
                 <SyncStatusModal
                     show={showSyncModal}
                     onClose={() => setShowSyncModal(false)}
                     onRunSync={forceLiveSync}
                 />
+                <B2CQueueModal
+                    show={showB2CModal}
+                    onClose={() => setShowB2CModal(false)}
+                    b2cQueue={b2cQueue}
+                    activeShop={activeShop}
+                    availableShops={availableShops}
+                    onShopChange={setActiveShopId}
+                    activeShift={activeShift}
+                    userProfile={userProfile}
+                    onOpenShiftModal={() => setShowShiftModal(true)}
+                    onUpdateOrderStage={handleB2CUpdateOrderStage}
+                    onDispatchOrder={handleB2CDispatchOrder}
+                    onSyncOrderToPOS={handleB2CSyncOrderToPOS}
+                    onRejectOrder={handleB2CRejectOrder}
+                    onReleaseReservation={handleB2CReleaseReservation}
+                    onReleaseExpiredReservations={handleB2CReleaseExpiredReservations}
+                    busyActionId={b2cBusyActionId}
+                    actionFeedback={b2cActionFeedback}
+                    onClearActionFeedback={() => setB2cActionFeedback(null)}
+                    onPrintReceipt={(sale) => setB2cReceiptSale(sale)}
+                    hasReceiptOpen={Boolean(b2cReceiptSale)}
+                />
+                {b2cReceiptSale && (
+                    <ReceiptModal
+                        saleData={b2cReceiptSale}
+                        onClose={() => setB2cReceiptSale(null)}
+                    />
+                )}
                 <POSHeader
                     userProfile={userProfile}
                     activeShop={activeShop}
@@ -18728,6 +21072,11 @@
                     }}
                     onOpenBankAutoSumModal={() => setShowBankAutoSumModal(true)}
                     onOpenKhqrSimulatorModal={() => setShowKhqrSimulatorModal(true)}
+                    b2cCounts={b2cQueue.counts}
+                    onOpenB2CModal={() => {
+                        setB2cIncomingToast(null);
+                        setShowB2CModal(true);
+                    }}
                 />
                 <POSTerminal
                     userProfile={userProfile}
@@ -18754,6 +21103,7 @@
                     showKhqrSimulatorModal={showKhqrSimulatorModal}
                     setShowKhqrSimulatorModal={setShowKhqrSimulatorModal}
                     showSyncModal={showSyncModal}
+                    showB2CModal={showB2CModal}
                     skipReceiptModal={skipReceiptModal}
                 />
             </div>
