@@ -619,57 +619,85 @@
             50% { transform: translateY(-1.2px) scale(1.08); }
         }
         @keyframes ratStandbyWalk {
-            0%, 14% { transform: translateX(0px) translateY(0px) scaleX(1) rotate(0deg); }
-            18% { transform: translateX(0px) translateY(0px) scaleX(-1) rotate(0deg); }
-            23% { transform: translateX(calc(var(--rat-step-x, 7px) * -0.5)) translateY(var(--rat-hop-y, -4px)) scaleX(-1) rotate(-4deg); }
-            28% { transform: translateX(calc(var(--rat-step-x, 7px) * -1)) translateY(0px) scaleX(-1) rotate(0deg); }
-            33% { transform: translateX(calc(var(--rat-step-x, 7px) * -1.5)) translateY(var(--rat-hop-y, -4px)) scaleX(-1) rotate(4deg); }
-            38% { transform: translateX(calc(var(--rat-step-x, 7px) * -2)) translateY(0px) scaleX(-1) rotate(0deg); }
-            43% { transform: translateX(calc(var(--rat-step-x, 7px) * -2.5)) translateY(var(--rat-hop-y, -4px)) scaleX(-1) rotate(-4deg); }
-            48%, 51% { transform: translateX(calc(var(--rat-step-x, 7px) * -3)) translateY(0px) scaleX(-1) rotate(0deg); }
-            55% { transform: translateX(calc(var(--rat-step-x, 7px) * -3)) translateY(0px) scaleX(1) rotate(0deg); }
-            60% { transform: translateX(calc(var(--rat-step-x, 7px) * -2.5)) translateY(var(--rat-hop-y, -4px)) scaleX(1) rotate(4deg); }
-            65% { transform: translateX(calc(var(--rat-step-x, 7px) * -2)) translateY(0px) scaleX(1) rotate(0deg); }
-            70% { transform: translateX(calc(var(--rat-step-x, 7px) * -1.5)) translateY(var(--rat-hop-y, -4px)) scaleX(1) rotate(-4deg); }
-            75% { transform: translateX(calc(var(--rat-step-x, 7px) * -1)) translateY(0px) scaleX(1) rotate(0deg); }
-            80% { transform: translateX(calc(var(--rat-step-x, 7px) * -0.5)) translateY(var(--rat-hop-y, -4px)) scaleX(1) rotate(4deg); }
-            85%, 100% { transform: translateX(0px) translateY(0px) scaleX(1) rotate(0deg); }
+            0%, 12% { transform: translateX(0px) translateY(0px) scaleX(1) rotate(0deg); opacity: 1; }
+            16% { transform: translateX(0px) translateY(0px) scaleX(-1) rotate(0deg); opacity: 1; }
+            20% { transform: translateX(calc(var(--rat-step-x, 7px) * -0.5)) translateY(var(--rat-hop-y, -4px)) scaleX(-1) rotate(-4deg); opacity: 1; }
+            24% { transform: translateX(calc(var(--rat-step-x, 7px) * -1)) translateY(0px) scaleX(-1) rotate(0deg); opacity: 1; }
+            28% { transform: translateX(calc(var(--rat-step-x, 7px) * -1.5)) translateY(var(--rat-hop-y, -4px)) scaleX(-1) rotate(4deg); opacity: 1; }
+            32% { transform: translateX(calc(var(--rat-step-x, 7px) * -2)) translateY(0px) scaleX(-1) rotate(0deg); opacity: 1; }
+            36% { transform: translateX(calc(var(--rat-step-x, 7px) * -2.6)) translateY(var(--rat-hop-y, -4px)) scaleX(-1) rotate(-4deg); opacity: 1; }
+            39%, 60% { transform: translateX(calc(var(--rat-step-x, 7px) * -3.2)) translateY(0px) scaleX(-1) rotate(0deg); opacity: 1; }
+            61% { transform: translateX(calc(var(--rat-step-x, 7px) * -3.2)) translateY(0px) scaleX(1) rotate(0deg); opacity: 1; }
+            65% { transform: translateX(calc(var(--rat-step-x, 7px) * -2.5)) translateY(var(--rat-hop-y, -4px)) scaleX(1) rotate(4deg); opacity: 1; }
+            69% { transform: translateX(calc(var(--rat-step-x, 7px) * -2)) translateY(0px) scaleX(1) rotate(0deg); opacity: 1; }
+            73% { transform: translateX(calc(var(--rat-step-x, 7px) * -1.5)) translateY(var(--rat-hop-y, -4px)) scaleX(1) rotate(-4deg); opacity: 1; }
+            77% { transform: translateX(calc(var(--rat-step-x, 7px) * -1)) translateY(0px) scaleX(1) rotate(0deg); opacity: 1; }
+            81% { transform: translateX(calc(var(--rat-step-x, 7px) * -0.5)) translateY(var(--rat-hop-y, -4px)) scaleX(1) rotate(4deg); opacity: 1; }
+            85%, 100% { transform: translateX(0px) translateY(0px) scaleX(1) rotate(0deg); opacity: 1; }
+        }
+        @keyframes ratCirclePatrol {
+            0% { transform: translateX(-145%) translateY(0px) scaleX(1) rotate(0deg); opacity: 0; }
+            5% { transform: translateX(-120%) translateY(-2.5px) scaleX(1) rotate(4deg); opacity: 1; }
+            11% { transform: translateX(-80%) translateY(0px) scaleX(1) rotate(0deg); opacity: 1; }
+            17% { transform: translateX(-45%) translateY(-2.5px) scaleX(1) rotate(-4deg); opacity: 1; }
+            22% { transform: translateX(-16%) translateY(0px) scaleX(1) rotate(0deg); opacity: 1; }
+            27%, 54% { transform: translateX(0%) translateY(0px) scaleX(1) rotate(0deg); opacity: 1; }
+            59% { transform: translateX(0%) translateY(0px) scaleX(-1) rotate(0deg); opacity: 1; }
+            65% { transform: translateX(-30%) translateY(-2.5px) scaleX(-1) rotate(-4deg); opacity: 1; }
+            71% { transform: translateX(-62%) translateY(0px) scaleX(-1) rotate(0deg); opacity: 1; }
+            77% { transform: translateX(-96%) translateY(-2.5px) scaleX(-1) rotate(4deg); opacity: 1; }
+            83% { transform: translateX(-125%) translateY(0px) scaleX(-1) rotate(0deg); opacity: 1; }
+            89% { transform: translateX(-148%) translateY(-2.5px) scaleX(-1) rotate(-4deg); opacity: 0.3; }
+            94%, 100% { transform: translateX(-165%) translateY(0px) scaleX(-1) rotate(0deg); opacity: 0; }
         }
         @keyframes ratPawLeftStep {
-            0%, 18%, 28%, 38%, 48%, 65%, 75%, 85%, 100% { transform: translateY(0px) scale(1); }
-            23%, 43%, 70% { transform: translateY(-4px) scale(1.12); }
+            0%, 16%, 24%, 32%, 39%, 69%, 77%, 85%, 100% { transform: translateY(0px) scale(1); }
+            20%, 36%, 73% { transform: translateY(-4px) scale(1.12); }
         }
         @keyframes ratPawRightStep {
-            0%, 28%, 38%, 55%, 65%, 75%, 85%, 100% { transform: translateY(0px) scale(1); }
-            33%, 60%, 80% { transform: translateY(-4px) scale(1.12); }
+            0%, 24%, 32%, 61%, 69%, 77%, 85%, 100% { transform: translateY(0px) scale(1); }
+            28%, 65%, 81% { transform: translateY(-4px) scale(1.12); }
         }
         @keyframes ratShadowWalk {
-            0%, 18%, 85%, 100% { transform: translateX(0px) scaleX(1); opacity: 0.30; }
-            23% { transform: translateX(calc(var(--rat-step-x, 7px) * -0.5)) scaleX(0.84); opacity: 0.18; }
-            28% { transform: translateX(calc(var(--rat-step-x, 7px) * -1)) scaleX(1); opacity: 0.30; }
-            33% { transform: translateX(calc(var(--rat-step-x, 7px) * -1.5)) scaleX(0.84); opacity: 0.18; }
-            38% { transform: translateX(calc(var(--rat-step-x, 7px) * -2)) scaleX(1); opacity: 0.30; }
-            43% { transform: translateX(calc(var(--rat-step-x, 7px) * -2.5)) scaleX(0.84); opacity: 0.18; }
-            48%, 55% { transform: translateX(calc(var(--rat-step-x, 7px) * -3)) scaleX(1); opacity: 0.30; }
-            60% { transform: translateX(calc(var(--rat-step-x, 7px) * -2.5)) scaleX(0.84); opacity: 0.18; }
-            65% { transform: translateX(calc(var(--rat-step-x, 7px) * -2)) scaleX(1); opacity: 0.30; }
-            70% { transform: translateX(calc(var(--rat-step-x, 7px) * -1.5)) scaleX(0.84); opacity: 0.18; }
-            75% { transform: translateX(calc(var(--rat-step-x, 7px) * -1)) scaleX(1); opacity: 0.30; }
-            80% { transform: translateX(calc(var(--rat-step-x, 7px) * -0.5)) scaleX(0.84); opacity: 0.18; }
+            0%, 16%, 85%, 100% { transform: translateX(0px) scaleX(1); opacity: 0.30; }
+            20% { transform: translateX(calc(var(--rat-step-x, 7px) * -0.5)) scaleX(0.84); opacity: 0.18; }
+            24% { transform: translateX(calc(var(--rat-step-x, 7px) * -1)) scaleX(1); opacity: 0.30; }
+            28% { transform: translateX(calc(var(--rat-step-x, 7px) * -1.5)) scaleX(0.84); opacity: 0.18; }
+            32% { transform: translateX(calc(var(--rat-step-x, 7px) * -2)) scaleX(1); opacity: 0.30; }
+            36% { transform: translateX(calc(var(--rat-step-x, 7px) * -2.6)) scaleX(0.84); opacity: 0.18; }
+            39%, 61% { transform: translateX(calc(var(--rat-step-x, 7px) * -3.2)) scaleX(1); opacity: 0.30; }
+            65% { transform: translateX(calc(var(--rat-step-x, 7px) * -2.5)) scaleX(0.84); opacity: 0.18; }
+            69% { transform: translateX(calc(var(--rat-step-x, 7px) * -2)) scaleX(1); opacity: 0.30; }
+            73% { transform: translateX(calc(var(--rat-step-x, 7px) * -1.5)) scaleX(0.84); opacity: 0.18; }
+            77% { transform: translateX(calc(var(--rat-step-x, 7px) * -1)) scaleX(1); opacity: 0.30; }
+            81% { transform: translateX(calc(var(--rat-step-x, 7px) * -0.5)) scaleX(0.84); opacity: 0.18; }
+        }
+        @keyframes ratHelpFlash {
+            0% { opacity: 0; transform: scale(0.82); }
+            14%, 26% { opacity: 1; transform: scale(1.06); }
+            38% { opacity: 0.14; transform: scale(0.95); }
+            50%, 62% { opacity: 1; transform: scale(1.08); }
+            74% { opacity: 0.14; transform: scale(0.95); }
+            85%, 92% { opacity: 1; transform: scale(1.04); }
+            100% { opacity: 0; transform: scale(0.84); }
         }
         .rat-idle { animation: ratFloat 2.8s ease-in-out infinite; }
         .rat-active { animation: ratHop 0.9s ease-in-out infinite; }
-        .rat-standby-walk { transform-origin: 40px 66px; animation: ratStandbyWalk 5.6s ease-in-out infinite; will-change: transform; }
+        .rat-standby-walk { transform-origin: 50% 82%; animation: ratStandbyWalk 5.6s ease-in-out infinite; will-change: transform, opacity; }
+        .rat-circle-patrol { transform-origin: 50% 82%; animation: ratCirclePatrol 3.8s ease-in-out forwards; will-change: transform, opacity; }
         .rat-paw-left { transform-origin: 31px 69px; animation: ratPawLeftStep 5.6s ease-in-out infinite; }
         .rat-paw-right { transform-origin: 49px 69px; animation: ratPawRightStep 5.6s ease-in-out infinite; }
+        .rat-paw-left-patrol { transform-origin: 31px 69px; animation: ratPawLeftStep 3.8s ease-in-out infinite; }
+        .rat-paw-right-patrol { transform-origin: 49px 69px; animation: ratPawRightStep 3.8s ease-in-out infinite; }
         .rat-shadow-walk { transform-origin: center; animation: ratShadowWalk 5.6s ease-in-out infinite; will-change: transform, opacity; }
+        .rat-help-flash { animation: ratHelpFlash 1.8s ease-in-out forwards; will-change: transform, opacity; }
         .rat-ear-left { transform-origin: 26px 26px; animation: ratEarTwitch 4.6s ease-in-out infinite; }
         .rat-ear-right { transform-origin: 54px 26px; animation: ratEarTwitch 4.6s ease-in-out 0.35s infinite; }
         .rat-tail { transform-origin: 62px 58px; animation: ratTailWag 2.1s ease-in-out infinite; }
         .rat-eyes { transform-origin: 40px 41px; animation: ratBlink 4.8s ease-in-out infinite; }
         .rat-nose { transform-origin: 40px 47px; animation: ratSniff 1.8s ease-in-out infinite; }
         @media (prefers-reduced-motion: reduce) {
-            .rat-idle, .rat-active, .rat-standby-walk, .rat-paw-left, .rat-paw-right, .rat-shadow-walk, .rat-ear-left, .rat-ear-right, .rat-tail, .rat-eyes, .rat-nose {
+            .rat-idle, .rat-active, .rat-standby-walk, .rat-circle-patrol, .rat-paw-left, .rat-paw-right, .rat-paw-left-patrol, .rat-paw-right-patrol, .rat-shadow-walk, .rat-help-flash, .rat-ear-left, .rat-ear-right, .rat-tail, .rat-eyes, .rat-nose {
                 animation: none !important;
             }
         }
@@ -4701,8 +4729,15 @@
     // Animated Rat Mascot SVG (Standing By for AI Search Assist)
     const RatMascotSVG = memo(({ mood = 'idle', className = 'w-12 h-12' }) => {
         const isStandbyWalk = mood === 'standby-walk';
+        const isCirclePatrol = mood === 'circle-patrol';
         const isActive = mood === 'listening' || mood === 'searching' || mood === 'found';
-        const motionClass = isStandbyWalk ? 'rat-standby-walk' : (isActive ? 'rat-active' : 'rat-idle');
+        const motionClass = isCirclePatrol
+            ? 'rat-circle-patrol'
+            : isStandbyWalk
+                ? 'rat-standby-walk'
+                : (isActive ? 'rat-active' : 'rat-idle');
+        const leftPawClass = isCirclePatrol ? 'rat-paw-left-patrol' : (isStandbyWalk ? 'rat-paw-left' : '');
+        const rightPawClass = isCirclePatrol ? 'rat-paw-right-patrol' : (isStandbyWalk ? 'rat-paw-right' : '');
         return (
             <svg
                 viewBox="0 0 80 80"
@@ -4742,10 +4777,10 @@
                 </g>
 
                 {/* Animated Stepping Paws (Left & Right) */}
-                <g className={isStandbyWalk ? 'rat-paw-left' : ''}>
+                <g className={leftPawClass}>
                     <ellipse cx="31" cy="70" rx="5.2" ry="3.2" fill="#FDA4AF" stroke="#64748B" strokeWidth="1.2" />
                 </g>
-                <g className={isStandbyWalk ? 'rat-paw-right' : ''}>
+                <g className={rightPawClass}>
                     <ellipse cx="49" cy="70" rx="5.2" ry="3.2" fill="#FDA4AF" stroke="#64748B" strokeWidth="1.2" />
                 </g>
 
@@ -4817,6 +4852,7 @@
         onSwitchAndViewProduct = null
     }) => {
         const [hovered, setHovered] = useState(false);
+        const [circlePhase, setCirclePhase] = useState('rat'); // 'rat' | 'help' (strictly mutually exclusive — zero overlap)
         const [query, setQuery] = useState('');
         const [expandedShopProdIds, setExpandedShopProdIds] = useState(() => new Set());
         const [recentSearches, setRecentSearches] = useState(() => {
@@ -5004,12 +5040,31 @@
         const isTyping = query.trim() !== trimmedDebouncedQuery;
         const hasMatches = Boolean(aiResult && (aiResult.totalMatchedProducts > 0 || aiResult.totalMatchedShops > 0));
         const mood = !open
-            ? (hovered ? 'listening' : 'standby-walk')
+            ? (hovered ? 'listening' : 'circle-patrol')
             : (isTyping || isListeningVoice)
                 ? 'searching'
                 : (hasActiveQuery && hasMatches)
                     ? 'found'
                     : 'listening';
+
+        // Strict mutually-exclusive 2-phase cycle for the circular trigger:
+        // Phase 'rat' (3.8s): Rat walks in, faces front, turns & walks completely out of the circle.
+        // Phase 'help' (1.8s): Rat is unmounted; ONLY red flashing "Help" is mounted inside the empty circle.
+        useEffect(() => {
+            if (open || hovered) {
+                setCirclePhase('rat');
+                return;
+            }
+            if (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                setCirclePhase('rat');
+                return;
+            }
+            const durationMs = circlePhase === 'rat' ? 3800 : 1800;
+            const timerId = setTimeout(() => {
+                setCirclePhase(prev => (prev === 'rat' ? 'help' : 'rat'));
+            }, durationMs);
+            return () => clearTimeout(timerId);
+        }, [open, hovered, circlePhase]);
 
         const statusPill = isListeningVoice
             ? { label: 'Voice On', cls: 'bg-rose-500/35 border-rose-300/60 text-white animate-pulse' }
@@ -5038,7 +5093,6 @@
                 aria-expanded={open}
                 aria-label={open ? 'Close Rat AI Search Assistant' : 'Open Rat AI Search Assistant'}
                 title="Rat AI Search"
-                style={inline ? { '--rat-step-x': '1.8px', '--rat-hop-y': '-2px' } : { '--rat-step-x': '2.2px', '--rat-hop-y': '-2.5px' }}
                 className={`pointer-events-auto group relative rounded-full border-2 flex items-center justify-center transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-blue-500/40 ${
                     inline ? 'w-11 h-11 sm:w-12 sm:h-12 shadow-sm' : 'w-16 h-16 shadow-xl'
                 } ${
@@ -5049,16 +5103,23 @@
                             : 'bg-white/95 hover:bg-blue-50/95 border-blue-500/75 hover:border-blue-600 shadow-blue-900/20'
                 }`}
             >
-                <span className="w-full h-full rounded-full overflow-hidden flex flex-col items-center justify-center pointer-events-none">
-                    <RatMascotSVG
-                        mood={mood}
-                        className={`${inline ? 'w-8 h-8 sm:w-9 sm:h-9' : 'w-10 h-10 sm:w-11 sm:h-11'} relative z-10 drop-shadow-sm`}
-                    />
-                    {!open && !hovered && (
+                <span className="relative w-full h-full rounded-full overflow-hidden flex items-center justify-center pointer-events-none">
+                    {!open && !hovered && circlePhase === 'help' ? (
                         <span
+                            key="rat-help-only"
                             aria-hidden="true"
-                            className={`rat-shadow-walk -mt-1 ${inline ? 'w-5 h-1' : 'w-6 h-1'} rounded-full blur-[1px] pointer-events-none ${dark ? 'bg-black/75' : 'bg-slate-900/30'}`}
-                        ></span>
+                            className={`rat-help-flash flex items-center justify-center font-black tracking-tight text-red-600 dark:text-red-500 drop-shadow-[0_0_6px_rgba(239,68,68,0.45)] ${
+                                inline ? 'text-[11px] sm:text-xs' : 'text-sm'
+                            }`}
+                        >
+                            Help
+                        </span>
+                    ) : (
+                        <RatMascotSVG
+                            key={open || hovered ? 'rat-attentive' : 'rat-patrol'}
+                            mood={mood}
+                            className={`${inline ? 'w-8 h-8 sm:w-9 sm:h-9' : 'w-10 h-10 sm:w-11 sm:h-11'} relative z-10 drop-shadow-sm`}
+                        />
                     )}
                 </span>
                 <span
@@ -5279,7 +5340,7 @@
                                     }`}>
                                         {/* Animated Standby Rat Stage: Look Front -> Turn Left 3 Steps -> Turn Right 3 Steps */}
                                         <div
-                                            style={{ '--rat-step-x': '7px', '--rat-hop-y': '-4px' }}
+                                            style={{ '--rat-step-x': '7px', '--rat-hop-y': '-4px', '--rat-away-opacity': 1 }}
                                             className={`relative w-40 h-24 rounded-2xl border mx-auto flex flex-col items-center justify-center overflow-hidden ${
                                                 dark
                                                     ? 'bg-gradient-to-b from-blue-950/50 via-slate-900/80 to-slate-950 border-blue-500/25'
