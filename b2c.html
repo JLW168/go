@@ -590,6 +590,46 @@
             content-visibility: auto;
             contain-intrinsic-size: 220px 320px;
         }
+        /* Power AI Rat Assistant Animations */
+        @keyframes ratFloat {
+            0%, 100% { transform: translateY(0px); }
+            50% { transform: translateY(-4px); }
+        }
+        @keyframes ratHop {
+            0%, 100% { transform: translateY(0px) scale(1); }
+            40% { transform: translateY(-7px) scale(1.04); }
+            70% { transform: translateY(-2px) scale(0.99); }
+        }
+        @keyframes ratEarTwitch {
+            0%, 84%, 100% { transform: rotate(0deg); }
+            88% { transform: rotate(-9deg); }
+            92% { transform: rotate(6deg); }
+            96% { transform: rotate(-4deg); }
+        }
+        @keyframes ratTailWag {
+            0%, 100% { transform: rotate(0deg); }
+            50% { transform: rotate(12deg); }
+        }
+        @keyframes ratBlink {
+            0%, 92%, 100% { transform: scaleY(1); }
+            95% { transform: scaleY(0.12); }
+        }
+        @keyframes ratSniff {
+            0%, 100% { transform: translateY(0px) scale(1); }
+            50% { transform: translateY(-1.2px) scale(1.08); }
+        }
+        .rat-idle { animation: ratFloat 2.8s ease-in-out infinite; }
+        .rat-active { animation: ratHop 0.9s ease-in-out infinite; }
+        .rat-ear-left { transform-origin: 26px 26px; animation: ratEarTwitch 4.6s ease-in-out infinite; }
+        .rat-ear-right { transform-origin: 54px 26px; animation: ratEarTwitch 4.6s ease-in-out 0.35s infinite; }
+        .rat-tail { transform-origin: 62px 58px; animation: ratTailWag 2.1s ease-in-out infinite; }
+        .rat-eyes { transform-origin: 40px 41px; animation: ratBlink 4.8s ease-in-out infinite; }
+        .rat-nose { transform-origin: 40px 47px; animation: ratSniff 1.8s ease-in-out infinite; }
+        @media (prefers-reduced-motion: reduce) {
+            .rat-idle, .rat-active, .rat-ear-left, .rat-ear-right, .rat-tail, .rat-eyes, .rat-nose {
+                animation: none !important;
+            }
+        }
     </style>
 </head>
 <body class="bg-slate-50 text-slate-900 overflow-x-hidden selection:bg-blue-600 selection:text-white">
@@ -726,7 +766,7 @@
     const SOLARIS_CATALOG_DB_NAME = 'solaris_b2c_catalog_cache_v1';
     const SOLARIS_CATALOG_STORE = 'catalog_kv';
     const SOLARIS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-    const SOLARIS_DELTA_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+    const SOLARIS_DELTA_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
     const buildProductSearchIndex = (p) => {
         if (!p) return '';
@@ -1313,6 +1353,611 @@
             return 0;
         });
     };
+
+    // =========================================================================
+    // 3.5 POWER AI SEARCH ENGINE (RAT ASSISTANT — 0 EXTRA FIREBASE READS)
+    // =========================================================================
+    const RAT_AI_STOP_WORDS = new Set([
+        'a', 'an', 'the', 'for', 'to', 'of', 'in', 'at', 'on', 'by', 'with', 'from', 'and', 'or',
+        'is', 'are', 'be', 'do', 'does', 'can', 'you', 'i', 'me', 'my', 'we', 'our', 'want', 'need',
+        'find', 'search', 'show', 'give', 'get', 'looking', 'look', 'buy', 'order', 'have', 'has',
+        'any', 'some', 'please', 'pls', 'what', 'where', 'which', 'who', 'there', 'this', 'that',
+        'item', 'items', 'product', 'products', 'stuff', 'things', 'price', 'cost', 'about', 'around'
+    ]);
+
+    const ratBoundedEditDistance = (a, b, maxDist = 2) => {
+        const lenA = a.length;
+        const lenB = b.length;
+        if (Math.abs(lenA - lenB) > maxDist) return maxDist + 1;
+        if (a === b) return 0;
+        if (lenA === 0) return lenB;
+        if (lenB === 0) return lenA;
+
+        let prev = new Array(lenB + 1);
+        let curr = new Array(lenB + 1);
+        for (let j = 0; j <= lenB; j++) prev[j] = j;
+
+        for (let i = 1; i <= lenA; i++) {
+            curr[0] = i;
+            let rowMin = curr[0];
+            const ca = a.charCodeAt(i - 1);
+            for (let j = 1; j <= lenB; j++) {
+                const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+                const val = Math.min(
+                    prev[j] + 1,
+                    curr[j - 1] + 1,
+                    prev[j - 1] + cost
+                );
+                curr[j] = val;
+                if (val < rowMin) rowMin = val;
+            }
+            if (rowMin > maxDist) return maxDist + 1;
+            const tmp = prev;
+            prev = curr;
+            curr = tmp;
+        }
+        return prev[lenB];
+    };
+
+    const ratTokenFuzzyScore = (token, targetTokens) => {
+        if (!token || token.length < 3 || !Array.isArray(targetTokens) || targetTokens.length === 0) return 0;
+        const maxDist = token.length >= 6 ? 2 : 1;
+        let best = 0;
+        for (let i = 0; i < targetTokens.length; i++) {
+            const cand = targetTokens[i];
+            if (!cand || cand.length < 2) continue;
+            if (cand === token) return 1.0;
+            if (cand.startsWith(token) || token.startsWith(cand)) {
+                best = Math.max(best, 0.85);
+                continue;
+            }
+            const dist = ratBoundedEditDistance(token, cand, maxDist);
+            if (dist <= maxDist) {
+                best = Math.max(best, dist === 1 ? 0.65 : 0.45);
+            }
+        }
+        return best;
+    };
+
+    const parseRatPriceNumber = (rawNumStr, hasUsd, hasK, hasKhr, exchangeRate = 4000) => {
+        const cleaned = String(rawNumStr || '').replace(/,/g, '').trim();
+        const num = parseFloat(cleaned);
+        if (!isFinite(num) || num <= 0) return 0;
+        const rate = Math.max(100, Number(exchangeRate) || 4000);
+        if (hasUsd) return Math.round(num * rate);
+        if (hasK) return Math.round(num * 1000);
+        if (hasKhr) return Math.round(num);
+        // Heuristic: small numbers (<= 200) without unit are typically USD; larger are KHR
+        return num <= 200 ? Math.round(num * rate) : Math.round(num);
+    };
+
+    const parseRatAIQuery = (rawQuery, { exchangeRate = 4000, evaluatedShops = [] } = {}) => {
+        const original = String(rawQuery || '').trim();
+        let working = original.toLowerCase();
+        const rate = Math.max(100, Number(exchangeRate) || 4000);
+
+        let minPriceKhr = 0;
+        let maxPriceKhr = 0;
+        let sortBy = 'relevance'; // 'relevance' | 'price_asc' | 'price_desc' | 'rating'
+        let preferNearest = false;
+        let fulfilmentFilter = null; // null | 'delivery' | 'pickup'
+        let focusShops = false;
+        const intentBadges = [];
+
+        // 1. Price Range Extraction: "between $2 and $5" / "5k to 15k" / "5000 - 15000"
+        const rangeRegex = /\b(?:between\s+)?(\$)?(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*(k\b|khr\b|riel\b|usd\b|\$)?\s*(?:to|and|-|~)\s*(\$)?(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*(k\b|khr\b|riel\b|usd\b|\$)?/i;
+        const rangeMatch = working.match(rangeRegex);
+        if (rangeMatch) {
+            const unit1 = (rangeMatch[3] || '').toLowerCase();
+            const unit2 = (rangeMatch[6] || '').toLowerCase();
+            const isUsd2 = Boolean(rangeMatch[4] === '$' || unit2 === '$' || unit2 === 'usd');
+            const isUsd1 = Boolean(rangeMatch[1] === '$' || unit1 === '$' || unit1 === 'usd' || (!unit1 && isUsd2));
+            const isK2 = unit2 === 'k';
+            const isK1 = unit1 === 'k' || (!unit1 && isK2);
+            const isKhr2 = unit2 === 'khr' || unit2 === 'riel';
+            const isKhr1 = unit1 === 'khr' || unit1 === 'riel' || (!unit1 && isKhr2);
+
+            const v1 = parseRatPriceNumber(rangeMatch[2], isUsd1, isK1, isKhr1, rate);
+            const v2 = parseRatPriceNumber(rangeMatch[5], isUsd2, isK2, isKhr2, rate);
+            if (v1 > 0 && v2 > 0) {
+                minPriceKhr = Math.min(v1, v2);
+                maxPriceKhr = Math.max(v1, v2);
+                working = working.replace(rangeMatch[0], ' ');
+                intentBadges.push({ icon: 'fa-tags', label: `${formatKHR(minPriceKhr)} – ${formatKHR(maxPriceKhr)}`, tone: 'emerald' });
+            }
+        }
+
+        // 2. Max Price Extraction: "under $5" / "below 10k" / "<= 20000 khr" / "max 15000"
+        if (!maxPriceKhr) {
+            const maxRegex = /\b(?:under|below|less\s+than|max|up\s+to|within|<=|<)\s*(\$)?(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*(k\b|khr\b|riel\b|usd\b|\$)?/i;
+            const maxMatch = working.match(maxRegex);
+            if (maxMatch) {
+                const unit = (maxMatch[3] || '').toLowerCase();
+                const isUsd = Boolean(maxMatch[1] === '$' || unit === '$' || unit === 'usd');
+                const isK = unit === 'k';
+                const isKhr = unit === 'khr' || unit === 'riel';
+                const val = parseRatPriceNumber(maxMatch[2], isUsd, isK, isKhr, rate);
+                if (val > 0) {
+                    maxPriceKhr = val;
+                    working = working.replace(maxMatch[0], ' ');
+                    intentBadges.push({ icon: 'fa-tag', label: `Under ${formatKHR(maxPriceKhr)}`, tone: 'emerald' });
+                }
+            }
+        }
+
+        // 3. Min Price Extraction: "over $5" / "above 20k" / ">= 10000"
+        if (!minPriceKhr) {
+            const minRegex = /\b(?:over|above|more\s+than|min|at\s+least|>=|>)\s*(\$)?(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*(k\b|khr\b|riel\b|usd\b|\$)?/i;
+            const minMatch = working.match(minRegex);
+            if (minMatch) {
+                const unit = (minMatch[3] || '').toLowerCase();
+                const isUsd = Boolean(minMatch[1] === '$' || unit === '$' || unit === 'usd');
+                const isK = unit === 'k';
+                const isKhr = unit === 'khr' || unit === 'riel';
+                const val = parseRatPriceNumber(minMatch[2], isUsd, isK, isKhr, rate);
+                if (val > 0) {
+                    minPriceKhr = val;
+                    working = working.replace(minMatch[0], ' ');
+                    intentBadges.push({ icon: 'fa-arrow-up-right-dots', label: `Over ${formatKHR(minPriceKhr)}`, tone: 'sky' });
+                }
+            }
+        }
+
+        // 4. Sort & Quality Intents
+        if (/\b(?:cheapest|cheap|lowest|budget|affordable|low\s+price)\b/i.test(working)) {
+            sortBy = 'price_asc';
+            working = working.replace(/\b(?:cheapest|cheap|lowest|budget|affordable|low\s+price)\b/gi, ' ');
+            intentBadges.push({ icon: 'fa-arrow-down-short-wide', label: 'Lowest Price', tone: 'blue' });
+        } else if (/\b(?:most\s+expensive|expensive|highest\s+price|premium)\b/i.test(working)) {
+            sortBy = 'price_desc';
+            working = working.replace(/\b(?:most\s+expensive|expensive|highest\s+price|premium)\b/gi, ' ');
+            intentBadges.push({ icon: 'fa-crown', label: 'Premium', tone: 'amber' });
+        } else if (/\b(?:top\s*rated|highest\s*rated|best|popular|recommended|favorite|favourite)\b/i.test(working)) {
+            sortBy = 'rating';
+            working = working.replace(/\b(?:top\s*rated|highest\s*rated|best|popular|recommended|favorite|favourite)\b/gi, ' ');
+            intentBadges.push({ icon: 'fa-star', label: 'Top Rated', tone: 'amber' });
+        }
+
+        // 5. Location & Fulfilment Intents
+        if (/\b(?:nearest|closest|near\s+me|nearby|close\s+to\s+me)\b/i.test(working)) {
+            preferNearest = true;
+            working = working.replace(/\b(?:nearest|closest|near\s+me|nearby|close\s+to\s+me)\b/gi, ' ');
+            intentBadges.push({ icon: 'fa-location-crosshairs', label: 'Nearest First', tone: 'emerald' });
+        }
+        if (/\b(?:delivery|deliver|ship|shipping)\b/i.test(working)) {
+            fulfilmentFilter = 'delivery';
+            working = working.replace(/\b(?:delivery|deliver|ship|shipping)\b/gi, ' ');
+            intentBadges.push({ icon: 'fa-motorcycle', label: 'Delivery Available', tone: 'sky' });
+        } else if (/\b(?:pickup|pick\s*up|self\s*pickup|collect)\b/i.test(working)) {
+            fulfilmentFilter = 'pickup';
+            working = working.replace(/\b(?:pickup|pick\s*up|self\s*pickup|collect)\b/gi, ' ');
+            intentBadges.push({ icon: 'fa-store', label: 'Pickup Ready', tone: 'indigo' });
+        }
+
+        // 6. Shop Discovery Focus
+        if (/\b(?:shop|shops|branch|branches|store|stores|location|locations|partner|partners|open)\b/i.test(working)) {
+            focusShops = true;
+            working = working.replace(/\b(?:shop|shops|branch|branches|store|stores|location|locations|partner|partners|open)\b/gi, ' ');
+        }
+
+        // 7. Specific Branch Name / Area Hint Detection (e.g. "coffee at BKK1" or "milk in Toul Kork")
+        const matchedBranchHints = [];
+        const matchedBranchHintIds = new Set();
+        (evaluatedShops || []).forEach(ev => {
+            const sh = ev?.shop;
+            if (!sh?.id) return;
+            const shName = String(sh.name || '').trim().toLowerCase();
+            const shAddr = String(sh.address || '').trim().toLowerCase();
+            if (shName.length >= 3 && working.includes(shName)) {
+                matchedBranchHints.push(sh);
+                matchedBranchHintIds.add(sh.id);
+                return;
+            }
+            const addrParts = shAddr.split(/[\s,/-]+/).filter(t => t.length >= 4 && !RAT_AI_STOP_WORDS.has(t));
+            for (let i = 0; i < addrParts.length; i++) {
+                if (working.includes(addrParts[i])) {
+                    matchedBranchHints.push(sh);
+                    matchedBranchHintIds.add(sh.id);
+                    break;
+                }
+            }
+        });
+        if (matchedBranchHints.length > 0 && matchedBranchHints.length <= 2) {
+            intentBadges.push({
+                icon: 'fa-store',
+                label: matchedBranchHints.map(s => s.name).join(' / '),
+                tone: 'indigo'
+            });
+        }
+
+        // 8. Extract Clean Search Keywords
+        const keywords = working
+            .replace(/[^\p{L}\p{N}\s.-]/gu, ' ')
+            .split(/\s+/)
+            .map(w => w.trim())
+            .filter(w => w.length >= 2 && !RAT_AI_STOP_WORDS.has(w));
+
+        return {
+            original,
+            keywords,
+            minPriceKhr,
+            maxPriceKhr,
+            sortBy,
+            preferNearest,
+            fulfilmentFilter,
+            focusShops,
+            matchedBranchHintIds,
+            intentBadges: intentBadges.slice(0, 4)
+        };
+    };
+
+    const runRatAISearch = ({
+        query = '',
+        products = [],
+        evaluatedShops = [],
+        activeShopId = '',
+        reservationMap = null,
+        exchangeRate = 4000,
+        maxProducts = 10,
+        maxShops = 6
+    } = {}) => {
+        const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        const intent = parseRatAIQuery(query, { exchangeRate, evaluatedShops });
+
+        // Prepare B2C shop lookup sorted by active/nearest
+        const activeEvals = (evaluatedShops || []).filter(ev => ev?.shop?.id);
+        const shopEvalById = new Map();
+        const shopSkuCountMap = new Map();
+        activeEvals.forEach(ev => {
+            shopEvalById.set(ev.shop.id, ev);
+            shopSkuCountMap.set(ev.shop.id, 0);
+        });
+
+        // Build ordered shop list for cross-branch stock checks: Active Shop first, then nearest distance
+        const orderedShopsForStock = [...activeEvals].sort((a, b) => {
+            const aActive = a.shop.id === activeShopId;
+            const bActive = b.shop.id === activeShopId;
+            if (aActive !== bActive && !intent.preferNearest) return aActive ? -1 : 1;
+            if (a.distanceKm !== null && b.distanceKm !== null) return a.distanceKm - b.distanceKm;
+            if (a.distanceKm !== null) return -1;
+            if (b.distanceKm !== null) return 1;
+            return fastNameCollator.compare(a.shop.name, b.shop.name);
+        });
+
+        // Filter candidate shops for stock lookup if user requested a specific fulfilment mode
+        const stockShopsPool = intent.fulfilmentFilter
+            ? orderedShopsForStock.filter(ev =>
+                intent.fulfilmentFilter === 'delivery'
+                    ? ev.shop.b2cDeliveryEnabled !== false
+                    : ev.shop.b2cPickupEnabled !== false
+            )
+            : orderedShopsForStock;
+
+        const hasKeywords = intent.keywords.length > 0;
+        const hasPriceOrSortIntent = Boolean(
+            intent.maxPriceKhr > 0 ||
+            intent.minPriceKhr > 0 ||
+            intent.sortBy !== 'relevance' ||
+            intent.fulfilmentFilter ||
+            intent.preferNearest ||
+            intent.matchedBranchHintIds.size > 0
+        );
+
+        // 1. Fast Single-Pass Product Scoring (10,000-Item Optimized)
+        const exactMatches = [];
+        const b2cPool = [];
+        const activeShopIdStr = String(activeShopId || '').trim();
+
+        const evaluateProductStock = (p) => {
+            let activeQty = 0;
+            let bestEval = null;
+            let bestQty = 0;
+            let inStockBranchesCount = 0;
+            let scopedBestEval = null;
+            let scopedBestQty = 0;
+
+            for (let s = 0; s < stockShopsPool.length; s++) {
+                const ev = stockShopsPool[s];
+                const sid = ev.shop.id;
+                const qty = computeSellableQty(p, sid, reservationMap);
+                if (qty <= 0) continue;
+
+                inStockBranchesCount += 1;
+                if (sid === activeShopIdStr) activeQty = qty;
+                if (!bestEval) {
+                    bestEval = ev;
+                    bestQty = qty;
+                }
+                if (intent.matchedBranchHintIds.size > 0 && intent.matchedBranchHintIds.has(sid) && !scopedBestEval) {
+                    scopedBestEval = ev;
+                    scopedBestQty = qty;
+                }
+            }
+
+            if (scopedBestEval) {
+                return {
+                    activeQty,
+                    bestEval: scopedBestEval,
+                    bestQty: scopedBestQty,
+                    inStockBranchesCount
+                };
+            }
+            return { activeQty, bestEval, bestQty, inStockBranchesCount };
+        };
+
+        for (let i = 0; i < (products || []).length; i++) {
+            const p = products[i];
+            if (!p || p.b2c !== true || p.b2cPublished === false) continue;
+
+            // Count per-shop live SKUs while iterating once
+            for (let s = 0; s < activeEvals.length; s++) {
+                const sid = activeEvals[s].shop.id;
+                if (computeSellableQty(p, sid, reservationMap) > 0) {
+                    shopSkuCountMap.set(sid, (shopSkuCountMap.get(sid) || 0) + 1);
+                }
+            }
+
+            if (hasKeywords) b2cPool.push(p);
+
+            // Fast Pass 1: O(1) indexOf against pre-built p._search
+            let textScore = 0;
+            if (hasKeywords) {
+                const hay = p._search || buildProductSearchIndex(p);
+                const nameLower = String(p.name || '').toLowerCase();
+                let matchedKwCount = 0;
+
+                for (let k = 0; k < intent.keywords.length; k++) {
+                    const kw = intent.keywords[k];
+                    if (hay.indexOf(kw) !== -1) {
+                        matchedKwCount += 1;
+                        if (nameLower === kw) textScore += 120;
+                        else if (nameLower.startsWith(kw)) textScore += 80;
+                        else if (nameLower.indexOf(kw) !== -1) textScore += 55;
+                        else textScore += 30;
+                    }
+                }
+                if (matchedKwCount === 0) continue;
+                if (matchedKwCount === intent.keywords.length) textScore += 45;
+            } else if (!hasPriceOrSortIntent && !intent.original) {
+                // Default standby preview: featured / top-rated in-stock items
+                textScore = (p.featured ? 40 : 10) + ((Number(p.ratingAvg) || 0) * 6);
+            } else {
+                textScore = 20;
+            }
+
+            const stockInfo = evaluateProductStock(p);
+            if (!stockInfo.bestEval || stockInfo.bestQty <= 0) continue;
+
+            const targetShop = stockInfo.bestEval.shop;
+            const unitPrice = getShopPrice(p, targetShop.id);
+            if (intent.maxPriceKhr > 0 && unitPrice > intent.maxPriceKhr) continue;
+            if (intent.minPriceKhr > 0 && unitPrice < intent.minPriceKhr) continue;
+
+            const isInActiveShop = stockInfo.activeQty > 0;
+            let finalScore = textScore;
+            if (isInActiveShop && !intent.preferNearest) finalScore += 28;
+            if (p.featured) finalScore += 10;
+            if (Number(p.ratingAvg) > 0) finalScore += Number(p.ratingAvg) * 4;
+            if (stockInfo.bestEval.distanceKm !== null) {
+                finalScore += Math.max(0, 15 - stockInfo.bestEval.distanceKm);
+            }
+
+            exactMatches.push({
+                product: p,
+                unitPrice,
+                bestShop: targetShop,
+                bestShopDistanceKm: stockInfo.bestEval.distanceKm,
+                bestShopQty: stockInfo.bestQty,
+                isInActiveShop,
+                activeShopQty: stockInfo.activeQty,
+                inStockBranchesCount: stockInfo.inStockBranchesCount,
+                matchType: 'exact',
+                score: finalScore
+            });
+        }
+
+        // 2. Pass 2: Typo-Tolerant Fuzzy Fallback (ONLY if Pass 1 yielded < 6 products)
+        let productMatches = exactMatches;
+        if (hasKeywords && exactMatches.length < 6 && b2cPool.length > 0) {
+            const existingIds = new Set(exactMatches.map(m => m.product.id));
+            const fuzzyMatches = [];
+
+            for (let i = 0; i < b2cPool.length; i++) {
+                const p = b2cPool[i];
+                if (existingIds.has(p.id)) continue;
+
+                const targetTokens = `${p.name || ''} ${p.category || ''} ${p.subCategory || ''} ${p.brand || ''}`
+                    .toLowerCase()
+                    .split(/[\s,/-]+/)
+                    .filter(t => t.length >= 2);
+
+                let fuzzyScore = 0;
+                let hits = 0;
+                for (let k = 0; k < intent.keywords.length; k++) {
+                    const s = ratTokenFuzzyScore(intent.keywords[k], targetTokens);
+                    if (s > 0) {
+                        hits += 1;
+                        fuzzyScore += s * 50;
+                    }
+                }
+                if (hits === 0) continue;
+
+                const stockInfo = evaluateProductStock(p);
+                if (!stockInfo.bestEval || stockInfo.bestQty <= 0) continue;
+
+                const targetShop = stockInfo.bestEval.shop;
+                const unitPrice = getShopPrice(p, targetShop.id);
+                if (intent.maxPriceKhr > 0 && unitPrice > intent.maxPriceKhr) continue;
+                if (intent.minPriceKhr > 0 && unitPrice < intent.minPriceKhr) continue;
+
+                const isInActiveShop = stockInfo.activeQty > 0;
+                if (isInActiveShop) fuzzyScore += 18;
+
+                fuzzyMatches.push({
+                    product: p,
+                    unitPrice,
+                    bestShop: targetShop,
+                    bestShopDistanceKm: stockInfo.bestEval.distanceKm,
+                    bestShopQty: stockInfo.bestQty,
+                    isInActiveShop,
+                    activeShopQty: stockInfo.activeQty,
+                    inStockBranchesCount: stockInfo.inStockBranchesCount,
+                    matchType: 'fuzzy',
+                    score: fuzzyScore
+                });
+            }
+            if (fuzzyMatches.length > 0) {
+                productMatches = exactMatches.concat(fuzzyMatches);
+            }
+        }
+
+        // 3. Rank Matched Products According to Intent
+        productMatches.sort((a, b) => {
+            if (intent.sortBy === 'price_asc') {
+                if (a.unitPrice !== b.unitPrice) return a.unitPrice - b.unitPrice;
+                return b.score - a.score;
+            }
+            if (intent.sortBy === 'price_desc') {
+                if (a.unitPrice !== b.unitPrice) return b.unitPrice - a.unitPrice;
+                return b.score - a.score;
+            }
+            if (intent.sortBy === 'rating') {
+                const rA = Number(a.product.ratingAvg) || 0;
+                const rB = Number(b.product.ratingAvg) || 0;
+                if (rB !== rA) return rB - rA;
+                const cB = Number(b.product.reviewCount) || 0;
+                const cA = Number(a.product.reviewCount) || 0;
+                if (cB !== cA) return cB - cA;
+                return b.score - a.score;
+            }
+            if (intent.preferNearest) {
+                const dA = a.bestShopDistanceKm ?? 9999;
+                const dB = b.bestShopDistanceKm ?? 9999;
+                if (Math.abs(dA - dB) > 0.05) return dA - dB;
+            }
+            if (b.score !== a.score) return b.score - a.score;
+            return fastNameCollator.compare(a.product.name, b.product.name);
+        });
+
+        // 4. Score Available B2C Shops
+        const shopMatches = [];
+        for (let i = 0; i < activeEvals.length; i++) {
+            const ev = activeEvals[i];
+            const sh = ev.shop;
+            if (intent.fulfilmentFilter === 'delivery' && sh.b2cDeliveryEnabled === false) continue;
+            if (intent.fulfilmentFilter === 'pickup' && sh.b2cPickupEnabled === false) continue;
+
+            const skuCount = shopSkuCountMap.get(sh.id) || 0;
+            const hay = `${sh.name || ''} ${sh.address || ''} ${sh.phone || ''}`.toLowerCase();
+            const shopTokens = hay.split(/[\s,/-]+/).filter(t => t.length >= 2);
+
+            let shopScore = 0;
+            let matchedByText = false;
+
+            if (intent.matchedBranchHintIds.has(sh.id)) {
+                shopScore += 140;
+                matchedByText = true;
+            } else if (hasKeywords) {
+                for (let k = 0; k < intent.keywords.length; k++) {
+                    const kw = intent.keywords[k];
+                    if (hay.indexOf(kw) !== -1) {
+                        shopScore += 75;
+                        matchedByText = true;
+                    } else {
+                        const fz = ratTokenFuzzyScore(kw, shopTokens);
+                        if (fz >= 0.6) {
+                            shopScore += fz * 45;
+                            matchedByText = true;
+                        }
+                    }
+                }
+            }
+
+            // Include shop if: explicitly matched text, user asked about shops/nearest/fulfilment, or empty standby query
+            const includeShop = matchedByText || intent.focusShops || intent.preferNearest || Boolean(intent.fulfilmentFilter) || !hasKeywords;
+            if (!includeShop) continue;
+
+            if (sh.id === activeShopIdStr && !intent.preferNearest) shopScore += 18;
+            if (ev.distanceKm !== null) shopScore += Math.max(0, 25 - ev.distanceKm * 2);
+            if (skuCount > 0) shopScore += 10;
+
+            shopMatches.push({
+                shop: sh,
+                distanceKm: ev.distanceKm,
+                skuCount,
+                isActive: sh.id === activeShopIdStr,
+                pickupEnabled: sh.b2cPickupEnabled !== false,
+                deliveryEnabled: sh.b2cDeliveryEnabled !== false,
+                score: shopScore
+            });
+        }
+
+        shopMatches.sort((a, b) => {
+            if (intent.preferNearest) {
+                const dA = a.distanceKm ?? 9999;
+                const dB = b.distanceKm ?? 9999;
+                if (Math.abs(dA - dB) > 0.05) return dA - dB;
+            }
+            if (b.score !== a.score) return b.score - a.score;
+            const dA = a.distanceKm ?? 9999;
+            const dB = b.distanceKm ?? 9999;
+            return dA - dB;
+        });
+
+        const topProducts = productMatches.slice(0, maxProducts);
+        const topShops = shopMatches.slice(0, maxShops);
+
+        // 5. Generate Friendly Conversational Rat Summary & Smart Suggestions
+        let summaryText = '';
+        if (!intent.original) {
+            summaryText = `Hi! I can search ${b2cPool.length || (products || []).length} products across ${activeEvals.length} available Partner Shops.`;
+        } else if (topProducts.length === 0 && topShops.length === 0) {
+            summaryText = `Squeak! I couldn't find a match for "${intent.original}". Try a shorter keyword or adjust your price filter.`;
+        } else if (intent.focusShops && topShops.length > 0) {
+            const firstShop = topShops[0];
+            const distPart = firstShop.distanceKm !== null ? ` (${formatDistanceKm(firstShop.distanceKm)} away)` : '';
+            summaryText = `Found ${shopMatches.length} available shop${shopMatches.length === 1 ? '' : 's'} — ${firstShop.shop.name}${distPart} is top match!`;
+        } else if (topProducts.length > 0) {
+            const inActiveCount = topProducts.filter(m => m.isInActiveShop).length;
+            const crossBranchCount = topProducts.length - inActiveCount;
+            summaryText = crossBranchCount > 0 && inActiveCount === 0
+                ? `Found ${productMatches.length} item${productMatches.length === 1 ? '' : 's'} in stock at other nearby Partner Shops!`
+                : `Found ${productMatches.length} matching item${productMatches.length === 1 ? '' : 's'}${topShops.length > 0 ? ` & ${shopMatches.length} shop${shopMatches.length === 1 ? '' : 's'}` : ''}!`;
+        } else {
+            summaryText = `Found ${shopMatches.length} available shop${shopMatches.length === 1 ? '' : 's'} matching "${intent.original}".`;
+        }
+
+        const suggestions = [];
+        if (topProducts.length === 0) {
+            suggestions.push('Nearest shop', 'Top rated', 'Cheapest items', 'Delivery shops');
+        } else if (intent.maxPriceKhr > 0) {
+            suggestions.push('Cheapest items', 'Top rated', 'Nearest shop');
+        } else {
+            suggestions.push('Under $5', 'Nearest shop', 'Top rated');
+        }
+
+        const elapsedMs = Math.max(0, Math.round(((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - t0));
+
+        return {
+            query: intent.original,
+            parsedIntent: intent,
+            summaryText,
+            intentBadges: intent.intentBadges,
+            matchedShops: topShops,
+            matchedProducts: topProducts,
+            totalMatchedProducts: productMatches.length,
+            totalMatchedShops: shopMatches.length,
+            suggestions: suggestions.slice(0, 4),
+            elapsedMs
+        };
+    };
+
+    if (typeof window !== 'undefined') {
+        window.SolarisRatAISearch = {
+            parseQuery: parseRatAIQuery,
+            search: runRatAISearch
+        };
+    }
 
     // EMVCo Dynamic KHQR Generator (Phase 1: Strict NBC Bakong Merchant Data & CRC-16 Validation)
     const SolarisB2CKHQR = {
@@ -3581,23 +4226,23 @@
         );
     });
 
-    // Phase 3: Interactive Partner-Shop-Aware Main & Sub-Category Dropdown with Quick Category Search
+    // Smart Partner-Shop Main/Sub Category Dropdown (Live Per-Shop Calculation + Quick Search)
     const SmartCategoryDropdown = memo(({
         dark,
         activeShop,
         combinedCategoryGroups,
-        selectedCategory,
-        selectedSubCategory,
+        selectedCategory = 'All',
+        selectedSubCategory = 'All',
         onSelectCategory,
         onOpenShopModal
     }) => {
         const [open, setOpen] = useState(false);
-        const [categorySearch, setCategorySearch] = useState('');
+        const [catSearch, setCatSearch] = useState('');
         const containerRef = useRef(null);
 
         useEffect(() => {
             if (!open) {
-                setCategorySearch('');
+                setCatSearch('');
                 return;
             }
             const handleOutsideClick = (e) => {
@@ -3617,163 +4262,149 @@
         }, [open]);
 
         useEffect(() => {
-            setCategorySearch('');
+            setCatSearch('');
         }, [activeShop?.id]);
 
-        const isFiltered = selectedCategory !== 'All' || selectedSubCategory !== 'All';
-        const groups = combinedCategoryGroups || {
-            shopId: '',
-            shopName: '',
-            totalCount: 0,
-            totalUnits: 0,
-            mainCategoryCount: 0,
-            subCategoryCount: 0,
-            generalSubList: [],
-            mainGroups: []
-        };
+        const totalCount = Number(combinedCategoryGroups?.totalCount) || 0;
+        const totalUnits = Number(combinedCategoryGroups?.totalUnits) || 0;
+        const mainCategoryCount = Number(combinedCategoryGroups?.mainCategoryCount) || 0;
+        const subCategoryCount = Number(combinedCategoryGroups?.subCategoryCount) || 0;
+        const mainGroups = Array.isArray(combinedCategoryGroups?.mainGroups) ? combinedCategoryGroups.mainGroups : [];
+        const generalSubList = Array.isArray(combinedCategoryGroups?.generalSubList) ? combinedCategoryGroups.generalSubList : [];
 
-        const activeSummary = useMemo(() => {
-            if (!isFiltered) {
-                return { label: 'All / General', count: groups.totalCount };
+        const normalizedQuery = catSearch.trim().toLowerCase();
+
+        const filteredMainGroups = useMemo(() => {
+            if (!normalizedQuery) return mainGroups;
+            return mainGroups
+                .map(group => {
+                    const mainMatch = String(group.label || '').toLowerCase().includes(normalizedQuery);
+                    const matchingSubs = (group.subCategories || []).filter(sub =>
+                        String(sub.label || '').toLowerCase().includes(normalizedQuery)
+                    );
+                    if (mainMatch) return group;
+                    if (matchingSubs.length > 0) return { ...group, subCategories: matchingSubs };
+                    return null;
+                })
+                .filter(Boolean);
+        }, [mainGroups, normalizedQuery]);
+
+        const filteredGeneralSubs = useMemo(() => {
+            if (!normalizedQuery) return generalSubList;
+            return generalSubList.filter(sub => String(sub.label || '').toLowerCase().includes(normalizedQuery));
+        }, [generalSubList, normalizedQuery]);
+
+        const isAllSelected = selectedCategory === 'All' && selectedSubCategory === 'All';
+
+        const triggerMeta = useMemo(() => {
+            if (isAllSelected) {
+                return { label: 'All / General', count: totalCount };
             }
             if (selectedCategory === 'All' && selectedSubCategory !== 'All') {
-                const sub = groups.generalSubList.find(s => s.value === selectedSubCategory);
-                return { label: selectedSubCategory, count: sub?.count ?? 0 };
+                const sub = generalSubList.find(s => s.value === selectedSubCategory);
+                return { label: selectedSubCategory, count: sub ? sub.count : 0 };
             }
-            const main = groups.mainGroups.find(g => g.value === selectedCategory);
+            const main = mainGroups.find(g => g.value === selectedCategory);
             if (selectedSubCategory !== 'All') {
                 const sub = main?.subCategories?.find(s => s.value === selectedSubCategory);
-                return { label: `${selectedCategory} › ${selectedSubCategory}`, count: sub?.count ?? 0 };
+                return { label: `${selectedCategory} › ${selectedSubCategory}`, count: sub ? sub.count : 0 };
             }
-            return { label: selectedCategory, count: main?.count ?? 0 };
-        }, [isFiltered, selectedCategory, selectedSubCategory, groups]);
-
-        const filteredCategories = useMemo(() => {
-            const q = categorySearch.trim().toLowerCase();
-            if (!q) {
-                return {
-                    generalSubList: groups.generalSubList,
-                    mainGroups: groups.mainGroups
-                };
-            }
-            const generalSubList = groups.generalSubList.filter(s => s.label.toLowerCase().includes(q));
-            const mainGroups = [];
-            groups.mainGroups.forEach(group => {
-                const mainMatches = group.label.toLowerCase().includes(q);
-                const matchingSubs = group.subCategories.filter(sub => sub.label.toLowerCase().includes(q));
-                if (mainMatches) {
-                    mainGroups.push(group);
-                } else if (matchingSubs.length > 0) {
-                    mainGroups.push({ ...group, subCategories: matchingSubs });
-                }
-            });
-            return { generalSubList, mainGroups };
-        }, [categorySearch, groups.generalSubList, groups.mainGroups]);
-
-        const hasCategorySearchInput = groups.totalCount > 0 && (groups.mainGroups.length > 0 || groups.generalSubList.length > 0);
-        const noSearchMatches = Boolean(
-            categorySearch.trim() &&
-            filteredCategories.mainGroups.length === 0 &&
-            filteredCategories.generalSubList.length === 0
-        );
+            return { label: selectedCategory, count: main ? main.count : 0 };
+        }, [isAllSelected, selectedCategory, selectedSubCategory, totalCount, mainGroups, generalSubList]);
 
         const handlePick = (val) => {
-            onSelectCategory && onSelectCategory(val);
+            if (typeof onSelectCategory === 'function') onSelectCategory(val);
             setOpen(false);
         };
 
         return (
-            <div className="relative w-[170px] sm:w-[230px] lg:w-[260px] shrink-0" ref={containerRef}>
-                {/* Smart Category Trigger Button */}
+            <div className="relative shrink-0" ref={containerRef}>
                 <button
                     type="button"
                     onClick={() => setOpen(v => !v)}
                     aria-expanded={open}
                     aria-haspopup="menu"
-                    aria-label={`Category Filter: ${activeSummary.label} (${activeSummary.count} items)`}
-                    title={`${activeSummary.label} (${activeSummary.count} items at ${activeShop?.name || 'selected shop'})`}
-                    className={`w-full min-h-[44px] px-3 py-2 rounded-2xl border text-xs font-bold flex items-center justify-between gap-2 transition active:scale-[0.99] ${
-                        isFiltered
-                            ? 'bg-blue-600 border-blue-600 text-white shadow-sm'
-                            : open
+                    aria-label={`Category filter: ${triggerMeta.label} (${triggerMeta.count} items)`}
+                    className={`min-h-[44px] max-w-[175px] sm:max-w-[235px] px-3 sm:px-3.5 py-2 rounded-2xl border text-xs sm:text-sm font-extrabold flex items-center gap-2 transition active:scale-[0.98] ${
+                        open
+                            ? dark
+                                ? 'bg-slate-800 border-blue-500 text-white ring-2 ring-blue-500/30'
+                                : 'bg-blue-50 border-blue-500 text-blue-700 ring-2 ring-blue-500/20 shadow-sm'
+                            : !isAllSelected
                                 ? dark
-                                    ? 'bg-slate-900 border-blue-500 text-slate-100 ring-2 ring-blue-500/30'
-                                    : 'bg-white border-blue-400 text-slate-900 ring-2 ring-blue-500/20 shadow-sm'
+                                    ? 'bg-blue-600/20 border-blue-500/60 text-blue-200'
+                                    : 'bg-blue-50/90 border-blue-300 text-blue-700 shadow-sm'
                                 : dark
-                                    ? 'bg-slate-900 border-slate-800 text-slate-200 hover:border-slate-700'
-                                    : 'bg-white border-slate-200 text-slate-800 hover:border-blue-300 shadow-sm'
+                                    ? 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-100'
+                                    : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-800 shadow-sm'
                     }`}
                 >
-                    <span className="flex items-center gap-2 min-w-0">
-                        <i className={`fas fa-layer-group text-[11px] shrink-0 ${isFiltered ? 'text-white' : 'text-blue-500'}`}></i>
-                        <span className="truncate">{activeSummary.label}</span>
+                    <i className={`fas fa-layer-group text-xs shrink-0 ${!isAllSelected || open ? 'text-blue-500' : 'opacity-65'}`}></i>
+                    <span className="truncate">{triggerMeta.label}</span>
+                    <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black tabular-nums leading-none shrink-0 ${
+                        !isAllSelected || open
+                            ? 'bg-blue-600 text-white'
+                            : dark ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-600'
+                    }`}>
+                        {triggerMeta.count}
                     </span>
-                    <span className="flex items-center gap-1.5 shrink-0">
-                        <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black tabular-nums leading-none ${
-                            isFiltered
-                                ? 'bg-white/25 text-white'
-                                : dark ? 'bg-slate-800 text-blue-400' : 'bg-blue-50 text-blue-600'
-                        }`}>
-                            {activeSummary.count}
-                        </span>
-                        <i className={`fas fa-chevron-down text-[10px] transition-transform duration-200 ${open ? 'rotate-180' : ''} ${isFiltered ? 'text-white/90' : 'opacity-55'}`}></i>
-                    </span>
+                    <i className={`fas fa-chevron-down text-[10px] opacity-60 transition-transform duration-200 shrink-0 ${open ? 'rotate-180' : ''}`}></i>
                 </button>
 
-                {/* Interactive Partner-Shop Category Popover */}
                 {open && (
                     <div
                         role="menu"
-                        className={`absolute left-0 mt-2 w-[300px] sm:w-[348px] max-w-[calc(100vw-1.5rem)] rounded-2xl sm:rounded-3xl border shadow-2xl overflow-hidden z-[90] animate-fade-up ${
+                        className={`absolute left-0 mt-2 w-[305px] sm:w-[360px] max-w-[calc(100vw-1.5rem)] rounded-2xl sm:rounded-3xl border shadow-2xl overflow-hidden z-[110] animate-fade-up ${
                             dark
                                 ? 'bg-slate-900 border-slate-700 text-slate-100'
                                 : 'bg-white border-slate-200 text-slate-900'
                         }`}
                     >
-                        {/* Partner Shop Live Summary Header */}
-                        <div className={`px-3.5 py-3 border-b space-y-2 ${
-                            dark ? 'bg-slate-950/80 border-slate-800' : 'bg-slate-50/90 border-slate-200/80'
+                        {/* Partner Shop Live Calculation Header */}
+                        <div className={`p-3.5 border-b space-y-2 ${
+                            dark ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50/90 border-slate-200/80'
                         }`}>
-                            <div className="space-y-1">
-                                <div className="flex items-center justify-between gap-2">
-                                    <span className="text-[10px] font-black uppercase tracking-wider opacity-65 flex items-center gap-1.5 min-w-0">
-                                        <i className="fas fa-store text-emerald-500 shrink-0"></i>
-                                        <span className="truncate">{activeShop?.name || 'Partner Shop'}</span>
-                                    </span>
-                                    <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-black tabular-nums shrink-0 ${
-                                        dark ? 'bg-emerald-500/20 text-emerald-300' : 'bg-emerald-100 text-emerald-700'
-                                    }`}>
-                                        {groups.totalUnits} In Stock
+                            <div className="flex items-center justify-between gap-2">
+                                <div className="min-w-0 flex items-center gap-1.5">
+                                    <i className="fas fa-store text-emerald-500 text-xs shrink-0"></i>
+                                    <span className="text-xs font-black truncate">
+                                        {activeShop?.name || 'Partner Shop'}
                                     </span>
                                 </div>
-                                <div className="flex items-center justify-between gap-2 text-[10.5px] font-bold opacity-75">
-                                    <span>{groups.mainCategoryCount} Main • {groups.subCategoryCount} Sub-Categories</span>
-                                    <span className="tabular-nums text-blue-600 dark:text-blue-400">{groups.totalCount} SKUs</span>
-                                </div>
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-black tabular-nums shrink-0 ${
+                                    totalCount > 0
+                                        ? dark ? 'bg-emerald-500/20 text-emerald-300' : 'bg-emerald-100 text-emerald-700'
+                                        : dark ? 'bg-amber-500/20 text-amber-300' : 'bg-amber-100 text-amber-800'
+                                }`}>
+                                    {khrFmt.format(totalUnits)} In Stock
+                                </span>
                             </div>
 
-                            {/* Phase 3: Quick In-Dropdown Category & Sub-Category Search */}
-                            {hasCategorySearchInput && (
-                                <div className="relative">
-                                    <i className="fas fa-magnifying-glass absolute left-2.5 top-1/2 -translate-y-1/2 text-[10px] opacity-50 pointer-events-none"></i>
+                            <div className="flex items-center justify-between gap-2 text-[10.5px] opacity-70 font-semibold">
+                                <span>{mainCategoryCount} Main • {subCategoryCount} Sub-Categories</span>
+                                <span className="tabular-nums font-bold">{totalCount} SKUs</span>
+                            </div>
+
+                            {totalCount > 0 && (
+                                <div className="relative pt-0.5">
+                                    <i className="fas fa-search absolute left-3 top-1/2 -translate-y-1/2 text-[10.5px] opacity-50 pointer-events-none"></i>
                                     <input
                                         type="text"
-                                        value={categorySearch}
-                                        onChange={e => setCategorySearch(e.target.value)}
+                                        value={catSearch}
+                                        onChange={e => setCatSearch(e.target.value)}
                                         placeholder="Filter categories or sub-categories..."
-                                        aria-label="Filter categories"
-                                        className={`w-full min-h-[34px] pl-7 ${categorySearch ? 'pr-7' : 'pr-2.5'} py-1.5 rounded-xl border text-[11px] font-semibold outline-none focus:ring-2 focus:ring-blue-500 transition ${
+                                        className={`w-full min-h-[36px] pl-8 ${catSearch ? 'pr-7' : 'pr-3'} py-1.5 rounded-xl border text-xs outline-none focus:ring-2 focus:ring-blue-500 ${
                                             dark
                                                 ? 'bg-slate-900 border-slate-700 text-slate-100 placeholder:text-slate-500'
                                                 : 'bg-white border-slate-200 text-slate-900 placeholder:text-slate-400'
                                         }`}
                                     />
-                                    {categorySearch && (
+                                    {catSearch && (
                                         <button
                                             type="button"
-                                            onClick={() => setCategorySearch('')}
-                                            aria-label="Clear category search"
-                                            className="absolute right-1.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full hover:bg-slate-500/15 flex items-center justify-center text-[10px] opacity-65 hover:opacity-100 transition"
+                                            onClick={() => setCatSearch('')}
+                                            aria-label="Clear category filter"
+                                            className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full hover:bg-slate-500/15 flex items-center justify-center text-[10px] opacity-65"
                                         >
                                             <i className="fas fa-times"></i>
                                         </button>
@@ -3782,118 +4413,105 @@
                             )}
                         </div>
 
-                        {/* Category List Body */}
-                        <div className="p-2.5 max-h-[340px] overflow-y-auto space-y-2">
-                            {groups.totalCount === 0 ? (
-                                <div className={`p-5 rounded-2xl border text-center space-y-2 ${
-                                    dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'
+                        {/* Categories Body */}
+                        <div className="p-2.5 max-h-[320px] overflow-y-auto space-y-1.5">
+                            {totalCount === 0 ? (
+                                <div className={`p-5 rounded-2xl border text-center space-y-2.5 text-xs ${
+                                    dark ? 'bg-slate-950 border-slate-800 text-slate-300' : 'bg-slate-50 border-slate-200 text-slate-600'
                                 }`}>
-                                    <i className="fas fa-boxes-stacked text-lg opacity-45"></i>
-                                    <div className="text-xs font-black">No in-stock categories here</div>
-                                    <p className="text-[11px] opacity-65 leading-snug">
-                                        {activeShop?.name || 'This shop'} currently has no available B2C items.
+                                    <i className="fas fa-box-open text-lg opacity-50"></i>
+                                    <div className="font-black">No In-Stock Categories Here</div>
+                                    <p className="text-[11px] opacity-70">
+                                        {activeShop?.name || 'This partner shop'} has no available B2C items right now.
                                     </p>
                                     {typeof onOpenShopModal === 'function' && (
                                         <button
                                             type="button"
                                             onClick={() => { setOpen(false); onOpenShopModal(); }}
-                                            className="mt-1 min-h-[34px] px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 shadow-xs transition"
+                                            className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 transition"
                                         >
                                             <i className="fas fa-store text-[10px]"></i>
                                             <span>Switch Partner Shop</span>
                                         </button>
                                     )}
                                 </div>
-                            ) : noSearchMatches ? (
-                                <div className={`p-5 rounded-2xl border text-center space-y-2 ${
-                                    dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'
-                                }`}>
-                                    <i className="fas fa-filter-circle-xmark text-lg opacity-45"></i>
-                                    <div className="text-xs font-black">No matching categories</div>
-                                    <p className="text-[11px] opacity-65 leading-snug">
-                                        Nothing matches "{categorySearch.trim()}" at {activeShop?.name || 'this shop'}.
-                                    </p>
-                                    <button
-                                        type="button"
-                                        onClick={() => setCategorySearch('')}
-                                        className="min-h-[32px] px-3 py-1 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-extrabold transition"
-                                    >
-                                        Clear Search
-                                    </button>
-                                </div>
                             ) : (
                                 <>
-                                    {/* All / General Reset Option */}
-                                    {!categorySearch.trim() && (
+                                    {/* All / General Reset Row */}
+                                    {!normalizedQuery && (
                                         <button
                                             type="button"
                                             role="menuitem"
                                             onClick={() => handlePick('all')}
-                                            className={`w-full px-3 py-2.5 rounded-2xl border text-left text-xs font-extrabold flex items-center justify-between gap-2 transition ${
-                                                !isFiltered
+                                            className={`w-full px-3 py-2.5 rounded-2xl border text-left flex items-center justify-between gap-2 transition ${
+                                                isAllSelected
                                                     ? 'bg-blue-600 border-blue-600 text-white shadow-sm'
                                                     : dark
                                                         ? 'bg-slate-950/70 border-slate-800 hover:border-slate-700 text-slate-200'
                                                         : 'bg-slate-50 border-slate-200/80 hover:border-blue-300 text-slate-800'
                                             }`}
                                         >
-                                            <span className="flex items-center gap-2 min-w-0">
-                                                <i className={`fas fa-border-all text-[11px] ${!isFiltered ? 'text-white' : 'text-blue-500'}`}></i>
-                                                <span className="truncate">All / General</span>
+                                            <span className="text-xs font-black flex items-center gap-2">
+                                                <i className="fas fa-border-all text-[11px]"></i>
+                                                <span>All / General</span>
                                             </span>
-                                            <span className="flex items-center gap-1.5 shrink-0">
-                                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-black tabular-nums ${
-                                                    !isFiltered ? 'bg-white/25 text-white' : dark ? 'bg-slate-800 text-slate-300' : 'bg-white text-slate-700 border border-slate-200'
-                                                }`}>
-                                                    {groups.totalCount}
-                                                </span>
-                                                {!isFiltered && <i className="fas fa-check text-[10px]"></i>}
+                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-black tabular-nums ${
+                                                isAllSelected ? 'bg-white/20 text-white' : dark ? 'bg-slate-800 text-slate-300' : 'bg-white text-slate-700 border border-slate-200'
+                                            }`}>
+                                                {totalCount} SKUs
                                             </span>
                                         </button>
                                     )}
 
-                                    {/* General Uncategorized Sub-Categories (if any) */}
-                                    {filteredCategories.generalSubList.length > 0 && (
-                                        <div className="px-1 flex flex-wrap gap-1.5">
-                                            {filteredCategories.generalSubList.map(sub => {
-                                                const activeSub = selectedCategory === 'All' && selectedSubCategory === sub.value;
+                                    {/* General Sub-Categories (if any) */}
+                                    {filteredGeneralSubs.length > 0 && (
+                                        <div className="px-1 py-1 flex flex-wrap gap-1.5">
+                                            {filteredGeneralSubs.map(sub => {
+                                                const active = selectedCategory === 'All' && selectedSubCategory === sub.value;
                                                 return (
                                                     <button
-                                                        key={`gen_${sub.value}`}
+                                                        key={sub.value}
                                                         type="button"
-                                                        role="menuitem"
                                                         onClick={() => handlePick(`sub::All::${sub.value}`)}
-                                                        className={`px-2.5 py-1 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1.5 transition ${
-                                                            activeSub
-                                                                ? 'bg-blue-600 border-blue-600 text-white shadow-xs'
+                                                        className={`px-2.5 py-1 rounded-xl border text-[11px] font-bold transition ${
+                                                            active
+                                                                ? 'bg-blue-600 border-blue-600 text-white'
                                                                 : dark
                                                                     ? 'bg-slate-950 border-slate-800 hover:border-blue-500/60 text-slate-300'
                                                                     : 'bg-slate-50 border-slate-200 hover:border-blue-400 text-slate-700'
                                                         }`}
                                                     >
-                                                        <span>{sub.label}</span>
-                                                        <span className={`text-[10px] font-black tabular-nums ${activeSub ? 'text-white/90' : 'opacity-65'}`}>
-                                                            ({sub.count})
-                                                        </span>
+                                                        {sub.label} <span className="opacity-70 tabular-nums">({sub.count})</span>
                                                     </button>
                                                 );
                                             })}
                                         </div>
                                     )}
 
-                                    {/* Main Category Groups + Nested Sub-Category Chips */}
-                                    <div className="space-y-1.5">
-                                        {filteredCategories.mainGroups.map(group => {
+                                    {/* Main Categories + Nested Sub-Category Chips */}
+                                    {filteredMainGroups.length === 0 && filteredGeneralSubs.length === 0 ? (
+                                        <div className="p-5 text-center space-y-2 text-xs opacity-70">
+                                            <div>No categories match &quot;{catSearch}&quot;</div>
+                                            <button
+                                                type="button"
+                                                onClick={() => setCatSearch('')}
+                                                className="px-3 py-1 rounded-xl bg-blue-600/15 text-blue-600 dark:text-blue-400 font-extrabold text-[11px]"
+                                            >
+                                                Clear Filter
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        filteredMainGroups.map(group => {
                                             const isMainSelected = selectedCategory === group.value && selectedSubCategory === 'All';
-                                            const isGroupActive = selectedCategory === group.value;
+                                            const hasActiveSub = selectedCategory === group.value && selectedSubCategory !== 'All';
                                             return (
                                                 <div
                                                     key={group.value}
-                                                    className={`rounded-2xl border p-1.5 space-y-1.5 transition ${
-                                                        isGroupActive
+                                                    className={`rounded-2xl border p-2 space-y-2 transition ${
+                                                        isMainSelected || hasActiveSub
                                                             ? dark
-                                                                ? 'bg-blue-950/30 border-blue-500/50'
-                                                                : 'bg-blue-50/70 border-blue-300'
+                                                                ? 'bg-blue-600/15 border-blue-500/60'
+                                                                : 'bg-blue-50/80 border-blue-300'
                                                             : dark
                                                                 ? 'bg-slate-950/60 border-slate-800'
                                                                 : 'bg-slate-50/70 border-slate-200/80'
@@ -3903,23 +4521,21 @@
                                                         type="button"
                                                         role="menuitem"
                                                         onClick={() => handlePick(`main::${group.value}`)}
-                                                        className={`w-full px-2.5 py-1.5 rounded-xl text-left text-xs font-extrabold flex items-center justify-between gap-2 transition ${
-                                                            isMainSelected
-                                                                ? 'bg-blue-600 text-white shadow-xs'
-                                                                : dark
-                                                                    ? 'hover:bg-slate-800/80 text-slate-100'
-                                                                    : 'hover:bg-white text-slate-800'
-                                                        }`}
+                                                        className="w-full px-1.5 py-0.5 text-left flex items-center justify-between gap-2"
                                                     >
-                                                        <span className="truncate">{group.label}</span>
+                                                        <span className={`text-xs font-black truncate ${
+                                                            isMainSelected ? 'text-blue-600 dark:text-blue-300' : ''
+                                                        }`}>
+                                                            {group.label}
+                                                        </span>
                                                         <span className="flex items-center gap-1.5 shrink-0">
-                                                            <span className={`text-[10px] font-semibold tabular-nums ${isMainSelected ? 'text-white/80' : 'opacity-55'}`}>
-                                                                {group.units} pcs
+                                                            <span className="text-[10px] opacity-60 tabular-nums">
+                                                                {khrFmt.format(group.units)} qty
                                                             </span>
                                                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-black tabular-nums ${
                                                                 isMainSelected
-                                                                    ? 'bg-white/25 text-white'
-                                                                    : dark ? 'bg-slate-800 text-blue-400' : 'bg-white text-blue-600 border border-slate-200'
+                                                                    ? 'bg-blue-600 text-white'
+                                                                    : dark ? 'bg-slate-800 text-slate-200' : 'bg-white border border-slate-200 text-slate-700'
                                                             }`}>
                                                                 {group.count}
                                                             </span>
@@ -3927,27 +4543,23 @@
                                                     </button>
 
                                                     {group.subCategories.length > 0 && (
-                                                        <div className="flex flex-wrap gap-1 px-1.5 pb-1">
+                                                        <div className="flex flex-wrap gap-1.5 px-1">
                                                             {group.subCategories.map(sub => {
-                                                                const isSubSelected = selectedCategory === group.value && selectedSubCategory === sub.value;
+                                                                const isSubActive = selectedCategory === group.value && selectedSubCategory === sub.value;
                                                                 return (
                                                                     <button
-                                                                        key={`${group.value}__${sub.value}`}
+                                                                        key={sub.value}
                                                                         type="button"
-                                                                        role="menuitem"
                                                                         onClick={() => handlePick(`sub::${group.value}::${sub.value}`)}
-                                                                        className={`px-2.5 py-1 rounded-xl border text-[10.5px] font-bold inline-flex items-center gap-1 transition ${
-                                                                            isSubSelected
+                                                                        className={`px-2.5 py-1 rounded-xl border text-[10.5px] font-bold transition ${
+                                                                            isSubActive
                                                                                 ? 'bg-blue-600 border-blue-600 text-white shadow-xs'
                                                                                 : dark
                                                                                     ? 'bg-slate-900 border-slate-700 hover:border-blue-500/60 text-slate-300'
                                                                                     : 'bg-white border-slate-200 hover:border-blue-400 text-slate-700'
                                                                         }`}
                                                                     >
-                                                                        <span className="truncate max-w-[140px]">{sub.label}</span>
-                                                                        <span className={`text-[9.5px] font-black tabular-nums ${isSubSelected ? 'text-white/90' : 'opacity-60'}`}>
-                                                                            ({sub.count})
-                                                                        </span>
+                                                                        {sub.label} <span className="opacity-70 tabular-nums">({sub.count})</span>
                                                                     </button>
                                                                 );
                                                             })}
@@ -3955,13 +4567,279 @@
                                                     )}
                                                 </div>
                                             );
-                                        })}
-                                    </div>
+                                        })
+                                    )}
                                 </>
                             )}
                         </div>
                     </div>
                 )}
+            </div>
+        );
+    });
+
+    // Phase 2: Lightweight Vector Rat Mascot SVG (Idle / Listening / Searching / Found)
+    const RatMascotSVG = memo(({ mood = 'idle', className = 'w-14 h-14' }) => {
+        const isExcited = mood === 'searching' || mood === 'listening';
+        const isFound = mood === 'found';
+        return (
+            <svg
+                viewBox="0 0 84 84"
+                fill="none"
+                xmlns="http://www.w3.org/2000/svg"
+                className={`${className} select-none overflow-visible ${isExcited ? 'rat-active' : 'rat-idle'}`}
+                aria-hidden="true"
+            >
+                <defs>
+                    <linearGradient id="ratFurGrad" x1="18" y1="16" x2="66" y2="72" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stopColor="#E2E8F0" />
+                        <stop offset="55%" stopColor="#CBD5E1" />
+                        <stop offset="100%" stopColor="#94A3B8" />
+                    </linearGradient>
+                    <linearGradient id="ratBellyGrad" x1="40" y1="46" x2="40" y2="72" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stopColor="#FFFFFF" />
+                        <stop offset="100%" stopColor="#F1F5F9" />
+                    </linearGradient>
+                    <linearGradient id="ratAiBadgeGrad" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0%" stopColor="#2563EB" />
+                        <stop offset="100%" stopColor="#06B6D4" />
+                    </linearGradient>
+                </defs>
+
+                {/* Ground Shadow */}
+                <ellipse cx="40" cy="76" rx="20" ry="4" fill="#0F172A" fillOpacity="0.16" />
+
+                {/* Wagging Pink Tail */}
+                <g className="rat-tail">
+                    <path
+                        d="M58 62 C70 60, 76 50, 71 42 C68 37, 74 34, 77 37"
+                        stroke="#F472B6"
+                        strokeWidth="4.2"
+                        strokeLinecap="round"
+                        fill="none"
+                    />
+                </g>
+
+                {/* Round Ears (Left & Right with Periodic Twitch) */}
+                <g className="rat-ear-left">
+                    <circle cx="23" cy="24" r="11.5" fill="url(#ratFurGrad)" stroke="#64748B" strokeWidth="1.5" />
+                    <circle cx="23.5" cy="24.5" r="6.8" fill="#FDA4AF" />
+                </g>
+                <g className="rat-ear-right">
+                    <circle cx="57" cy="24" r="11.5" fill="url(#ratFurGrad)" stroke="#64748B" strokeWidth="1.5" />
+                    <circle cx="56.5" cy="24.5" r="6.8" fill="#FDA4AF" />
+                </g>
+
+                {/* Body */}
+                <ellipse cx="40" cy="59" rx="18" ry="15" fill="url(#ratFurGrad)" stroke="#64748B" strokeWidth="1.5" />
+                <ellipse cx="40" cy="61" rx="11.5" ry="10.5" fill="url(#ratBellyGrad)" />
+
+                {/* Head */}
+                <ellipse cx="40" cy="40" rx="19" ry="16" fill="url(#ratFurGrad)" stroke="#64748B" strokeWidth="1.5" />
+
+                {/* Cute Cheek Blush */}
+                <ellipse cx="27" cy="45" rx="3.4" ry="2" fill="#FDA4AF" fillOpacity="0.65" />
+                <ellipse cx="53" cy="45" rx="3.4" ry="2" fill="#FDA4AF" fillOpacity="0.65" />
+
+                {/* Whiskers */}
+                <g stroke="#64748B" strokeWidth="1.25" strokeLinecap="round" opacity="0.75">
+                    <line x1="15" y1="43" x2="25" y2="44.5" />
+                    <line x1="14" y1="47.5" x2="24.5" y2="47.5" />
+                    <line x1="65" y1="43" x2="55" y2="44.5" />
+                    <line x1="66" y1="47.5" x2="55.5" y2="47.5" />
+                </g>
+
+                {/* Blinking Expressive Eyes */}
+                <g className="rat-eyes">
+                    {isFound ? (
+                        <>
+                            <path d="M29.5 40 Q33 36 36.5 40" stroke="#0F172A" strokeWidth="2.4" strokeLinecap="round" fill="none" />
+                            <path d="M43.5 40 Q47 36 50.5 40" stroke="#0F172A" strokeWidth="2.4" strokeLinecap="round" fill="none" />
+                        </>
+                    ) : (
+                        <>
+                            <circle cx="33" cy="39.5" r="3.4" fill="#0F172A" />
+                            <circle cx="34.1" cy="38.2" r="1.2" fill="#FFFFFF" />
+                            <circle cx="47" cy="39.5" r="3.4" fill="#0F172A" />
+                            <circle cx="48.1" cy="38.2" r="1.2" fill="#FFFFFF" />
+                        </>
+                    )}
+                </g>
+
+                {/* Sniffing Pink Nose + Friendly Smile */}
+                <g className="rat-nose">
+                    <ellipse cx="40" cy="46.2" rx="3.4" ry="2.4" fill="#FB7185" />
+                    <circle cx="39" cy="45.5" r="0.8" fill="#FFE4E6" />
+                </g>
+                <path d="M36.5 50.2 Q40 53 43.5 50.2" stroke="#475569" strokeWidth="1.5" strokeLinecap="round" fill="none" />
+
+                {/* Tiny Paws */}
+                <ellipse cx="30" cy="60" rx="4.2" ry="3" fill="#FDA4AF" stroke="#64748B" strokeWidth="1.1" />
+                <ellipse cx="50" cy="60" rx="4.2" ry="3" fill="#FDA4AF" stroke="#64748B" strokeWidth="1.1" />
+
+                {/* Mini AI Magnifying Glass Held in Right Paw */}
+                <g transform={isExcited ? 'translate(52, 46) rotate(-14)' : 'translate(52, 48) rotate(-4)'}>
+                    <line x1="7.5" y1="8" x2="12.5" y2="13" stroke="#1E293B" strokeWidth="2.8" strokeLinecap="round" />
+                    <circle cx="4" cy="4" r="6.2" fill="#E0F2FE" stroke="url(#ratAiBadgeGrad)" strokeWidth="2.4" />
+                    <path d="M2 2.2 L3.8 1.2" stroke="#FFFFFF" strokeWidth="1.4" strokeLinecap="round" />
+                </g>
+
+                {/* AI Sparkle Star when Listening / Found */}
+                {(isExcited || isFound) && (
+                    <path
+                        d="M40 7 L41.8 11.5 L46.5 13 L41.8 14.5 L40 19 L38.2 14.5 L33.5 13 L38.2 11.5 Z"
+                        fill="#38BDF8"
+                    />
+                )}
+            </svg>
+        );
+    });
+
+    // Phase 2: Floating Standby Rat AI Assistant Dock (Safe Bottom-Left Placement)
+    const RatAIAssistantDock = memo(({
+        dark,
+        open,
+        onToggle,
+        onClose,
+        totalProductsCount = 0,
+        totalShopsCount = 0
+    }) => {
+        const [hovered, setHovered] = useState(false);
+        const [tipDismissed, setTipDismissed] = useState(false);
+        const dockRef = useRef(null);
+
+        useEffect(() => {
+            if (!open) return;
+            const handleEscape = (e) => {
+                if (e.key === 'Escape' && typeof onClose === 'function') onClose();
+            };
+            document.addEventListener('keydown', handleEscape);
+            return () => document.removeEventListener('keydown', handleEscape);
+        }, [open, onClose]);
+
+        const mood = open ? 'listening' : hovered ? 'listening' : 'idle';
+
+        return (
+            <div
+                ref={dockRef}
+                className="fixed left-3 sm:left-5 bottom-[74px] md:bottom-5 z-[55] flex flex-col items-start gap-2 pointer-events-none"
+            >
+                {/* Phase 2 Standby Wake-Up Card (Phase 3 will mount the full AI Search input & live results here) */}
+                {open && (
+                    <div
+                        role="dialog"
+                        aria-label="Rat AI Search Assistant"
+                        className={`pointer-events-auto w-[310px] sm:w-[360px] max-w-[calc(100vw-1.5rem)] rounded-3xl border shadow-2xl overflow-hidden animate-fade-up ${
+                            dark
+                                ? 'bg-slate-900/95 border-slate-700 text-slate-100 backdrop-blur-md'
+                                : 'bg-white/95 border-slate-200 text-slate-900 backdrop-blur-md'
+                        }`}
+                    >
+                        <div className="bg-gradient-to-r from-blue-600 via-indigo-600 to-cyan-600 text-white px-4 py-3 flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                                <div className="w-9 h-9 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                                    <RatMascotSVG mood="listening" className="w-8 h-8" />
+                                </div>
+                                <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                        <span className="font-black text-xs sm:text-sm truncate">Rat AI Assistant</span>
+                                        <span className="px-1.5 py-0.5 rounded-full bg-emerald-400/25 border border-emerald-300/40 text-emerald-100 text-[9px] font-black uppercase">
+                                            Standing By
+                                        </span>
+                                    </div>
+                                    <div className="text-[10.5px] text-white/85 truncate">
+                                        Ready across {totalShopsCount} shop{totalShopsCount === 1 ? '' : 's'} • {totalProductsCount} items
+                                    </div>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={onClose}
+                                aria-label="Close Rat AI Assistant"
+                                className="w-8 h-8 rounded-xl bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0 transition active:scale-95"
+                            >
+                                <i className="fas fa-times text-xs"></i>
+                            </button>
+                        </div>
+
+                        <div className="p-4 space-y-3 text-xs">
+                            <div className={`p-3 rounded-2xl border flex items-start gap-2.5 ${
+                                dark ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50 border-slate-200/90'
+                            }`}>
+                                <i className="fas fa-sparkles text-blue-500 mt-0.5 shrink-0"></i>
+                                <p className="leading-relaxed">
+                                    <strong>Squeak! I&apos;m awake and standing by.</strong> In <strong>Phase 3</strong>, my interactive search box will appear right here so you can type any product, price, or shop name!
+                                </p>
+                            </div>
+                            <div className="flex items-center justify-between text-[10.5px] opacity-65 px-1">
+                                <span><i className="fas fa-bolt text-emerald-500 mr-1"></i>0 Extra Firebase Reads</span>
+                                <span>Instant Local AI Engine</span>
+                            </div>
+                        </div>
+                    </div>
+                )}
+
+                {/* Standby Speech Bubble Hint (when closed) */}
+                {!open && !tipDismissed && (
+                    <div
+                        className={`pointer-events-auto ml-1 px-3 py-1.5 rounded-2xl rounded-bl-sm border shadow-lg text-[11px] font-extrabold flex items-center gap-2 animate-fade-up ${
+                            dark
+                                ? 'bg-slate-900/95 border-slate-700 text-slate-100'
+                                : 'bg-white/95 border-slate-200 text-slate-800'
+                        }`}
+                    >
+                        <button
+                            type="button"
+                            onClick={onToggle}
+                            className="flex items-center gap-1.5 text-left hover:text-blue-600 dark:hover:text-blue-400 transition"
+                        >
+                            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
+                            <span>Ask me to find products or shops!</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setTipDismissed(true)}
+                            aria-label="Hide assistant hint"
+                            className="opacity-45 hover:opacity-100 pl-0.5 transition"
+                        >
+                            <i className="fas fa-times text-[9px]"></i>
+                        </button>
+                    </div>
+                )}
+
+                {/* Clickable Animated Rat Mascot Trigger */}
+                <button
+                    type="button"
+                    onClick={onToggle}
+                    onMouseEnter={() => setHovered(true)}
+                    onMouseLeave={() => setHovered(false)}
+                    aria-expanded={open}
+                    aria-label={open ? 'Close Rat AI Search Assistant' : 'Open Rat AI Search Assistant'}
+                    title="Click Rat AI Assistant to search products & available shops"
+                    className={`pointer-events-auto group relative flex items-center gap-1.5 pl-1.5 pr-3 py-1 rounded-full border-2 shadow-xl transition-all duration-200 active:scale-95 ${
+                        open
+                            ? 'bg-gradient-to-r from-blue-600 to-indigo-600 border-white/80 text-white shadow-blue-600/35'
+                            : dark
+                                ? 'bg-slate-900/95 hover:bg-slate-800 border-blue-500/60 hover:border-cyan-400 text-slate-100 shadow-black/40'
+                                : 'bg-white/95 hover:bg-blue-50/95 border-blue-500/70 hover:border-blue-600 text-slate-900 shadow-blue-900/15'
+                    }`}
+                >
+                    <span className="relative flex items-center justify-center w-12 h-12 sm:w-13 sm:h-13 shrink-0 -my-1.5">
+                        <RatMascotSVG mood={mood} className="w-12 h-12 sm:w-13 sm:h-13 drop-shadow-sm" />
+                        <span className="absolute top-1 right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900"></span>
+                    </span>
+                    <div className="text-left leading-tight pr-0.5">
+                        <div className={`text-[9px] font-black uppercase tracking-wider flex items-center gap-1 ${
+                            open ? 'text-cyan-200' : 'text-blue-600 dark:text-cyan-400'
+                        }`}>
+                            <i className="fas fa-wand-magic-sparkles text-[8.5px]"></i>
+                            <span>AI Search</span>
+                        </div>
+                        <div className="text-[11px] font-black whitespace-nowrap">
+                            {open ? 'Listening...' : 'Ask Rat'}
+                        </div>
+                    </div>
+                </button>
             </div>
         );
     });
@@ -9759,6 +10637,7 @@
         const [showCheckoutModal, setShowCheckoutModal] = useState(false);
         const [showShopModal, setShowShopModal] = useState(false);
         const [shopModalFromLocationDecline, setShopModalFromLocationDecline] = useState(false);
+        const [ratAssistantOpen, setRatAssistantOpen] = useState(false);
         const [showInstallModal, setShowInstallModal] = useState(false);
         const [installingApp, setInstallingApp] = useState(false);
         const [pwaState, setPwaState] = useState(() => window.SolarisB2CPWAManager?.getState() || { isInstalled: false });
@@ -15095,6 +15974,18 @@
                             )}
                         </div>
                     </div>
+                )}
+
+                {/* Phase 2: Power AI Rat Assistant Mascot Standing By (Safe Bottom-Left Dock) */}
+                {isStorefront && !showCheckoutModal && !showStaffLoginModal && !completedOrderTicket && (
+                    <RatAIAssistantDock
+                        dark={dark}
+                        open={ratAssistantOpen}
+                        onToggle={() => setRatAssistantOpen(v => !v)}
+                        onClose={() => setRatAssistantOpen(false)}
+                        totalProductsCount={products.filter(p => p && p.b2c === true && p.b2cPublished !== false).length}
+                        totalShopsCount={evaluatedShops.length}
+                    />
                 )}
 
                 {/* Product Quick View Modal */}
