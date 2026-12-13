@@ -4877,6 +4877,7 @@
             if (!open) {
                 stopVoiceCapture();
                 setVoiceError('');
+                setExpandedShopProdIds(new Set());
                 return;
             }
             const focusTimer = setTimeout(() => {
@@ -4903,6 +4904,10 @@
         // Run Power AI Search ONLY when the Rat dialog is open AND the customer has typed/spoken a query (0 CPU on standby, 0 extra Firebase reads)
         const trimmedDebouncedQuery = debouncedQuery.trim();
         const hasActiveQuery = trimmedDebouncedQuery.length > 0;
+
+        useEffect(() => {
+            setExpandedShopProdIds(prev => (prev.size > 0 ? new Set() : prev));
+        }, [trimmedDebouncedQuery]);
 
         const aiResult = useMemo(() => {
             if (!open || !hasActiveQuery) return null;
@@ -5453,12 +5458,16 @@
                                                                         const distTxt = (entry.distanceKm !== null && entry.distanceKm !== undefined && isFinite(entry.distanceKm))
                                                                             ? ` • ${formatDistanceKm(entry.distanceKm)}`
                                                                             : '';
+                                                                        const priceDiffTxt = (Number(entry.unitPrice) > 0 && Number(entry.unitPrice) !== Number(item.unitPrice))
+                                                                            ? ` • ${formatKHR(entry.unitPrice)}`
+                                                                            : '';
                                                                         return (
                                                                             <button
                                                                                 key={`${p.id}_${entry.shop.id}`}
                                                                                 type="button"
                                                                                 onClick={() => handleSelectProductAtShop(entry.shop, entry.isActive)}
-                                                                                title={`Tap to attach ${entry.shop.name} (${entry.qty} in stock${distTxt}) and display ${p.name}`}
+                                                                                aria-label={`Attach ${entry.shop.name} with ${entry.qty} in stock and display ${p.name}`}
+                                                                                title={`Tap to attach ${entry.shop.name} (${entry.qty} in stock${distTxt}${priceDiffTxt}) and display ${p.name}`}
                                                                                 className={`min-h-[28px] px-2.5 py-1 rounded-xl border text-[10.5px] font-bold inline-flex items-center gap-1.5 max-w-full transition active:scale-95 ${
                                                                                     entry.isActive
                                                                                         ? dark
@@ -12512,8 +12521,9 @@
             };
         }, [activeShop?.id]);
 
-        const handleSelectBranch = useCallback((shop) => {
-            if (!shop?.id) return;
+        const handleSelectBranch = useCallback((shop, opts = {}) => {
+            if (!shop?.id) return { switched: false, removedCount: 0, clampedCount: 0 };
+            const silent = Boolean(opts && opts.silent);
             const t0 = performance.now();
             userManuallySelectedShopRef.current = true;
             setSelectedShopId(shop.id);
@@ -12521,35 +12531,86 @@
             setShowShopModal(false);
             setShopModalFromLocationDecline(false);
 
-            // Phase 1 (Fix B3): Reconcile cart stock & branch pricing immediately on branch switch
+            // Phase 3A: Pure synchronous cart stock & branch pricing reconciliation (React 18 safe)
             let removedCount = 0;
             let clampedCount = 0;
-            setCart(prevCart => {
-                if (!Array.isArray(prevCart) || prevCart.length === 0) return prevCart;
+            if (Array.isArray(cart) && cart.length > 0) {
                 const nextCart = [];
-                prevCart.forEach(item => {
+                let changed = false;
+                cart.forEach(item => {
                     const prod = productsById.get(item.productId);
                     const avail = prod ? computeSellableQty(prod, shop.id, activeReservationMap) : 0;
                     const livePrice = prod ? getShopPrice(prod, shop.id) : item.unitPrice;
                     if (avail <= 0) {
                         removedCount += 1;
+                        changed = true;
                     } else if (item.quantity > avail) {
                         clampedCount += 1;
+                        changed = true;
                         nextCart.push({ ...item, quantity: avail, unitPrice: livePrice });
                     } else {
+                        if (livePrice !== item.unitPrice) changed = true;
                         nextCart.push({ ...item, unitPrice: livePrice });
                     }
                 });
-                return nextCart;
-            });
+                if (changed) setCart(nextCart);
+            }
 
             SolarisPerfTelemetry.markBranchSwitch(performance.now() - t0, shop.name || shop.id);
-            if (removedCount > 0 || clampedCount > 0) {
-                showToast(`Switched to ${shop.name} — cart adjusted for live branch stock.`, 'info');
-            } else {
-                showToast(`Switched branch to ${shop.name}.`, 'success');
+            if (!silent) {
+                if (removedCount > 0 || clampedCount > 0) {
+                    showToast(`Switched to ${shop.name} — cart adjusted for live branch stock.`, 'info');
+                } else {
+                    showToast(`Switched branch to ${shop.name}.`, 'success');
+                }
             }
-        }, [productsById, activeReservationMap, showToast]);
+            return { switched: true, removedCount, clampedCount };
+        }, [cart, productsById, activeReservationMap, showToast]);
+
+        // Phase 3A + 3B + 3C: Unified Rat AI Shop-Attach & Storefront Catalog Focus Handler (0 extra Firebase reads)
+        const handleAttachShopAndDisplayProduct = useCallback((targetShop, prod) => {
+            if (!prod) return;
+            const resolvedShop = targetShop?.id ? targetShop : activeShop;
+            const isSwitchingBranch = Boolean(resolvedShop?.id && resolvedShop.id !== activeShop?.id);
+
+            let branchResult = { removedCount: 0, clampedCount: 0 };
+            if (isSwitchingBranch) {
+                branchResult = handleSelectBranch(resolvedShop, { silent: true }) || branchResult;
+            }
+
+            // Phase 3B: Clear restrictive category filters & focus the storefront catalog on the selected product
+            setSelectedCategory('All');
+            setSelectedSubCategory('All');
+            setSearchQuery(String(prod.name || '').trim());
+            setRatAssistantOpen(false);
+            setActiveView('store');
+            setMobileStoreTab('catalog');
+            setQuickViewProduct(prod);
+
+            try {
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            } catch (e) {}
+
+            if (resolvedShop?.id) {
+                const liveQty = computeSellableQty(prod, resolvedShop.id, activeReservationMap);
+                const cartAdjustedNote = (branchResult.removedCount > 0 || branchResult.clampedCount > 0)
+                    ? ' • Cart adjusted for branch stock.'
+                    : '';
+
+                if (liveQty <= 0) {
+                    showToast(
+                        isSwitchingBranch
+                            ? `Attached ${resolvedShop.name} — ${prod.name} just went out of stock.${cartAdjustedNote}`
+                            : `${prod.name} just went out of stock at ${resolvedShop.name}.`,
+                        'info'
+                    );
+                } else if (isSwitchingBranch) {
+                    showToast(`Attached ${resolvedShop.name} (${liveQty} in stock) — showing ${prod.name}.${cartAdjustedNote}`, 'success');
+                } else {
+                    showToast(`Showing ${prod.name} (${liveQty} in stock) at ${resolvedShop.name}.`, 'info');
+                }
+            }
+        }, [activeShop, activeReservationMap, handleSelectBranch, showToast]);
 
         useEffect(() => {
             if (cart.length === 0) return;
@@ -12595,6 +12656,14 @@
             return count;
         }, [products]);
 
+        const b2cPublishedProductsCount = useMemo(() => {
+            let count = 0;
+            for (let i = 0; i < products.length; i++) {
+                const p = products[i];
+                if (p && p.b2c === true && p.b2cPublished !== false) count += 1;
+            }
+            return count;
+        }, [products]);
         const hiddenNonB2cCount = Math.max(0, products.length - b2cCatalogCount);
 
         useEffect(() => {
@@ -16044,21 +16113,14 @@
                         activeShopId={activeShop?.id || ''}
                         reservationMap={activeReservationMap}
                         exchangeRate={exchangeRate}
-                        totalProductsCount={products.filter(p => p && p.b2c === true && p.b2cPublished !== false).length}
+                        totalProductsCount={b2cPublishedProductsCount}
                         totalShopsCount={evaluatedShops.length}
                         customerCoords={customerCoords}
                         cartQtyByProductId={cartQtyByProductId}
                         onSelectShop={handleSelectBranch}
                         onAddToCart={addToCart}
-                        onQuickViewProduct={(prod) => {
-                            setRatAssistantOpen(false);
-                            setQuickViewProduct(prod);
-                        }}
-                        onSwitchAndViewProduct={(shop, prod) => {
-                            if (shop) handleSelectBranch(shop);
-                            setRatAssistantOpen(false);
-                            setQuickViewProduct(prod);
-                        }}
+                        onQuickViewProduct={(prod) => handleAttachShopAndDisplayProduct(activeShop, prod)}
+                        onSwitchAndViewProduct={(shop, prod) => handleAttachShopAndDisplayProduct(shop, prod)}
                     />
                 )}
 
