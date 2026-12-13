@@ -16347,13 +16347,9 @@
 
                 {/* COMPACT FOOTER WITH POS BACK OFFICE ACCESS */}
                 <footer className={`w-full border-t py-4 px-4 sm:px-6 text-xs ${dark ? 'bg-slate-950 border-slate-800/80 text-slate-400' : 'bg-white/70 border-slate-200/80 text-slate-500'} ${isStorefront ? 'pb-20 md:pb-4' : ''}`}>
-                    <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                            <span className="font-extrabold truncate">{appName}</span>
-                            <span className="opacity-40">•</span>
-                            <span className="text-[11px] truncate">{activeShop?.name || 'Omnichannel B2C'}</span>
-                        </div>
-                        <div className="flex items-center gap-2">
+                    <div className="max-w-[1440px] mx-auto flex items-center justify-center text-center">
+                        <p className="text-[11px] sm:text-xs font-medium tracking-wide">
+                            Copyright 2027. Developed by{' '}
                             <button
                                 type="button"
                                 onClick={() => {
@@ -16364,12 +16360,12 @@
                                         setShowStaffLoginModal(true);
                                     }
                                 }}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-500/10 hover:bg-blue-600/15 hover:text-blue-600 dark:hover:text-blue-400 font-bold text-[11px] transition"
+                                aria-label="POS Back Office Sign In"
+                                className="inline-block py-1 px-0.5 font-extrabold text-slate-700 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 hover:underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 rounded transition cursor-pointer"
                             >
-                                <i className="fas fa-user-shield text-[10px]"></i>
-                                <span>{isPosLoggedIn ? 'POS Back Office' : 'Staff Login'}</span>
+                                Mr. Jelly
                             </button>
-                        </div>
+                        </p>
                     </div>
                 </footer>
 
