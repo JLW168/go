@@ -7098,12 +7098,57 @@
                 inMemoryAbaPayments: new Map(),
                 processedTrxIdsMemory: initialClaimedTrxSet,
                 activeKhqrIntents: new Map(),
+                _releasedIntentIds: new Map(),
+                _clientSessionId: '',
                 _claimingTrxIds: new Set(),
                 _subscribers: new Set(),
                 _firestoreUnsub: null,
                 _idleDisconnectTimer: null,
                 _lastDisplayBroadcastAt: 0,
                 lastPollTelemetry: { source: 'Ready', latencyMs: 0, checkedAt: 0 },
+
+                _getClientSessionId() {
+                    if (this._clientSessionId) return this._clientSessionId;
+                    const storageKey = 'solaris_khqr_tab_session_v1';
+                    try {
+                        let existing = sessionStorage.getItem(storageKey);
+                        if (!existing) {
+                            existing = `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
+                            sessionStorage.setItem(storageKey, existing);
+                        }
+                        this._clientSessionId = existing;
+                        return existing;
+                    } catch (e) {
+                        this._clientSessionId = `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
+                        return this._clientSessionId;
+                    }
+                },
+
+                _markIntentReleased(intentDocId) {
+                    const cleanId = String(intentDocId || '').trim();
+                    if (!cleanId) return 0;
+                    const nowMs = Date.now();
+                    this._releasedIntentIds.set(cleanId, nowMs);
+                    if (this._releasedIntentIds.size > 100) {
+                        const cutoff = nowMs - 10 * 60 * 1000;
+                        this._releasedIntentIds.forEach((ts, key) => {
+                            if (ts < cutoff) this._releasedIntentIds.delete(key);
+                        });
+                    }
+                    return nowMs;
+                },
+
+                _isIntentRecentlyReleased(intentDocId) {
+                    const cleanId = String(intentDocId || '').trim();
+                    if (!cleanId) return false;
+                    const ts = this._releasedIntentIds.get(cleanId);
+                    if (!ts) return false;
+                    if ((Date.now() - ts) > 10 * 60 * 1000) {
+                        this._releasedIntentIds.delete(cleanId);
+                        return false;
+                    }
+                    return true;
+                },
 
                 ingestPayment(rawDoc, source = 'Render Live SSE', notifyNow = true) {
                     const normalized = engine.normalizeIncomingPaymentRecord(rawDoc, source);
@@ -7283,13 +7328,37 @@
                     }
                 },
 
+                // Phase 3A: Single-tab local intent auto-sweep (ensures this tab holds at most 1 active KHQR intent)
+                sweepTabLocalIntents(excludeBillRef = '') {
+                    const excludeKey = String(excludeBillRef || '').trim();
+                    const sessionId = this._getClientSessionId();
+                    this.activeKhqrIntents.forEach((intent, key) => {
+                        if (key === excludeKey) return;
+                        if (!intent?.clientSessionId || String(intent.clientSessionId) === sessionId) {
+                            this.activeKhqrIntents.delete(key);
+                        }
+                    });
+                    const shared = readSharedIntentsFromStorage();
+                    let changed = false;
+                    Object.entries(shared).forEach(([key, intent]) => {
+                        if (key === excludeKey) return;
+                        if (intent && String(intent.clientSessionId || '') === sessionId) {
+                            delete shared[key];
+                            changed = true;
+                        }
+                    });
+                    if (changed) writeSharedIntentsToStorage(shared);
+                },
+
                 registerKhqrIntent(billRef, intent) {
                     if (!billRef) return;
                     const key = String(billRef);
+                    this.sweepTabLocalIntents(key);
                     const nowServerMs = engine.getServerNowMs();
                     const record = {
                         ...intent,
                         billRef: key,
+                        clientSessionId: this._getClientSessionId(),
                         expectedKhr: Math.round(Number(intent?.expectedKhr) || 0),
                         shopId: String(intent?.shopId || '').trim(),
                         updatedAt: Date.now()
@@ -7311,20 +7380,22 @@
                     }
                 },
 
-                // Phase 2A: Cloud Active-Intent Registry (b2c_khqr_intents) with Dual-Currency Safe Micro-Amount Offset
+                // Phase 2A + Phantom-Discount Fix Phase 1: Cloud Active-Intent Registry with Anti-Resurrection & Same-Session Guard
                 _makeCloudIntentDocId(shopId, billRef) {
                     const s = String(shopId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
                     const b = String(billRef || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
                     return `${s}__${b}`.slice(0, 120);
                 },
 
-                async reserveUniqueCloudIntent({ shopId = '', billRef = '', baseKhr = 0, exchangeRate = 4000, expiresAtMs = 0 } = {}) {
+                async reserveUniqueCloudIntent({ shopId = '', billRef = '', baseKhr = 0, exchangeRate = 4000, expiresAtMs = 0, isCancelled = null } = {}) {
                     const cleanShopId = String(shopId || '').trim();
                     const cleanBillRef = String(billRef || '').trim();
                     const cleanBaseKhr = Math.round(Number(baseKhr) || 0);
                     const rate = Math.max(100, Number(exchangeRate) || 4000);
                     const stepKhr = Math.max(10, Math.round(rate * 0.01));
                     const nowServerMs = engine.getServerNowMs();
+                    const reserveStartedAtMs = Date.now();
+                    const clientSessionId = this._getClientSessionId();
                     const safeExpiresAtMs = Number(expiresAtMs) > nowServerMs
                         ? Math.round(Number(expiresAtMs))
                         : (nowServerMs + 180000);
@@ -7345,16 +7416,23 @@
                     }
 
                     const intentDocId = this._makeCloudIntentDocId(cleanShopId, cleanBillRef);
+                    const wasAborted = () => {
+                        if (typeof isCancelled === 'function' && isCancelled()) return true;
+                        const releasedTs = this._releasedIntentIds.get(intentDocId) || 0;
+                        return releasedTs >= reserveStartedAtMs;
+                    };
 
                     try {
                         const usedKhrSet = new Set();
                         const usedUsdSet = new Set();
 
-                        // 1. Seed with any active local / cross-tab intents at the same branch
+                        // 1. Seed with active cross-tab intents at the same branch (ignore same-tab & recently released intents)
                         const shared = pruneSharedIntents(readSharedIntentsFromStorage(), nowServerMs);
                         Object.entries(shared).forEach(([key, intent]) => {
                             if (!intent || key === cleanBillRef) return;
                             if (String(intent.shopId || '').trim() !== cleanShopId) return;
+                            if (intent.clientSessionId && String(intent.clientSessionId) === clientSessionId) return;
+                            if (this._isIntentRecentlyReleased(this._makeCloudIntentDocId(cleanShopId, key))) return;
                             const khr = Math.round(Number(intent.expectedKhr) || 0);
                             if (khr > 0) {
                                 usedKhrSet.add(khr);
@@ -7368,12 +7446,29 @@
                             4500,
                             'Fetch Active KHQR Intents'
                         );
+
+                        if (wasAborted()) {
+                            return { ok: false, aborted: true, fallback: false, offsetKhr: 0, finalKhr: cleanBaseKhr, finalUsd: Number((cleanBaseKhr / rate).toFixed(2)), stepKhr, intentDocId };
+                        }
+
+                        const staleCloudDocs = [];
                         snap.docs.forEach((doc) => {
                             const d = doc.data() || {};
                             if (doc.id === intentDocId || String(d.billRef || '').trim() === cleanBillRef) return;
-                            if (d.status === 'released') return;
+                            const statusLower = String(d.status || '').trim().toLowerCase();
                             const exp = Number(d.expiresAtMs) || 0;
-                            if (exp > 0 && exp <= (nowServerMs - 5000)) return;
+                            const isExpired = exp <= 0 || exp <= (nowServerMs - 5000);
+                            const isSameTab = Boolean(d.clientSessionId && String(d.clientSessionId) === clientSessionId);
+
+                            // Phase 3B: Collect stale same-tab, expired, or released cloud intents for zero-extra-read sweep
+                            if (isSameTab || isExpired || statusLower !== 'active') {
+                                if (staleCloudDocs.length < 6) {
+                                    staleCloudDocs.push({ ref: doc.ref, id: doc.id, needsReleaseMark: statusLower === 'active' });
+                                }
+                                return;
+                            }
+                            if (this._isIntentRecentlyReleased(doc.id)) return;
+
                             const khr = Math.round(Number(d.expectedKhr) || 0);
                             if (khr > 0) {
                                 usedKhrSet.add(khr);
@@ -7381,6 +7476,26 @@
                                 usedUsdSet.add(usdVal.toFixed(2));
                             }
                         });
+
+                        // Fire-and-forget opportunistic sweep (0 extra reads, capped at 6 docs per checkout)
+                        if (staleCloudDocs.length > 0) {
+                            const sweepNowMs = Date.now();
+                            staleCloudDocs.forEach(({ ref, id, needsReleaseMark }) => {
+                                this._markIntentReleased(id);
+                                if (needsReleaseMark) {
+                                    ref.set({
+                                        status: 'released',
+                                        expiresAtMs: 0,
+                                        releasedAtMs: sweepNowMs,
+                                        updatedAtMs: sweepNowMs
+                                    }, { merge: true })
+                                        .then(() => ref.delete().catch(() => {}))
+                                        .catch(() => ref.delete().catch(() => {}));
+                                } else {
+                                    ref.delete().catch(() => {});
+                                }
+                            });
+                        }
 
                         // 3. Pick smallest unused downward micro-discount step (0, -40 KHR, -80 KHR, ...)
                         let chosenOffsetKhr = 0;
@@ -7401,12 +7516,17 @@
                             }
                         }
 
-                        // 4. Persist active intent in Firestore + local registry
+                        if (wasAborted()) {
+                            return { ok: false, aborted: true, fallback: false, offsetKhr: 0, finalKhr: cleanBaseKhr, finalUsd: Number((cleanBaseKhr / rate).toFixed(2)), stepKhr, intentDocId };
+                        }
+
+                        // 4. Persist active intent in Firestore (tagged with clientSessionId)
                         await withTimeout(
                             b2cDb.collection('b2c_khqr_intents').doc(intentDocId).set({
                                 id: intentDocId,
                                 shopId: cleanShopId,
                                 billRef: cleanBillRef,
+                                clientSessionId,
                                 baseKhr: cleanBaseKhr,
                                 offsetKhr: chosenOffsetKhr,
                                 expectedKhr: chosenKhr,
@@ -7420,6 +7540,12 @@
                             4500,
                             'Save Cloud KHQR Intent'
                         );
+
+                        // Anti-resurrection check: if released while .set() was in flight, immediately re-release it
+                        if (wasAborted()) {
+                            this.releaseCloudIntent(cleanShopId, cleanBillRef);
+                            return { ok: false, aborted: true, fallback: false, offsetKhr: 0, finalKhr: cleanBaseKhr, finalUsd: Number((cleanBaseKhr / rate).toFixed(2)), stepKhr, intentDocId };
+                        }
 
                         this.registerKhqrIntent(cleanBillRef, {
                             expectedKhr: chosenKhr,
@@ -7449,9 +7575,20 @@
                     if (billRef) this.unregisterKhqrIntent(billRef);
                     const cleanShopId = String(shopId || '').trim();
                     const cleanBillRef = String(billRef || '').trim();
-                    if (!b2cDb || !cleanShopId || !cleanBillRef) return;
+                    if (!cleanShopId || !cleanBillRef) return;
                     const intentDocId = this._makeCloudIntentDocId(cleanShopId, cleanBillRef);
-                    b2cDb.collection('b2c_khqr_intents').doc(intentDocId).delete().catch(() => {});
+                    const nowMs = this._markIntentReleased(intentDocId);
+                    if (!b2cDb) return;
+                    const docRef = b2cDb.collection('b2c_khqr_intents').doc(intentDocId);
+                    // Mark released via .set(merge) FIRST so release succeeds even if Firestore rules block .delete()
+                    docRef.set({
+                        status: 'released',
+                        expiresAtMs: 0,
+                        releasedAtMs: nowMs,
+                        updatedAtMs: nowMs
+                    }, { merge: true })
+                        .then(() => docRef.delete().catch(() => {}))
+                        .catch(() => docRef.delete().catch(() => {}));
                 },
 
                 broadcastCustomerDisplaySession(shopId, payload) {
@@ -7565,13 +7702,14 @@
                     return true;
                 },
 
-                // Phase 4: Multi-Session & Cross-Tab Simultaneous Amount Collision Guard
+                // Phase 4 + Phase 3C: Multi-Session & Cross-Tab Simultaneous Amount Collision Guard
                 getActiveCollisionCount(expectedKhr, excludeBillRef = '', shopId = '') {
                     const targetKhr = Math.round(Number(expectedKhr) || 0);
                     if (targetKhr <= 0) return 0;
                     const excludeKey = String(excludeBillRef || '').trim();
                     const cleanShopId = String(shopId || '').trim();
                     const nowServerMs = engine.getServerNowMs();
+                    const clientSessionId = this._getClientSessionId();
                     const tolerance = targetKhr >= 500 ? 100 : 0;
 
                     // Merge local in-memory intents with cross-tab localStorage intents
@@ -7589,6 +7727,11 @@
                     Object.entries(merged).forEach(([key, intent]) => {
                         if (!intent || key === excludeKey) return;
                         if (cleanShopId && intent.shopId && String(intent.shopId).trim() !== cleanShopId) return;
+                        if (intent.clientSessionId && String(intent.clientSessionId) === clientSessionId) return;
+                        const intentShopId = cleanShopId || String(intent.shopId || '').trim();
+                        if (intentShopId && this._isIntentRecentlyReleased(this._makeCloudIntentDocId(intentShopId, key))) return;
+                        const exp = Number(intent.expiresAt) || 0;
+                        if (exp > 0 && exp <= (nowServerMs - 5000)) return;
                         const otherKhr = Math.round(Number(intent.expectedKhr) || 0);
                         if (otherKhr > 0 && Math.abs(otherKhr - targetKhr) <= tolerance) {
                             count += 1;
@@ -7620,6 +7763,11 @@
                     const synced = readClaimedTrxMapFromStorage();
                     Object.keys(synced).forEach((tid) => paywayVerifier.processedTrxIdsMemory.add(tid));
                 }
+            });
+
+            // Phase 3A: Clean up this tab's local KHQR intents immediately on reload or tab close
+            window.addEventListener('pagehide', () => {
+                try { paywayVerifier.sweepTabLocalIntents(''); } catch (e) {}
             });
 
             window.SolarisPayWayVerifier = paywayVerifier;
@@ -7891,6 +8039,7 @@
         const [savedQrMeta, setSavedQrMeta] = useState(null);
         const [uniqueOffsetKhr, setUniqueOffsetKhr] = useState(0);
         const [cloudIntentFallback, setCloudIntentFallback] = useState(false);
+        const activeCloudIntentRef = useRef({ shopId: '', billRef: '' });
         const preExistingTrxIdsRef = useRef(new Set());
 
         useEffect(() => {
@@ -8510,17 +8659,43 @@
             }, 3400);
         }, []);
 
+        const releaseActiveCloudIntent = useCallback((overrideShopId = '', overrideBillRef = '') => {
+            const prevShopId = String(activeCloudIntentRef.current.shopId || '').trim();
+            const prevBillRef = String(activeCloudIntentRef.current.billRef || '').trim();
+            const targetShopId = String(overrideShopId || prevShopId || effectiveShop?.id || '').trim();
+            const targetBillRef = String(overrideBillRef || prevBillRef || billRef || '').trim();
+            if (targetShopId || targetBillRef) {
+                window.SolarisPayWayVerifier?.releaseCloudIntent?.(targetShopId, targetBillRef);
+            }
+            if ((!overrideShopId || targetShopId === prevShopId) && (!overrideBillRef || targetBillRef === prevBillRef)) {
+                activeCloudIntentRef.current = { shopId: '', billRef: '' };
+            }
+        }, [effectiveShop?.id, billRef]);
+
         // Initialize atomic KHQR verification timer window & Cloud Active-Intent unique micro-amount offset
         useEffect(() => {
+            const targetShopId = String(effectiveShop?.id || '').trim();
+            const targetBillRef = String(billRef || '').trim();
+
             if (!isKhqrLiveActive || !activeKhqrSessionKey) {
                 setKhqrWindow({ sessionKey: '', initiatedAt: 0, expiresAt: 0, graceExpiresAt: 0, strictSessionStart: false });
                 setRemainingGraceSec(0);
                 setUniqueOffsetKhr(0);
                 setCloudIntentFallback(false);
-                window.SolarisPayWayVerifier?.releaseCloudIntent?.(effectiveShop?.id || '', billRef);
+                releaseActiveCloudIntent();
                 return;
             }
+
+            // Release any previously tracked intent before reserving a new shopId/billRef pair
+            if (
+                activeCloudIntentRef.current.billRef &&
+                (activeCloudIntentRef.current.billRef !== targetBillRef || activeCloudIntentRef.current.shopId !== targetShopId)
+            ) {
+                releaseActiveCloudIntent(activeCloudIntentRef.current.shopId, activeCloudIntentRef.current.billRef);
+            }
+
             let cancelled = false;
+            const isAborted = () => cancelled || !isMountedRef.current || hasAutoConfirmedRef.current;
             const nowMs = window.SolarisKHQREngine?.getServerNowMs?.() || Date.now();
             const expMs = nowMs + validDurationSec * 1000;
             const graceExpMs = expMs + SETTLEMENT_GRACE_SEC * 1000;
@@ -8533,6 +8708,7 @@
                 });
             }
             preExistingTrxIdsRef.current = existingIds;
+            activeCloudIntentRef.current = { shopId: targetShopId, billRef: targetBillRef };
             setQrVersion(1);
             setSavedQrMeta(null);
             setUniqueOffsetKhr(0);
@@ -8540,36 +8716,37 @@
             setKhqrWindow({ sessionKey: activeKhqrSessionKey, initiatedAt: nowMs, expiresAt: expMs, graceExpiresAt: graceExpMs, strictSessionStart: false });
             setRemainingValidSec(validDurationSec);
             setRemainingGraceSec(SETTLEMENT_GRACE_SEC);
-            window.SolarisPayWayVerifier?.registerKhqrIntent?.(billRef, {
+            window.SolarisPayWayVerifier?.registerKhqrIntent?.(targetBillRef, {
                 expectedKhr: baseKhqrDueKhr,
-                shopId: effectiveShop?.id || '',
+                shopId: targetShopId,
                 initiatedAt: nowMs,
                 expiresAt: graceExpMs
             });
 
-            if (b2cMode && !isSplitMethod && effectiveShop?.id && typeof window.SolarisPayWayVerifier?.reserveUniqueCloudIntent === 'function') {
+            if (b2cMode && !isSplitMethod && targetShopId && typeof window.SolarisPayWayVerifier?.reserveUniqueCloudIntent === 'function') {
                 window.SolarisPayWayVerifier.reserveUniqueCloudIntent({
-                    shopId: effectiveShop.id,
-                    billRef,
+                    shopId: targetShopId,
+                    billRef: targetBillRef,
                     baseKhr: baseKhqrDueKhr,
                     exchangeRate: validRate,
-                    expiresAtMs: graceExpMs
+                    expiresAtMs: graceExpMs,
+                    isCancelled: isAborted
                 }).then((res) => {
-                    if (cancelled || !isMountedRef.current) return;
+                    if (isAborted() || res?.aborted) return;
                     setCloudIntentFallback(Boolean(res?.fallback));
                     if (res?.ok && Number(res.offsetKhr) > 0 && Number(res.offsetKhr) < baseKhqrDueKhr) {
                         setUniqueOffsetKhr(Math.round(Number(res.offsetKhr)));
                     }
                 }).catch(() => {
-                    if (!cancelled && isMountedRef.current) setCloudIntentFallback(true);
+                    if (!isAborted()) setCloudIntentFallback(true);
                 });
             }
 
             return () => {
                 cancelled = true;
-                window.SolarisPayWayVerifier?.releaseCloudIntent?.(effectiveShop?.id || '', billRef);
+                releaseActiveCloudIntent(targetShopId, targetBillRef);
             };
-        }, [isKhqrLiveActive, activeKhqrSessionKey, validDurationSec, billRef, baseKhqrDueKhr, effectiveShop?.id, b2cMode, isSplitMethod, validRate]);
+        }, [isKhqrLiveActive, activeKhqrSessionKey, validDurationSec, billRef, baseKhqrDueKhr, effectiveShop?.id, b2cMode, isSplitMethod, validRate, releaseActiveCloudIntent]);
 
         // Tick KHQR countdown timer & post-expiry bank settlement grace window every second
         useEffect(() => {
@@ -8598,9 +8775,12 @@
             }
             preExistingTrxIdsRef.current = snapshotIds;
 
+            const targetShopId = String(effectiveShop?.id || '').trim();
+            const targetBillRef = String(billRef || '').trim();
             const nextInitiated = nowMs;
             const nextExpires = nowMs + validDurationSec * 1000;
             const nextGraceExpires = nextExpires + SETTLEMENT_GRACE_SEC * 1000;
+            activeCloudIntentRef.current = { shopId: targetShopId, billRef: targetBillRef };
             setQrVersion(v => v + 1);
             setSavedQrMeta(null);
             setKhqrWindow({
@@ -8612,21 +8792,22 @@
             });
             setRemainingValidSec(validDurationSec);
             setRemainingGraceSec(SETTLEMENT_GRACE_SEC);
-            window.SolarisPayWayVerifier?.registerKhqrIntent?.(billRef, {
+            window.SolarisPayWayVerifier?.registerKhqrIntent?.(targetBillRef, {
                 expectedKhr: khqrDueKhr,
-                shopId: effectiveShop?.id || '',
+                shopId: targetShopId,
                 initiatedAt: nextInitiated,
                 expiresAt: nextGraceExpires
             });
-            if (b2cMode && !isSplitMethod && effectiveShop?.id && typeof window.SolarisPayWayVerifier?.reserveUniqueCloudIntent === 'function') {
+            if (b2cMode && !isSplitMethod && targetShopId && typeof window.SolarisPayWayVerifier?.reserveUniqueCloudIntent === 'function') {
                 window.SolarisPayWayVerifier.reserveUniqueCloudIntent({
-                    shopId: effectiveShop.id,
-                    billRef,
+                    shopId: targetShopId,
+                    billRef: targetBillRef,
                     baseKhr: baseKhqrDueKhr,
                     exchangeRate: validRate,
-                    expiresAtMs: nextGraceExpires
+                    expiresAtMs: nextGraceExpires,
+                    isCancelled: () => !isMountedRef.current || hasAutoConfirmedRef.current
                 }).then((res) => {
-                    if (!isMountedRef.current) return;
+                    if (!isMountedRef.current || hasAutoConfirmedRef.current || res?.aborted) return;
                     setCloudIntentFallback(Boolean(res?.fallback));
                     if (res?.ok && Number(res.offsetKhr) >= 0 && Number(res.offsetKhr) < baseKhqrDueKhr) {
                         setUniqueOffsetKhr(Math.round(Number(res.offsetKhr)));
@@ -9008,7 +9189,7 @@
             if (receivedTrxId) {
                 window.SolarisPayWayVerifier?.markTrxProcessed?.(receivedTrxId, billRef, billRef);
             }
-            window.SolarisPayWayVerifier?.releaseCloudIntent?.(effectiveShop?.id || '', billRef);
+            releaseActiveCloudIntent();
 
             setCollisionCandidateAba(null);
             setVerifiedAbaPayload(parsedAba);
@@ -9432,7 +9613,12 @@
 
         return (
             <div
-                onClick={e => { if (e.target === e.currentTarget && !isProcessing && !verifiedAbaPayload && onCancel) onCancel(); }}
+                onClick={e => {
+                    if (e.target === e.currentTarget && !isProcessing && !verifiedAbaPayload && onCancel) {
+                        releaseActiveCloudIntent();
+                        onCancel();
+                    }
+                }}
                 className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 z-[220]"
             >
                 <div className={`rounded-t-3xl sm:rounded-3xl shadow-2xl w-full max-w-4xl border overflow-hidden flex flex-col max-h-[94dvh] relative animate-fade-in-up ${
@@ -11280,7 +11466,10 @@
 
                         <div className="flex gap-2.5 pt-0.5">
                             <button
-                                onClick={onCancel}
+                                onClick={() => {
+                                    releaseActiveCloudIntent();
+                                    if (typeof onCancel === 'function') onCancel();
+                                }}
                                 disabled={isProcessing || autoSubmitStatus === 'verified' || autoSubmitStatus === 'submitting'}
                                 className={`flex-1 min-h-[46px] py-3 font-bold text-xs sm:text-sm rounded-2xl disabled:opacity-40 disabled:cursor-not-allowed transition ${
                                     dark
@@ -11295,6 +11484,7 @@
                                     if (!canPay || isProcessing || hasAutoConfirmedRef.current || autoSubmitStatus === 'submitting') return;
                                     if (b2cMode && netTotal > 0 && !verifiedAbaPayload) return;
                                     hasAutoConfirmedRef.current = true;
+                                    releaseActiveCloudIntent();
                                     try {
                                         const res = await onConfirm({
                                             method: isSplitMethod ? 'Split (Cash + KHQR)' : method,
