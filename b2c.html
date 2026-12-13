@@ -11454,6 +11454,7 @@
         const locationDismissedSessionRef = useRef(false);
         const pendingGpsAttachToastRef = useRef(false);
         const geoWatchIdRef = useRef(null);
+        const geoRequestSeqRef = useRef(0);
         const locationUiGuardRef = useRef({ activeView: 'store', showCheckoutModal: false, showStaffLoginModal: false });
         const [searchQuery, setSearchQuery] = useState('');
         const debouncedSearch = useDebounce(searchQuery, 120);
@@ -11608,116 +11609,178 @@
                 if (fromUserAction) showToast('Geolocation is not supported on this device.', 'error');
                 return;
             }
+
+            const reqId = ++geoRequestSeqRef.current;
+
+            // 0ms Instant UI Unblock: Dismiss our custom modal immediately on "Yes" so the storefront is usable right away
             if (fromUserAction) {
                 locationDismissedSessionRef.current = false;
+                userManuallySelectedShopRef.current = false;
+                pendingGpsAttachToastRef.current = true;
+                setShowLocationModal(false);
+                setLocationRequesting(false);
                 try { localStorage.setItem('solaris_b2c_loc_prompt_seen_v1', '1'); } catch (e) {}
-            }
-            setLocationRequesting(true);
-            setGpsStatus('locating');
-            navigator.geolocation.getCurrentPosition(
-                (pos) => {
-                    const nextCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-                    if (fromUserAction) {
-                        userManuallySelectedShopRef.current = false;
-                        pendingGpsAttachToastRef.current = true;
-                    }
-                    setCustomerCoords(prev => {
-                        if (prev && computeHaversineKm(prev.lat, prev.lng, nextCoords.lat, nextCoords.lng) < 0.03) {
-                            return prev;
-                        }
-                        return nextCoords;
-                    });
-                    setCustomerAreaLabel('Device GPS');
-                    setGpsStatus('ready');
-                    setLocationPermissionState('granted');
-                    setLocationRequesting(false);
-                    setShowLocationModal(false);
-                    try { localStorage.setItem('solaris_b2c_loc_prompt_seen_v1', '1'); } catch (e) {}
-                    writeCachedCustomerCoords(nextCoords.lat, nextCoords.lng, 'Device GPS');
-                    startLiveGeoWatch();
-                    if (fromUserAction && shops.length === 0) {
-                        pendingGpsAttachToastRef.current = false;
-                        showToast('Location updated from GPS.', 'success');
-                    }
-                },
-                (err) => {
-                    const errCode = Number(err?.code) || 0;
-                    const reason = errCode === 1 ? 'denied' : 'disabled';
-                    setLocationRequesting(false);
-                    setGpsStatus(reason);
-                    setLocationPermissionState(reason);
-                    applyEstimatedFallbackCoords();
-                    openLocationPromptIfAllowed(reason, fromUserAction);
-                    if (fromUserAction) {
-                        showToast(
-                            reason === 'denied'
-                                ? 'Location permission is blocked. Enable it in browser settings or pick a branch.'
-                                : 'Device GPS appears turned off. Enable Location Services or pick a branch.',
-                            'error'
-                        );
-                    }
-                },
-                { enableHighAccuracy: true, timeout: 8000, maximumAge: fromUserAction ? 10000 : 60000 }
-            );
-        }, [applyEstimatedFallbackCoords, openLocationPromptIfAllowed, startLiveGeoWatch, showToast]);
 
-        // Phase 1: Live Geolocation Permission & Disabled-GPS Detection Engine (+ App-Resume Check)
+                // Apply any cached GPS coordinates at 0ms while fresh OS/Wi-Fi coordinates resolve in parallel
+                const cached = readCachedCustomerCoords();
+                if (cached) {
+                    setCustomerCoords(prev => prev || { lat: cached.lat, lng: cached.lng });
+                    if (cached.label) setCustomerAreaLabel(cached.label);
+                }
+            } else {
+                setLocationRequesting(true);
+            }
+
+            setGpsStatus('locating');
+
+            const applyFix = (pos, refineInBackground = false) => {
+                if (reqId !== geoRequestSeqRef.current) return;
+                const nextCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+                setCustomerCoords(prev => {
+                    if (prev && computeHaversineKm(prev.lat, prev.lng, nextCoords.lat, nextCoords.lng) < 0.03) {
+                        return prev;
+                    }
+                    return nextCoords;
+                });
+                setCustomerAreaLabel('Device GPS');
+                setGpsStatus('ready');
+                setLocationPermissionState('granted');
+                setLocationRequesting(false);
+                setShowLocationModal(false);
+                try { localStorage.setItem('solaris_b2c_loc_prompt_seen_v1', '1'); } catch (e) {}
+                writeCachedCustomerCoords(nextCoords.lat, nextCoords.lng, 'Device GPS');
+                startLiveGeoWatch();
+
+                if (fromUserAction && shops.length === 0) {
+                    pendingGpsAttachToastRef.current = false;
+                    showToast('Location updated from GPS.', 'success');
+                }
+
+                // Stage 2: Silent background high-accuracy refinement if Stage 1 used coarse Wi-Fi/cell fix
+                if (refineInBackground && Number(pos.coords?.accuracy) > 120) {
+                    navigator.geolocation.getCurrentPosition(
+                        (precisePos) => {
+                            if (reqId !== geoRequestSeqRef.current) return;
+                            const refined = { lat: precisePos.coords.latitude, lng: precisePos.coords.longitude };
+                            setCustomerCoords(prev => {
+                                if (prev && computeHaversineKm(prev.lat, prev.lng, refined.lat, refined.lng) < 0.03) {
+                                    return prev;
+                                }
+                                return refined;
+                            });
+                            writeCachedCustomerCoords(refined.lat, refined.lng, 'Device GPS');
+                        },
+                        () => {},
+                        { enableHighAccuracy: true, timeout: 6000, maximumAge: 60000 }
+                    );
+                }
+            };
+
+            const handleGeoFailure = (err) => {
+                if (reqId !== geoRequestSeqRef.current) return;
+                const errCode = Number(err?.code) || 0;
+                const reason = errCode === 1 ? 'denied' : 'disabled';
+                setLocationRequesting(false);
+                setGpsStatus(reason);
+                setLocationPermissionState(reason);
+                applyEstimatedFallbackCoords();
+                openLocationPromptIfAllowed(reason, fromUserAction);
+                if (fromUserAction) {
+                    showToast(
+                        reason === 'denied'
+                            ? 'Location permission is blocked. Enable it in browser settings or pick a branch.'
+                            : 'Device GPS appears turned off. Enable Location Services or pick a branch.',
+                        'error'
+                    );
+                }
+            };
+
+            // Stage 1: Ultra-Fast OS/Wi-Fi/Cached Fix (resolves in ~0–150ms instead of waiting 8s for cold GPS hardware)
+            navigator.geolocation.getCurrentPosition(
+                (pos) => applyFix(pos, true),
+                (err) => {
+                    if (reqId !== geoRequestSeqRef.current) return;
+                    const errCode = Number(err?.code) || 0;
+                    if (errCode === 1) {
+                        handleGeoFailure(err);
+                        return;
+                    }
+                    // If fast network fix timed out or was briefly unavailable, fall back once to high-accuracy GPS
+                    navigator.geolocation.getCurrentPosition(
+                        (pos) => applyFix(pos, false),
+                        handleGeoFailure,
+                        { enableHighAccuracy: true, timeout: 6000, maximumAge: 600000 }
+                    );
+                },
+                { enableHighAccuracy: false, timeout: 3500, maximumAge: 300000 }
+            );
+        }, [applyEstimatedFallbackCoords, openLocationPromptIfAllowed, startLiveGeoWatch, showToast, shops.length]);
+
+        // Geolocation Permission Watcher & First-Time / Resume Evaluation
         useEffect(() => {
             let active = true;
             let permStatusObj = null;
 
-            const evaluatePermission = async (fromResume = false) => {
+            const evaluatePermission = async (isResume = false) => {
                 if (!active) return;
                 if (!navigator.geolocation) {
                     setGpsStatus('unsupported');
                     setLocationPermissionState('unsupported');
                     applyEstimatedFallbackCoords();
-                    if (!fromResume) openLocationPromptIfAllowed('unsupported', false);
+                    if (!isResume) openLocationPromptIfAllowed('unsupported', false);
                     return;
                 }
 
+                let state = 'unknown';
                 if (navigator.permissions && typeof navigator.permissions.query === 'function') {
                     try {
                         const status = await navigator.permissions.query({ name: 'geolocation' });
                         if (!active) return;
-
-                        const handlePermState = (stateVal, isResumeCheck = false) => {
+                        permStatusObj = status;
+                        state = String(status.state || 'unknown');
+                        setLocationPermissionState(state);
+                        status.onchange = () => {
                             if (!active) return;
-                            if (stateVal === 'granted') {
-                                setLocationPermissionState('granted');
+                            const nextState = String(status.state || 'unknown');
+                            setLocationPermissionState(nextState);
+                            if (nextState === 'granted') {
                                 requestDeviceLocation({ fromUserAction: false });
-                            } else if (stateVal === 'denied') {
+                            } else if (nextState === 'denied') {
                                 stopLiveGeoWatch();
                                 setGpsStatus('denied');
-                                setLocationPermissionState('denied');
                                 applyEstimatedFallbackCoords();
-                                openLocationPromptIfAllowed('denied', !isResumeCheck);
-                            } else {
-                                setLocationPermissionState('prompt');
-                                applyEstimatedFallbackCoords();
-                                if (!isResumeCheck) openLocationPromptIfAllowed('first_time', false);
+                                openLocationPromptIfAllowed('denied', false);
                             }
                         };
-
-                        if (!permStatusObj) {
-                            permStatusObj = status;
-                            status.onchange = () => handlePermState(status.state, false);
-                        }
-                        handlePermState(status.state, fromResume);
-                        return;
-                    } catch (e) {}
+                    } catch (e) {
+                        state = 'unknown';
+                    }
                 }
 
-                // Fallback for iOS Safari / browsers without navigator.permissions.query('geolocation')
-                let hasSeenPrompt = false;
-                try { hasSeenPrompt = localStorage.getItem('solaris_b2c_loc_prompt_seen_v1') === '1'; } catch (e) {}
+                if (!active) return;
 
-                if (!hasSeenPrompt && !fromResume) {
-                    setLocationPermissionState('prompt');
+                if (state === 'granted') {
+                    requestDeviceLocation({ fromUserAction: false });
+                    return;
+                }
+
+                if (state === 'denied') {
+                    setGpsStatus('denied');
+                    applyEstimatedFallbackCoords();
+                    if (!isResume) openLocationPromptIfAllowed('denied', false);
+                    return;
+                }
+
+                let seenPrompt = false;
+                try { seenPrompt = localStorage.getItem('solaris_b2c_loc_prompt_seen_v1') === '1'; } catch (e) {}
+
+                if (!isResume && !seenPrompt) {
                     applyEstimatedFallbackCoords();
                     openLocationPromptIfAllowed('first_time', false);
-                } else {
+                } else if (!isResume && readCachedCustomerCoords()) {
                     requestDeviceLocation({ fromUserAction: false });
+                } else if (!isResume) {
+                    applyEstimatedFallbackCoords();
                 }
             };
 
