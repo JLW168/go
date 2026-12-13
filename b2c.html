@@ -618,15 +618,50 @@
             0%, 100% { transform: translateY(0px) scale(1); }
             50% { transform: translateY(-1.2px) scale(1.08); }
         }
+        @keyframes ratStandbyWalk {
+            0%, 14% { transform: translateY(0px) scale(1) rotate(0deg); }
+            21% { transform: translateY(-6px) scale(1.06) rotate(-5deg); }
+            28% { transform: translateY(1px) scale(1.09) rotate(-1deg); }
+            36% { transform: translateY(-6px) scale(1.15) rotate(5deg); }
+            44%, 56% { transform: translateY(3px) scale(1.19) rotate(0deg); }
+            64% { transform: translateY(-5px) scale(1.13) rotate(-4.5deg); }
+            72% { transform: translateY(1px) scale(1.09) rotate(0deg); }
+            80% { transform: translateY(-5px) scale(1.03) rotate(4.5deg); }
+            88%, 100% { transform: translateY(0px) scale(1) rotate(0deg); }
+        }
+        @keyframes ratPawLeftStep {
+            0%, 14%, 28%, 56%, 72%, 88%, 100% { transform: translateY(0px) scale(1); }
+            21% { transform: translateY(-5px) scale(1.15); }
+            80% { transform: translateY(-4px) scale(0.92); }
+        }
+        @keyframes ratPawRightStep {
+            0%, 28%, 44%, 56%, 72%, 100% { transform: translateY(0px) scale(1); }
+            36% { transform: translateY(-5px) scale(1.15); }
+            64% { transform: translateY(-4px) scale(0.92); }
+        }
+        @keyframes ratShadowWalk {
+            0%, 14%, 88%, 100% { transform: scaleX(0.9) scaleY(0.9); opacity: 0.26; }
+            21% { transform: scaleX(0.86) scaleY(0.82); opacity: 0.16; }
+            28% { transform: scaleX(1.02) scaleY(0.98); opacity: 0.30; }
+            36% { transform: scaleX(0.96) scaleY(0.88); opacity: 0.18; }
+            44%, 56% { transform: scaleX(1.18) scaleY(1.12); opacity: 0.38; }
+            64% { transform: scaleX(1.02) scaleY(0.94); opacity: 0.20; }
+            72% { transform: scaleX(1.02) scaleY(0.98); opacity: 0.28; }
+            80% { transform: scaleX(0.88) scaleY(0.84); opacity: 0.18; }
+        }
         .rat-idle { animation: ratFloat 2.8s ease-in-out infinite; }
         .rat-active { animation: ratHop 0.9s ease-in-out infinite; }
+        .rat-standby-walk { transform-origin: 40px 66px; animation: ratStandbyWalk 4.4s ease-in-out infinite; will-change: transform; }
+        .rat-paw-left { transform-origin: 31px 69px; animation: ratPawLeftStep 4.4s ease-in-out infinite; }
+        .rat-paw-right { transform-origin: 49px 69px; animation: ratPawRightStep 4.4s ease-in-out infinite; }
+        .rat-shadow-walk { transform-origin: center; animation: ratShadowWalk 4.4s ease-in-out infinite; will-change: transform, opacity; }
         .rat-ear-left { transform-origin: 26px 26px; animation: ratEarTwitch 4.6s ease-in-out infinite; }
         .rat-ear-right { transform-origin: 54px 26px; animation: ratEarTwitch 4.6s ease-in-out 0.35s infinite; }
         .rat-tail { transform-origin: 62px 58px; animation: ratTailWag 2.1s ease-in-out infinite; }
         .rat-eyes { transform-origin: 40px 41px; animation: ratBlink 4.8s ease-in-out infinite; }
         .rat-nose { transform-origin: 40px 47px; animation: ratSniff 1.8s ease-in-out infinite; }
         @media (prefers-reduced-motion: reduce) {
-            .rat-idle, .rat-active, .rat-ear-left, .rat-ear-right, .rat-tail, .rat-eyes, .rat-nose {
+            .rat-idle, .rat-active, .rat-standby-walk, .rat-paw-left, .rat-paw-right, .rat-shadow-walk, .rat-ear-left, .rat-ear-right, .rat-tail, .rat-eyes, .rat-nose {
                 animation: none !important;
             }
         }
@@ -4657,11 +4692,13 @@
 
     // Animated Rat Mascot SVG (Standing By for AI Search Assist)
     const RatMascotSVG = memo(({ mood = 'idle', className = 'w-12 h-12' }) => {
+        const isStandbyWalk = mood === 'standby-walk';
         const isActive = mood === 'listening' || mood === 'searching' || mood === 'found';
+        const motionClass = isStandbyWalk ? 'rat-standby-walk' : (isActive ? 'rat-active' : 'rat-idle');
         return (
             <svg
                 viewBox="0 0 80 80"
-                className={`${className} ${isActive ? 'rat-active' : 'rat-idle'}`}
+                className={`${className} ${motionClass}`}
                 fill="none"
                 xmlns="http://www.w3.org/2000/svg"
                 aria-hidden="true"
@@ -4696,6 +4733,14 @@
                     <circle cx="56" cy="24" r="6.5" fill="#FDA4AF" />
                 </g>
 
+                {/* Animated Stepping Paws (Left & Right) */}
+                <g className={isStandbyWalk ? 'rat-paw-left' : ''}>
+                    <ellipse cx="31" cy="70" rx="5.2" ry="3.2" fill="#FDA4AF" stroke="#64748B" strokeWidth="1.2" />
+                </g>
+                <g className={isStandbyWalk ? 'rat-paw-right' : ''}>
+                    <ellipse cx="49" cy="70" rx="5.2" ry="3.2" fill="#FDA4AF" stroke="#64748B" strokeWidth="1.2" />
+                </g>
+
                 {/* Body */}
                 <ellipse cx="40" cy="56" rx="18" ry="15" fill="url(#ratFurGrad)" stroke="#475569" strokeWidth="1.6" />
                 <ellipse cx="40" cy="59" rx="11" ry="10" fill="url(#ratBellyGrad)" />
@@ -4707,12 +4752,12 @@
                 <ellipse cx="28" cy="44" rx="3.2" ry="2" fill="#FDA4AF" opacity="0.7" />
                 <ellipse cx="52" cy="44" rx="3.2" ry="2" fill="#FDA4AF" opacity="0.7" />
 
-                {/* Blinking Eyes */}
+                {/* Blinking Front-Facing Eyes */}
                 <g className="rat-eyes">
                     <circle cx="33" cy="39" r="3" fill="#0F172A" />
                     <circle cx="47" cy="39" r="3" fill="#0F172A" />
-                    <circle cx="34" cy="37.8" r="1.1" fill="#FFFFFF" />
-                    <circle cx="48" cy="37.8" r="1.1" fill="#FFFFFF" />
+                    <circle cx="33.8" cy="38" r="1.1" fill="#FFFFFF" />
+                    <circle cx="47.8" cy="38" r="1.1" fill="#FFFFFF" />
                 </g>
 
                 {/* Sniffing Nose & Whiskers */}
@@ -5170,12 +5215,20 @@
                                         <div className="text-xs font-extrabold">Searching live...</div>
                                     </div>
                                 ) : (
-                                    <div className={`py-7 px-4 rounded-2xl border border-dashed text-center space-y-2.5 ${
+                                    <div className={`py-6 px-4 rounded-2xl border border-dashed text-center space-y-2.5 ${
                                         dark ? 'bg-slate-950/50 border-slate-800 text-slate-300' : 'bg-slate-50/80 border-slate-200 text-slate-600'
                                     }`}>
-                                        <div className="relative w-12 h-12 rounded-2xl bg-blue-600/10 border border-blue-500/25 flex items-center justify-center mx-auto">
-                                            <span className={`absolute -top-1 -right-1 w-3 h-3 rounded-full ring-2 ${dark ? 'ring-slate-900' : 'ring-white'} ${isListeningVoice ? 'bg-rose-500 animate-ping' : 'bg-emerald-500 animate-pulse'}`}></span>
-                                            <i className={`fas ${isListeningVoice ? 'fa-microphone-lines text-rose-500' : 'fa-ear-listen text-blue-500'} text-lg`}></i>
+                                        {/* Animated Standby Rat Stage: Look Front -> Walk Forward 2 Steps -> Walk Backward 2 Steps */}
+                                        <div className={`relative w-32 h-24 rounded-2xl border mx-auto flex flex-col items-center justify-center overflow-visible ${
+                                            dark
+                                                ? 'bg-gradient-to-b from-blue-950/50 via-slate-900/80 to-slate-950 border-blue-500/25'
+                                                : 'bg-gradient-to-b from-blue-50/90 via-white to-slate-100/80 border-blue-200/80'
+                                        }`}>
+                                            <span className={`absolute top-2 right-2 w-2.5 h-2.5 rounded-full ring-2 ${dark ? 'ring-slate-900' : 'ring-white'} ${isListeningVoice ? 'bg-rose-500 animate-ping' : 'bg-emerald-500 animate-pulse'}`}></span>
+                                            <div className="relative flex flex-col items-center justify-center">
+                                                <RatMascotSVG mood="standby-walk" className="w-[74px] h-[74px] relative z-10 drop-shadow-sm" />
+                                                <div className={`rat-shadow-walk -mt-2 w-12 h-2.5 rounded-full blur-[2px] ${dark ? 'bg-black/70' : 'bg-slate-900/35'}`}></div>
+                                            </div>
                                         </div>
                                         <div className="space-y-1">
                                             <div className={`font-black text-xs sm:text-sm ${dark ? 'text-slate-100' : 'text-slate-800'}`}>
