@@ -1108,6 +1108,89 @@
     const normalizePhoneKey = (raw) => String(raw || '').replace(/\D/g, '').trim();
     const sanitizeSixDigitPin = (raw) => String(raw || '').replace(/\D/g, '').slice(0, 6);
 
+    const normalizeCustomerAccount = (raw, fallback = {}) => {
+        if (!raw && !fallback) return null;
+        const src = raw || {};
+        const fb = fallback || {};
+        const rawPhone = String(src.phone ?? fb.phone ?? '').trim();
+        const phoneKey = normalizePhoneKey(src.phoneKey || fb.phoneKey || rawPhone);
+        const rawPts = src.points !== undefined && src.points !== null ? Number(src.points) : Number(fb.points);
+        const statusRaw = String(src.status || fb.status || 'active').trim().toLowerCase();
+        return {
+            id: String(src.id || fb.id || (phoneKey ? `cust_${phoneKey}` : '')).trim(),
+            name: String(src.name || fb.name || 'Customer').trim(),
+            phone: rawPhone,
+            phoneKey,
+            note: String(src.note ?? fb.note ?? '').trim(),
+            telegramContact: String(src.telegramContact ?? src.telegram ?? fb.telegramContact ?? '').trim(),
+            points: Math.max(0, Math.round(isFinite(rawPts) ? rawPts : 0)),
+            status: statusRaw || 'active',
+            registeredShopId: String(src.registeredShopId || src.shopId || fb.registeredShopId || '').trim(),
+            registeredShopName: String(src.registeredShopName || src.shopName || fb.registeredShopName || '').trim(),
+            lastSyncedAtMs: Number(src.lastSyncedAtMs || fb.lastSyncedAtMs) || 0,
+            updatedAtMs: Number(src.updatedAtMs || fb.updatedAtMs) || 0
+        };
+    };
+
+    // Phase 2: Smart Telegram Contact Parser (@username | t.me/... | Phone Number)
+    const parseTelegramContact = (rawInput) => {
+        const raw = String(rawInput || '').trim();
+        if (!raw) return { raw: '', display: '', href: '', kind: 'none', isValid: true };
+
+        // 1. Full or shorthand Telegram URL (https://t.me/... | t.me/... | telegram.me/...)
+        const urlMatch = raw.match(/^(?:https?:\/\/)?(?:www\.)?(?:t\.me|telegram\.me)\/([^\s?#]+)/i);
+        if (urlMatch) {
+            const path = urlMatch[1].replace(/\/+$/, '');
+            if (!path) return { raw, display: raw, href: '', kind: 'invalid', isValid: false };
+            if (/^\+\d{7,15}$/.test(path)) {
+                return { raw, display: path, href: `https://t.me/${path}`, kind: 'phone', isValid: true };
+            }
+            if (/^\+[A-Za-z0-9_-]{4,}$/.test(path)) {
+                return { raw, display: `t.me/${path}`, href: `https://t.me/${path}`, kind: 'link', isValid: true };
+            }
+            if (/^[A-Za-z0-9_]{5,32}$/.test(path)) {
+                return { raw, display: `@${path}`, href: `https://t.me/${path}`, kind: 'username', isValid: true };
+            }
+            return { raw, display: raw, href: '', kind: 'invalid', isValid: false };
+        }
+
+        // 2. Explicit @username handle
+        if (raw.startsWith('@')) {
+            const handle = raw.slice(1).trim();
+            if (/^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(handle)) {
+                return { raw: `@${handle}`, display: `@${handle}`, href: `https://t.me/${handle}`, kind: 'username', isValid: true };
+            }
+            return { raw, display: raw, href: '', kind: 'invalid', isValid: false };
+        }
+
+        // 3. Phone number (Cambodia 0xx -> +855xx or international +xx...)
+        if (/^[+\d\s().-]+$/.test(raw)) {
+            const hasPlus = raw.startsWith('+');
+            const digits = raw.replace(/\D/g, '');
+            if (digits.length >= 7 && digits.length <= 15) {
+                let e164 = '';
+                if (hasPlus) {
+                    e164 = `+${digits}`;
+                } else if (digits.startsWith('0') && digits.length >= 8 && digits.length <= 10) {
+                    e164 = `+855${digits.slice(1)}`;
+                } else if (digits.startsWith('855') && digits.length >= 10 && digits.length <= 12) {
+                    e164 = `+${digits}`;
+                } else {
+                    e164 = `+${digits}`;
+                }
+                return { raw, display: raw, href: `https://t.me/${e164}`, kind: 'phone', isValid: true };
+            }
+            return { raw, display: raw, href: '', kind: 'invalid', isValid: false };
+        }
+
+        // 4. Plain username without @
+        if (/^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(raw)) {
+            return { raw: `@${raw}`, display: `@${raw}`, href: `https://t.me/${raw}`, kind: 'username', isValid: true };
+        }
+
+        return { raw, display: raw, href: '', kind: 'invalid', isValid: false };
+    };
+
     const hashCustomerPin = async (phoneKey, pin) => {
         const input = `solaris_b2c_v1:${String(phoneKey || '').trim()}:${String(pin || '').trim()}`;
         if (window.crypto?.subtle && typeof TextEncoder === 'function') {
@@ -8364,15 +8447,15 @@
                         </div>
                     </div>
 
-                    {/* Staff Profile & Branch Row */}
-                    <div className="flex items-center justify-between gap-3">
+                    {/* Staff Identity & Quick Actions */}
+                    <div className="flex flex-wrap items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
-                            <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-700 text-white font-black text-base flex items-center justify-center shadow-md shadow-blue-600/20 shrink-0">
-                                {staffName.trim().charAt(0).toUpperCase() || 'S'}
+                            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-700 text-white font-black text-base flex items-center justify-center shadow-md shadow-blue-600/20 shrink-0">
+                                {staffName.trim().charAt(0).toUpperCase()}
                             </div>
                             <div className="min-w-0">
                                 <div className="flex items-center gap-1.5 flex-wrap">
-                                    <h2 className="font-black text-sm sm:text-base tracking-tight truncate">{staffName}</h2>
+                                    <h2 className="font-black text-sm sm:text-base truncate">{staffName}</h2>
                                     <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase ${
                                         isAdmin
                                             ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
@@ -8381,209 +8464,779 @@
                                         {roleLabel}
                                     </span>
                                 </div>
-                                <div className="text-[11px] opacity-65 truncate mt-0.5">
-                                    <i className="fas fa-table-cells-large text-blue-500 mr-1 text-[10px]"></i>
-                                    Back Office Launchpad{activeShop?.name ? ` • ${activeShop.name}` : ''}
+                                <div className="text-[11px] opacity-65 truncate">
+                                    <i className="fas fa-store text-emerald-500 mr-1 text-[10px]"></i>
+                                    {activeShop?.name || 'All Branches'} • POS Back Office
                                 </div>
                             </div>
                         </div>
-                    </div>
 
-                    {/* Live Mini Telemetry Strip */}
-                    <div className="grid grid-cols-3 gap-2 sm:gap-3">
-                        <button
-                            type="button"
-                            onClick={() => onLaunchApp && onLaunchApp('queue', '')}
-                            className={`min-h-[76px] p-2.5 sm:p-3.5 rounded-2xl border text-left flex flex-col justify-between gap-1.5 touch-manipulation transition active:scale-[0.97] ${
-                                pendingOrdersCount > 0
-                                    ? dark
-                                        ? 'bg-blue-950/35 border-blue-500/45 hover:border-blue-400'
-                                        : 'bg-blue-50/85 border-blue-200 hover:border-blue-400'
-                                    : dark
-                                        ? 'bg-slate-950/75 border-slate-800 hover:border-blue-500/50'
-                                        : 'bg-slate-50 border-slate-200/80 hover:border-blue-300'
-                            }`}
-                        >
-                            <div className="flex items-center justify-between gap-1">
-                                <span className="w-6 h-6 rounded-lg bg-blue-600/15 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-                                    <i className="fas fa-bell-concierge text-[10px]"></i>
-                                </span>
-                                {pendingOrdersCount > 0 && (
-                                    <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
-                                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
-                                        <span className="relative inline-flex rounded-full h-2 w-2 bg-blue-500"></span>
-                                    </span>
-                                )}
-                            </div>
-                            <div className="min-w-0">
-                                <div className="text-[10px] sm:text-[11px] font-bold opacity-70 truncate">Active Queue</div>
-                                <div className="text-base sm:text-xl font-black text-blue-600 dark:text-blue-400 tabular-nums leading-tight mt-0.5">
-                                    {pendingOrdersCount}
-                                </div>
-                            </div>
-                        </button>
-
-                        <button
-                            type="button"
-                            onClick={() => onLaunchApp && onLaunchApp('reports', '')}
-                            className={`min-h-[76px] p-2.5 sm:p-3.5 rounded-2xl border text-left flex flex-col justify-between gap-1.5 touch-manipulation transition active:scale-[0.97] ${
-                                dark
-                                    ? 'bg-slate-950/75 border-slate-800 hover:border-emerald-500/50'
-                                    : 'bg-slate-50 border-slate-200/80 hover:border-emerald-300'
-                            }`}
-                        >
-                            <div className="flex items-center justify-between gap-1">
-                                <span className="w-6 h-6 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                                    <i className="fas fa-file-invoice-dollar text-[10px]"></i>
-                                </span>
-                                {syncedOrdersCount > 0 && (
-                                    <span className="text-[9.5px] font-black text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0">
-                                        {syncedOrdersCount}
-                                    </span>
-                                )}
-                            </div>
-                            <div className="min-w-0">
-                                <div className="text-[10px] sm:text-[11px] font-bold opacity-70 truncate">Synced Sales</div>
-                                <div className="text-xs sm:text-base font-black text-emerald-600 dark:text-emerald-400 tabular-nums truncate leading-tight mt-1">
-                                    {formatKHR(syncedTotalKHR)}
-                                </div>
-                            </div>
-                        </button>
-
-                        <button
-                            type="button"
-                            onClick={() => onLaunchApp && onLaunchApp('holds', '')}
-                            className={`min-h-[76px] p-2.5 sm:p-3.5 rounded-2xl border text-left flex flex-col justify-between gap-1.5 touch-manipulation transition active:scale-[0.97] ${
-                                expiredReservationsCount > 0
-                                    ? dark
-                                        ? 'bg-amber-950/40 border-amber-500/50 hover:border-amber-400'
-                                        : 'bg-amber-50 border-amber-300 hover:border-amber-400'
-                                    : dark
-                                        ? 'bg-slate-950/75 border-slate-800 hover:border-amber-500/50'
-                                        : 'bg-slate-50 border-slate-200/80 hover:border-amber-300'
-                            }`}
-                        >
-                            <div className="flex items-center justify-between gap-1">
-                                <span className="w-6 h-6 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
-                                    <i className="fas fa-lock text-[10px]"></i>
-                                </span>
-                                {expiredReservationsCount > 0 && (
-                                    <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[8.5px] font-black uppercase leading-none shrink-0">
-                                        {expiredReservationsCount} Exp
-                                    </span>
-                                )}
-                            </div>
-                            <div className="min-w-0">
-                                <div className="text-[10px] sm:text-[11px] font-bold opacity-70 truncate">Stock Holds</div>
-                                <div className="text-base sm:text-xl font-black text-amber-600 dark:text-amber-400 tabular-nums leading-tight mt-0.5">
-                                    {activeReservationsCount}
-                                </div>
-                            </div>
-                        </button>
-                    </div>
-                </div>
-
-                {/* Mobile Launchpad App Grid */}
-                <div className={`p-3.5 sm:p-6 rounded-3xl border shadow-sm space-y-3.5 sm:space-y-4 ${
-                    dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
-                }`}>
-                    <div className="flex items-center justify-between gap-2 px-1">
-                        <span className="text-[11px] font-black uppercase tracking-wider opacity-65 flex items-center gap-1.5">
-                            <i className="fas fa-bolt text-blue-500"></i>
-                            <span>Back Office Apps</span>
-                        </span>
-                        <span className="text-[10.5px] font-bold opacity-55 tabular-nums">
-                            {appTiles.length} Modules
-                        </span>
-                    </div>
-
-                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5 sm:gap-4">
-                        {appTiles.map(tile => (
+                        <div className="flex items-center gap-2 shrink-0">
                             <button
-                                key={tile.id}
                                 type="button"
-                                onClick={() => onLaunchApp && onLaunchApp(tile.tab, tile.scrollId)}
-                                className={`group min-h-[106px] sm:min-h-[124px] p-2.5 sm:p-4 rounded-2xl sm:rounded-3xl border flex flex-col items-center justify-center text-center gap-2 touch-manipulation transition-all duration-150 hover:-translate-y-0.5 active:scale-95 ${
+                                onClick={onReturnToStore}
+                                className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 transition active:scale-95 ${
                                     dark
-                                        ? 'bg-slate-950/65 hover:bg-slate-800/80 border-slate-800 hover:border-slate-700'
-                                        : 'bg-slate-50/75 hover:bg-blue-50/55 border-slate-200/80 hover:border-blue-300'
+                                        ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                                        : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-700'
                                 }`}
                             >
-                                <div className="relative pt-0.5 px-1">
-                                    <div className={`w-14 h-14 sm:w-16 sm:h-16 rounded-[20px] bg-gradient-to-br ${tile.gradient} text-white flex items-center justify-center shadow-lg ${tile.shadow} group-hover:scale-105 transition-transform`}>
-                                        <i className={`fas ${tile.icon} text-xl sm:text-2xl`}></i>
-                                    </div>
-                                    {tile.badge !== null && (
-                                        <span className={`absolute -top-1 -right-1 min-w-[22px] h-[22px] px-1.5 rounded-full text-[10px] font-black tabular-nums flex items-center justify-center shadow-md ring-2 ${
-                                            dark ? 'ring-slate-950' : 'ring-white'
-                                        } ${
-                                            tile.badgeUrgent
-                                                ? 'bg-rose-600 text-white'
-                                                : 'bg-slate-900 text-white dark:bg-blue-600'
-                                        }`}>
-                                            {tile.badge > 99 ? '99+' : tile.badge}
-                                        </span>
-                                    )}
-                                </div>
-                                <div className="min-w-0 w-full space-y-0.5">
-                                    <div className="text-[11px] sm:text-xs font-extrabold leading-tight truncate">
-                                        {tile.label}
-                                    </div>
-                                    <div className="hidden sm:block text-[10px] opacity-60 truncate">
-                                        {tile.subtitle}
-                                    </div>
-                                </div>
+                                <i className="fas fa-store text-[11px] text-blue-500"></i>
+                                <span>Storefront</span>
                             </button>
-                        ))}
+                            <button
+                                type="button"
+                                onClick={onSignOut}
+                                className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-extrabold inline-flex items-center gap-1.5 transition active:scale-95 ${
+                                    dark
+                                        ? 'bg-rose-950/40 hover:bg-rose-950/70 border-rose-500/35 text-rose-300'
+                                        : 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-600'
+                                }`}
+                            >
+                                <i className="fas fa-right-from-bracket text-[11px]"></i>
+                                <span>Sign Out</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* Live Summary Strip */}
+                    <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                        <div className={`p-3 rounded-2xl border ${dark ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50 border-slate-200/80'}`}>
+                            <div className="text-[10px] sm:text-[11px] font-bold opacity-60 truncate">Active Queue</div>
+                            <div className="text-base sm:text-xl font-black text-blue-600 dark:text-blue-400 tabular-nums mt-0.5">
+                                {pendingOrdersCount}
+                            </div>
+                        </div>
+                        <div className={`p-3 rounded-2xl border ${dark ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50 border-slate-200/80'}`}>
+                            <div className="flex items-center justify-between gap-1">
+                                <span className="text-[10px] sm:text-[11px] font-bold opacity-60 truncate">Stock Holds</span>
+                                {expiredReservationsCount > 0 && typeof onReleaseExpired === 'function' && (
+                                    <button
+                                        type="button"
+                                        onClick={onReleaseExpired}
+                                        className="px-1.5 py-0.5 rounded-md bg-amber-500 hover:bg-amber-600 text-white text-[9px] font-black shrink-0 transition"
+                                    >
+                                        Clear {expiredReservationsCount}
+                                    </button>
+                                )}
+                            </div>
+                            <div className="text-base sm:text-xl font-black text-amber-600 dark:text-amber-400 tabular-nums mt-0.5">
+                                {activeReservationsCount}
+                            </div>
+                        </div>
+                        <div className={`p-3 rounded-2xl border ${dark ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50 border-slate-200/80'}`}>
+                            <div className="text-[10px] sm:text-[11px] font-bold opacity-60 truncate">Synced Sales</div>
+                            <div className="text-sm sm:text-lg font-black text-emerald-600 dark:text-emerald-400 tabular-nums truncate mt-0.5">
+                                {formatKHR(syncedTotalKHR)}
+                            </div>
+                        </div>
                     </div>
                 </div>
 
-                {/* Quick Operations Bar (Phase 2C: Mobile One-Thumb Ergonomics) */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                    <button
-                        type="button"
-                        onClick={onReleaseExpired}
-                        className={`col-span-2 sm:col-span-1 min-h-[48px] px-4 py-2.5 rounded-2xl border text-xs font-extrabold flex items-center justify-center gap-2 touch-manipulation transition active:scale-[0.97] ${
-                            expiredReservationsCount > 0
-                                ? 'bg-amber-500 hover:bg-amber-600 border-amber-500 text-white shadow-md shadow-amber-500/20'
-                                : dark
-                                    ? 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-amber-300'
-                                    : 'bg-white hover:bg-amber-50 border-slate-200 text-amber-700 shadow-2xs'
-                        }`}
-                    >
-                        <i className="fas fa-clock-rotate-left text-xs shrink-0"></i>
-                        <span className="truncate">
-                            {expiredReservationsCount > 0 ? 'Release Expired Holds' : 'Release Expired Holds'}
-                        </span>
-                        {expiredReservationsCount > 0 && (
-                            <span className="px-2 py-0.5 rounded-full bg-white/25 text-white text-[10px] font-black tabular-nums leading-none shrink-0">
-                                {expiredReservationsCount}
+                {/* Role-Aware App Launchpad Grid */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+                    {appTiles.map(tile => (
+                        <button
+                            key={tile.id}
+                            type="button"
+                            onClick={() => onLaunchApp && onLaunchApp(tile.tab, tile.scrollId)}
+                            className={`group relative p-4 rounded-3xl border text-left flex flex-col justify-between gap-3 transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.98] ${
+                                dark
+                                    ? 'bg-slate-900 hover:bg-slate-800/90 border-slate-800 hover:border-slate-700'
+                                    : 'bg-white hover:bg-slate-50 border-slate-200 hover:border-blue-300 shadow-sm'
+                            }`}
+                        >
+                            <div className="flex items-start justify-between gap-2 w-full">
+                                <div className={`w-11 h-11 rounded-2xl bg-gradient-to-br ${tile.gradient} text-white flex items-center justify-center shadow-md ${tile.shadow} group-hover:scale-105 transition-transform`}>
+                                    <i className={`fas ${tile.icon} text-base`}></i>
+                                </div>
+                                {tile.badge !== null && (
+                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black tabular-nums ${
+                                        tile.badgeUrgent
+                                            ? 'bg-rose-600 text-white shadow-sm'
+                                            : dark ? 'bg-slate-800 text-slate-200' : 'bg-slate-100 text-slate-700'
+                                    }`}>
+                                        {tile.badge > 99 ? '99+' : tile.badge}
+                                    </span>
+                                )}
+                            </div>
+                            <div className="min-w-0">
+                                <div className="font-black text-xs sm:text-sm truncate">{tile.label}</div>
+                                <div className="text-[11px] opacity-65 truncate mt-0.5">{tile.subtitle}</div>
+                            </div>
+                        </button>
+                    ))}
+                </div>
+            </div>
+        );
+    });
+
+    // Phase 1–3: Isolated Customer Profile Panel (Active Points, Telegram Link, Inline Edit & PIN Change)
+    const CustomerProfilePanel = memo(({
+        customerAccount,
+        dark = false,
+        syncing = false,
+        syncSource = 'idle', // 'idle' | 'live' | 'cached'
+        syncError = '',
+        onRefresh,
+        onSaveProfile,
+        onChangePin,
+        onViewOrders,
+        onLogout
+    }) => {
+        const [isEditing, setIsEditing] = useState(false);
+        const [saving, setSaving] = useState(false);
+        const [formError, setFormError] = useState('');
+        const [draft, setDraft] = useState(() => ({
+            name: customerAccount?.name || '',
+            telegramContact: customerAccount?.telegramContact || '',
+            note: customerAccount?.note || ''
+        }));
+
+        // Isolated Change 6-Digit PIN State
+        const [isChangingPin, setIsChangingPin] = useState(false);
+        const [savingPin, setSavingPin] = useState(false);
+        const [pinError, setPinError] = useState('');
+        const [showPins, setShowPins] = useState(false);
+        const [pinDraft, setPinDraft] = useState({ currentPin: '', newPin: '', confirmPin: '' });
+
+        useEffect(() => {
+            if (!isEditing && customerAccount) {
+                setDraft({
+                    name: customerAccount.name || '',
+                    telegramContact: customerAccount.telegramContact || '',
+                    note: customerAccount.note || ''
+                });
+                setFormError('');
+            }
+        }, [customerAccount, isEditing]);
+
+        const tgInfo = useMemo(
+            () => parseTelegramContact(customerAccount?.telegramContact),
+            [customerAccount?.telegramContact]
+        );
+
+        const draftTgInfo = useMemo(
+            () => parseTelegramContact(draft.telegramContact),
+            [draft.telegramContact]
+        );
+
+        if (!customerAccount) return null;
+
+        const points = Math.max(0, Math.round(Number(customerAccount.points) || 0));
+        const statusLower = String(customerAccount.status || 'active').trim().toLowerCase();
+        const isActive = statusLower === 'active';
+        const lastSyncLabel = customerAccount.lastSyncedAtMs
+            ? formatDateTime(customerAccount.lastSyncedAtMs)
+            : '';
+
+        const handleOpenEdit = () => {
+            setDraft({
+                name: customerAccount.name || '',
+                telegramContact: customerAccount.telegramContact || '',
+                note: customerAccount.note || ''
+            });
+            setFormError('');
+            setIsChangingPin(false);
+            setPinError('');
+            setIsEditing(true);
+        };
+
+        const handleCancelEdit = () => {
+            if (saving) return;
+            setIsEditing(false);
+            setFormError('');
+        };
+
+        const handleOpenChangePin = () => {
+            setIsEditing(false);
+            setFormError('');
+            setPinDraft({ currentPin: '', newPin: '', confirmPin: '' });
+            setPinError('');
+            setShowPins(false);
+            setIsChangingPin(true);
+        };
+
+        const handleCancelChangePin = () => {
+            if (savingPin) return;
+            setIsChangingPin(false);
+            setPinDraft({ currentPin: '', newPin: '', confirmPin: '' });
+            setPinError('');
+            setShowPins(false);
+        };
+
+        const handleSubmitChangePin = async (e) => {
+            e.preventDefault();
+            if (savingPin || typeof onChangePin !== 'function') return;
+            const currentPin = sanitizeSixDigitPin(pinDraft.currentPin);
+            const newPin = sanitizeSixDigitPin(pinDraft.newPin);
+            const confirmPin = sanitizeSixDigitPin(pinDraft.confirmPin);
+
+            if (currentPin.length !== 6) {
+                setPinError('Please enter your current 6-digit PIN.');
+                return;
+            }
+            if (newPin.length !== 6) {
+                setPinError('New PIN must be exactly 6 digits.');
+                return;
+            }
+            if (newPin !== confirmPin) {
+                setPinError('New PIN and confirmation PIN do not match.');
+                return;
+            }
+            if (newPin === currentPin) {
+                setPinError('New PIN must be different from your current PIN.');
+                return;
+            }
+
+            setSavingPin(true);
+            setPinError('');
+            try {
+                const res = await onChangePin({ currentPin, newPin });
+                if (res && res.ok) {
+                    setIsChangingPin(false);
+                    setPinDraft({ currentPin: '', newPin: '', confirmPin: '' });
+                    setShowPins(false);
+                } else {
+                    setPinError(res?.error || 'Could not update your 6-digit PIN. Please try again.');
+                }
+            } catch (err) {
+                setPinError(err?.message || 'Could not update your 6-digit PIN.');
+            } finally {
+                setSavingPin(false);
+            }
+        };
+
+        const handleSubmitEdit = async (e) => {
+            e.preventDefault();
+            if (saving || typeof onSaveProfile !== 'function') return;
+            const cleanName = String(draft.name || '').trim();
+            const rawTg = String(draft.telegramContact || '').trim();
+            const cleanNote = String(draft.note || '').trim();
+
+            if (!cleanName) {
+                setFormError('Please enter your full name.');
+                return;
+            }
+            if (rawTg && !draftTgInfo.isValid) {
+                setFormError('Invalid Telegram contact. Use @username, phone number, or a t.me/... link.');
+                return;
+            }
+
+            setSaving(true);
+            setFormError('');
+            try {
+                const res = await onSaveProfile({
+                    name: cleanName,
+                    telegramContact: rawTg,
+                    note: cleanNote
+                });
+                if (res && res.ok) {
+                    setIsEditing(false);
+                } else {
+                    setFormError(res?.error || 'Could not save profile changes. Please try again.');
+                }
+            } catch (err) {
+                setFormError(err?.message || 'Could not save profile changes.');
+            } finally {
+                setSaving(false);
+            }
+        };
+
+        return (
+            <div className="space-y-4">
+                {/* Identity Summary & Inline Edit Card */}
+                <div className={`p-4 rounded-2xl border space-y-3 ${
+                    dark ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50 border-slate-200/90'
+                }`}>
+                    {isEditing ? (
+                        <form onSubmit={handleSubmitEdit} className="space-y-3">
+                            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/70 dark:border-slate-800">
+                                <span className="text-xs font-black uppercase tracking-wider text-blue-600 dark:text-blue-400 flex items-center gap-1.5">
+                                    <i className="fas fa-user-pen text-[11px]"></i>
+                                    <span>Edit Profile</span>
+                                </span>
+                                <span className="text-[10.5px] font-mono opacity-65 truncate">
+                                    <i className="fas fa-phone text-[9px] mr-1"></i>{customerAccount.phone}
+                                </span>
+                            </div>
+
+                            {formError && (
+                                <div
+                                    role="alert"
+                                    className={`p-2.5 rounded-xl border text-[11px] font-semibold flex items-start gap-2 ${
+                                        dark
+                                            ? 'bg-rose-950/45 border-rose-500/40 text-rose-200'
+                                            : 'bg-rose-50 border-rose-200 text-rose-700'
+                                    }`}
+                                >
+                                    <i className="fas fa-circle-exclamation mt-0.5 shrink-0 text-rose-500"></i>
+                                    <span className="leading-snug break-words">{formError}</span>
+                                </div>
+                            )}
+
+                            <div className="space-y-1">
+                                <label className={`block text-[11px] font-extrabold ${dark ? 'text-slate-200' : 'text-slate-700'}`}>
+                                    Full Name <span className="text-rose-500">*</span>
+                                </label>
+                                <div className="relative">
+                                    <i className="fas fa-user absolute left-3.5 top-1/2 -translate-y-1/2 text-xs text-slate-400 pointer-events-none"></i>
+                                    <input
+                                        type="text"
+                                        required
+                                        maxLength={60}
+                                        disabled={saving}
+                                        value={draft.name}
+                                        onChange={e => setDraft(d => ({ ...d, name: e.target.value }))}
+                                        placeholder="Your full name"
+                                        className={inputClass(dark, 'w-full pl-10 !min-h-[42px] disabled:opacity-60')}
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                    <label className={`block text-[11px] font-extrabold ${dark ? 'text-slate-200' : 'text-slate-700'}`}>
+                                        Telegram Contact <span className="opacity-55 font-semibold">(Number / Link)</span>
+                                    </label>
+                                    {draft.telegramContact.trim() && (
+                                        draftTgInfo.isValid && draftTgInfo.href ? (
+                                            <span className="text-[10px] font-extrabold text-sky-600 dark:text-sky-400 truncate max-w-[165px]">
+                                                <i className="fas fa-check-circle mr-1"></i>{draftTgInfo.href.replace('https://', '')}
+                                            </span>
+                                        ) : (
+                                            <span className="text-[10px] font-bold text-rose-500">Invalid format</span>
+                                        )
+                                    )}
+                                </div>
+                                <div className="relative">
+                                    <i className="fab fa-telegram absolute left-3.5 top-1/2 -translate-y-1/2 text-xs text-sky-500 pointer-events-none"></i>
+                                    <input
+                                        type="text"
+                                        maxLength={80}
+                                        disabled={saving}
+                                        value={draft.telegramContact}
+                                        onChange={e => setDraft(d => ({ ...d, telegramContact: e.target.value }))}
+                                        placeholder="@username, 012 345 678, or t.me/..."
+                                        className={inputClass(dark, 'w-full pl-10 !min-h-[42px] disabled:opacity-60')}
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="space-y-1">
+                                <label className={`block text-[11px] font-extrabold ${dark ? 'text-slate-200' : 'text-slate-700'}`}>
+                                    Delivery Note <span className="opacity-55 font-semibold">(Optional)</span>
+                                </label>
+                                <div className="relative">
+                                    <i className="fas fa-note-sticky absolute left-3.5 top-1/2 -translate-y-1/2 text-xs text-slate-400 pointer-events-none"></i>
+                                    <input
+                                        type="text"
+                                        maxLength={160}
+                                        disabled={saving}
+                                        value={draft.note}
+                                        onChange={e => setDraft(d => ({ ...d, note: e.target.value }))}
+                                        placeholder="Delivery landmark or preference"
+                                        className={inputClass(dark, 'w-full pl-10 !min-h-[42px] disabled:opacity-60')}
+                                    />
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2 pt-1">
+                                <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={handleCancelEdit}
+                                    className={`min-h-[40px] py-2 px-3 rounded-xl border text-xs font-extrabold transition disabled:opacity-50 ${
+                                        dark
+                                            ? 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                            : 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
+                                    }`}
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={saving}
+                                    className="min-h-[40px] py-2 px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm flex items-center justify-center gap-1.5 transition active:scale-[0.99]"
+                                >
+                                    <i className={`fas ${saving ? 'fa-spinner fa-spin' : 'fa-check'} text-[11px]`}></i>
+                                    <span>{saving ? 'Saving...' : 'Save Changes'}</span>
+                                </button>
+                            </div>
+                        </form>
+                    ) : (
+                        <>
+                            <div className="flex items-center gap-3">
+                                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white font-black text-lg flex items-center justify-center shrink-0 shadow-md shadow-blue-600/20">
+                                    {(customerAccount.name || 'C').trim().charAt(0).toUpperCase()}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                    <div className="font-black text-sm sm:text-base truncate">{customerAccount.name}</div>
+                                    <div className="text-xs font-mono opacity-70 truncate flex items-center gap-1.5 mt-0.5">
+                                        <i className="fas fa-phone text-[10px] text-blue-500"></i>
+                                        <span>{customerAccount.phone}</span>
+                                    </div>
+                                </div>
+                                {typeof onSaveProfile === 'function' && (
+                                    <button
+                                        type="button"
+                                        onClick={handleOpenEdit}
+                                        aria-label="Edit Customer Profile"
+                                        className={`min-h-[34px] px-3 py-1.5 rounded-xl border text-[11px] font-extrabold inline-flex items-center gap-1.5 shrink-0 transition active:scale-95 ${
+                                            dark
+                                                ? 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-blue-300'
+                                                : 'bg-white hover:bg-blue-50 border-slate-200 text-blue-600 shadow-2xs'
+                                        }`}
+                                    >
+                                        <i className="fas fa-pen text-[10px]"></i>
+                                        <span>Edit</span>
+                                    </button>
+                                )}
+                            </div>
+
+                            {/* Phase 2: Clickable Telegram Contact Row */}
+                            <div className={`p-2.5 rounded-xl border flex items-center justify-between gap-2.5 ${
+                                tgInfo.href
+                                    ? dark
+                                        ? 'bg-sky-950/35 border-sky-500/35'
+                                        : 'bg-sky-50/85 border-sky-200'
+                                    : dark
+                                        ? 'bg-slate-900/70 border-slate-800'
+                                        : 'bg-white border-slate-200/80'
+                            }`}>
+                                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                    <span className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                                        tgInfo.href
+                                            ? 'bg-sky-500 text-white shadow-xs'
+                                            : dark ? 'bg-slate-800 text-slate-400' : 'bg-slate-100 text-slate-400'
+                                    }`}>
+                                        <i className="fab fa-telegram text-sm"></i>
+                                    </span>
+                                    <div className="min-w-0 flex-1">
+                                        <div className="text-[10px] font-black uppercase tracking-wider opacity-60">
+                                            Telegram Contact
+                                        </div>
+                                        {tgInfo.raw ? (
+                                            <div className="text-xs font-extrabold truncate text-sky-600 dark:text-sky-300">
+                                                {tgInfo.display}
+                                            </div>
+                                        ) : (
+                                            <div className="text-[11px] font-semibold opacity-55 italic truncate">
+                                                Not linked yet
+                                            </div>
+                                        )}
+                                    </div>
+                                </div>
+                                {tgInfo.href ? (
+                                    <a
+                                        href={tgInfo.href}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        aria-label={`Open Telegram contact ${tgInfo.display}`}
+                                        className="min-h-[32px] px-3 py-1 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 shrink-0 shadow-xs transition active:scale-95"
+                                    >
+                                        <span>Open</span>
+                                        <i className="fas fa-arrow-up-right-from-square text-[9px]"></i>
+                                    </a>
+                                ) : typeof onSaveProfile === 'function' ? (
+                                    <button
+                                        type="button"
+                                        onClick={handleOpenEdit}
+                                        className={`min-h-[32px] px-3 py-1 rounded-xl border text-[11px] font-extrabold inline-flex items-center gap-1 shrink-0 transition active:scale-95 ${
+                                            dark
+                                                ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-sky-300'
+                                                : 'bg-sky-50 hover:bg-sky-100 border-sky-200 text-sky-700'
+                                        }`}
+                                    >
+                                        <i className="fas fa-plus text-[9px]"></i>
+                                        <span>Add</span>
+                                    </button>
+                                ) : null}
+                            </div>
+
+                            {(customerAccount.registeredShopName || customerAccount.note) && (
+                                <div className={`pt-2.5 border-t space-y-1.5 text-xs ${
+                                    dark ? 'border-slate-800 text-slate-300' : 'border-slate-200/80 text-slate-600'
+                                }`}>
+                                    {customerAccount.registeredShopName && (
+                                        <div className="flex items-center gap-1.5 truncate">
+                                            <i className="fas fa-store text-[10px] text-emerald-500 shrink-0"></i>
+                                            <span className="truncate font-semibold">{customerAccount.registeredShopName}</span>
+                                        </div>
+                                    )}
+                                    {customerAccount.note && (
+                                        <div className="flex items-start gap-1.5 opacity-80">
+                                            <i className="fas fa-note-sticky text-[10px] text-blue-500 mt-0.5 shrink-0"></i>
+                                            <span className="leading-snug break-words">{customerAccount.note}</span>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </>
+                    )}
+                </div>
+
+                {/* Dedicated Live Active Points Card */}
+                <div className={`p-4 rounded-2xl border space-y-2.5 ${
+                    dark
+                        ? 'bg-gradient-to-br from-amber-950/35 via-slate-950 to-slate-900 border-amber-500/35'
+                        : 'bg-gradient-to-br from-amber-50 via-white to-orange-50/60 border-amber-200'
+                }`}>
+                    <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                            <span className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 ${
+                                dark ? 'bg-amber-500/20 text-amber-300' : 'bg-amber-100 text-amber-700'
+                            }`}>
+                                <i className="fas fa-coins text-xs"></i>
                             </span>
+                            <span className="text-[11px] font-black uppercase tracking-wider opacity-80 truncate">
+                                Active Points
+                            </span>
+                            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase shrink-0 ${
+                                isActive
+                                    ? dark ? 'bg-emerald-500/20 text-emerald-300' : 'bg-emerald-100 text-emerald-700'
+                                    : dark ? 'bg-rose-500/20 text-rose-300' : 'bg-rose-100 text-rose-700'
+                            }`}>
+                                <span className={`w-1.5 h-1.5 rounded-full ${
+                                    isActive ? 'bg-emerald-500' : 'bg-rose-500'
+                                } ${syncing ? 'animate-ping' : ''}`}></span>
+                                <span>{isActive ? 'Active' : statusLower}</span>
+                            </span>
+                        </div>
+
+                        <button
+                            type="button"
+                            disabled={syncing}
+                            onClick={() => onRefresh && onRefresh({ force: true })}
+                            title="Refresh Active Points"
+                            aria-label="Refresh Active Points"
+                            className={`min-h-[30px] px-2.5 py-1 rounded-xl border text-[10.5px] font-extrabold inline-flex items-center gap-1.5 shrink-0 transition active:scale-95 disabled:opacity-60 ${
+                                dark
+                                    ? 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-amber-300'
+                                    : 'bg-white hover:bg-amber-50 border-amber-200 text-amber-700 shadow-2xs'
+                            }`}
+                        >
+                            <i className={`fas fa-rotate text-[10px] ${syncing ? 'fa-spin' : ''}`}></i>
+                            <span>{syncing ? 'Syncing' : 'Refresh'}</span>
+                        </button>
+                    </div>
+
+                    <div className="flex items-baseline justify-between gap-2">
+                        <div className="flex items-baseline gap-1.5">
+                            <span className="text-2xl sm:text-3xl font-black tracking-tight tabular-nums text-amber-600 dark:text-amber-300">
+                                {khrFmt.format(points)}
+                            </span>
+                            <span className="text-xs font-extrabold uppercase opacity-65">pts</span>
+                        </div>
+                        <div className="text-[10px] font-semibold opacity-65 text-right truncate">
+                            {syncing
+                                ? 'Checking live balance...'
+                                : syncSource === 'cached'
+                                    ? 'Offline • Cached'
+                                    : lastSyncLabel
+                                        ? `Synced ${lastSyncLabel}`
+                                        : 'Ready to sync'}
+                        </div>
+                    </div>
+
+                    {syncError && (
+                        <div className="text-[10.5px] font-semibold text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                            <i className="fas fa-circle-info text-[10px] shrink-0"></i>
+                            <span className="truncate">{syncError}</span>
+                        </div>
+                    )}
+                </div>
+
+                {/* Security: Change 6-Digit PIN Card */}
+                {typeof onChangePin === 'function' && (
+                    <div className={`p-3.5 rounded-2xl border space-y-3 ${
+                        dark ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50 border-slate-200/90'
+                    }`}>
+                        {!isChangingPin ? (
+                            <div className="flex items-center justify-between gap-2.5">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                    <span className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                                        dark ? 'bg-indigo-500/20 text-indigo-300' : 'bg-indigo-100 text-indigo-600'
+                                    }`}>
+                                        <i className="fas fa-key text-xs"></i>
+                                    </span>
+                                    <div className="min-w-0">
+                                        <div className="text-xs font-extrabold truncate">6-Digit Security PIN</div>
+                                        <div className="text-[10.5px] opacity-65 truncate">Used to sign in to your account</div>
+                                    </div>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={handleOpenChangePin}
+                                    className={`min-h-[34px] px-3 py-1.5 rounded-xl border text-[11px] font-extrabold inline-flex items-center gap-1.5 shrink-0 transition active:scale-95 ${
+                                        dark
+                                            ? 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-indigo-300'
+                                            : 'bg-white hover:bg-indigo-50 border-slate-200 text-indigo-600 shadow-2xs'
+                                    }`}
+                                >
+                                    <i className="fas fa-shield-halved text-[10px]"></i>
+                                    <span>Change PIN</span>
+                                </button>
+                            </div>
+                        ) : (
+                            <form onSubmit={handleSubmitChangePin} className="space-y-3">
+                                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/70 dark:border-slate-800">
+                                    <span className="text-xs font-black uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
+                                        <i className="fas fa-key text-[11px]"></i>
+                                        <span>Change 6-Digit PIN</span>
+                                    </span>
+                                    <button
+                                        type="button"
+                                        disabled={savingPin}
+                                        onClick={() => setShowPins(v => !v)}
+                                        className={`px-2 py-1 rounded-lg text-[10.5px] font-bold inline-flex items-center gap-1 transition ${
+                                            dark ? 'bg-slate-800 text-slate-300 hover:text-white' : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900'
+                                        }`}
+                                    >
+                                        <i className={`fas ${showPins ? 'fa-eye-slash' : 'fa-eye'} text-[10px]`}></i>
+                                        <span>{showPins ? 'Hide' : 'Show'}</span>
+                                    </button>
+                                </div>
+
+                                {pinError && (
+                                    <div
+                                        role="alert"
+                                        className={`p-2.5 rounded-xl border text-[11px] font-semibold flex items-start gap-2 ${
+                                            dark
+                                                ? 'bg-rose-950/45 border-rose-500/40 text-rose-200'
+                                                : 'bg-rose-50 border-rose-200 text-rose-700'
+                                        }`}
+                                    >
+                                        <i className="fas fa-circle-exclamation mt-0.5 shrink-0 text-rose-500"></i>
+                                        <span className="leading-snug break-words">{pinError}</span>
+                                    </div>
+                                )}
+
+                                <div className="space-y-1">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <label className={`block text-[11px] font-extrabold ${dark ? 'text-slate-200' : 'text-slate-700'}`}>
+                                            Current 6-Digit PIN
+                                        </label>
+                                        <span className={`text-[10px] font-mono font-bold tabular-nums ${
+                                            pinDraft.currentPin.length === 6 ? 'text-emerald-500' : 'opacity-55'
+                                        }`}>
+                                            {pinDraft.currentPin.length}/6
+                                        </span>
+                                    </div>
+                                    <input
+                                        type={showPins ? 'text' : 'password'}
+                                        inputMode="numeric"
+                                        maxLength={6}
+                                        required
+                                        autoComplete="current-password"
+                                        disabled={savingPin}
+                                        value={pinDraft.currentPin}
+                                        onChange={e => setPinDraft(d => ({ ...d, currentPin: sanitizeSixDigitPin(e.target.value) }))}
+                                        placeholder="••••••"
+                                        className={inputClass(dark, 'w-full !min-h-[42px] font-mono tracking-widest disabled:opacity-60')}
+                                    />
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                    <div className="space-y-1">
+                                        <div className="flex items-center justify-between gap-1">
+                                            <label className={`block text-[11px] font-extrabold ${dark ? 'text-slate-200' : 'text-slate-700'}`}>
+                                                New PIN
+                                            </label>
+                                            <span className={`text-[10px] font-mono font-bold tabular-nums ${
+                                                pinDraft.newPin.length === 6 ? 'text-emerald-500' : 'opacity-55'
+                                            }`}>
+                                                {pinDraft.newPin.length}/6
+                                            </span>
+                                        </div>
+                                        <input
+                                            type={showPins ? 'text' : 'password'}
+                                            inputMode="numeric"
+                                            maxLength={6}
+                                            required
+                                            autoComplete="new-password"
+                                            disabled={savingPin}
+                                            value={pinDraft.newPin}
+                                            onChange={e => setPinDraft(d => ({ ...d, newPin: sanitizeSixDigitPin(e.target.value) }))}
+                                            placeholder="••••••"
+                                            className={inputClass(dark, 'w-full !min-h-[42px] font-mono tracking-widest disabled:opacity-60')}
+                                        />
+                                    </div>
+
+                                    <div className="space-y-1">
+                                        <div className="flex items-center justify-between gap-1">
+                                            <label className={`block text-[11px] font-extrabold ${dark ? 'text-slate-200' : 'text-slate-700'}`}>
+                                                Confirm PIN
+                                            </label>
+                                            <span className={`text-[10px] font-mono font-bold tabular-nums ${
+                                                pinDraft.confirmPin.length === 6 && pinDraft.confirmPin === pinDraft.newPin ? 'text-emerald-500' : 'opacity-55'
+                                            }`}>
+                                                {pinDraft.confirmPin.length}/6
+                                            </span>
+                                        </div>
+                                        <input
+                                            type={showPins ? 'text' : 'password'}
+                                            inputMode="numeric"
+                                            maxLength={6}
+                                            required
+                                            autoComplete="new-password"
+                                            disabled={savingPin}
+                                            value={pinDraft.confirmPin}
+                                            onChange={e => setPinDraft(d => ({ ...d, confirmPin: sanitizeSixDigitPin(e.target.value) }))}
+                                            placeholder="••••••"
+                                            className={inputClass(dark, 'w-full !min-h-[42px] font-mono tracking-widest disabled:opacity-60')}
+                                        />
+                                    </div>
+                                </div>
+
+                                <div className="grid grid-cols-2 gap-2 pt-1">
+                                    <button
+                                        type="button"
+                                        disabled={savingPin}
+                                        onClick={handleCancelChangePin}
+                                        className={`min-h-[40px] py-2 px-3 rounded-xl border text-xs font-extrabold transition disabled:opacity-50 ${
+                                            dark
+                                                ? 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                                                : 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
+                                        }`}
+                                    >
+                                        Cancel
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={savingPin}
+                                        className="min-h-[40px] py-2 px-3 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 disabled:opacity-60 text-white text-xs font-extrabold shadow-sm flex items-center justify-center gap-1.5 transition active:scale-[0.99]"
+                                    >
+                                        <i className={`fas ${savingPin ? 'fa-spinner fa-spin' : 'fa-check'} text-[11px]`}></i>
+                                        <span>{savingPin ? 'Updating...' : 'Update PIN'}</span>
+                                    </button>
+                                </div>
+                            </form>
                         )}
+                    </div>
+                )}
+
+                {/* Primary Profile Actions */}
+                <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                        type="button"
+                        onClick={onViewOrders}
+                        className="min-h-[44px] py-2.5 px-4 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-blue-600/20 flex items-center justify-center gap-1.5 transition active:scale-[0.99]"
+                    >
+                        <i className="fas fa-receipt text-xs"></i>
+                        <span>My Orders</span>
                     </button>
                     <button
                         type="button"
-                        onClick={onReturnToStore}
-                        className={`min-h-[48px] px-3.5 py-2.5 rounded-2xl border text-xs font-extrabold flex items-center justify-center gap-2 touch-manipulation transition active:scale-[0.97] ${
+                        onClick={onLogout}
+                        className={`min-h-[44px] py-2.5 px-4 rounded-2xl border text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 transition active:scale-[0.99] ${
                             dark
-                                ? 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-blue-300'
-                                : 'bg-white hover:bg-blue-50 border-slate-200 text-blue-700 shadow-2xs'
+                                ? 'bg-rose-950/40 hover:bg-rose-950/65 border-rose-500/35 text-rose-300'
+                                : 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-600'
                         }`}
                     >
-                        <i className="fas fa-store text-xs shrink-0"></i>
-                        <span className="truncate">Front Store</span>
-                    </button>
-                    <button
-                        type="button"
-                        onClick={onSignOut}
-                        className={`min-h-[48px] px-3.5 py-2.5 rounded-2xl border text-xs font-extrabold flex items-center justify-center gap-2 touch-manipulation transition active:scale-[0.97] ${
-                            dark
-                                ? 'bg-rose-950/35 hover:bg-rose-950/60 border-rose-500/35 text-rose-300'
-                                : 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700 shadow-2xs'
-                        }`}
-                    >
-                        <i className="fas fa-right-from-bracket text-xs shrink-0"></i>
-                        <span className="truncate">Sign Out</span>
+                        <i className="fas fa-right-from-bracket text-xs"></i>
+                        <span>Sign Out</span>
                     </button>
                 </div>
             </div>
@@ -14257,11 +14910,15 @@
         const [showCustomerAuthModal, setShowCustomerAuthModal] = useState(false);
         const [customerAuthTab, setCustomerAuthTab] = useState('login');
         const [custLoginForm, setCustLoginForm] = useState({ phone: '', pin: '' });
-        const [custRegisterForm, setCustRegisterForm] = useState({ name: '', phone: '', pin: '', note: '' });
+        const [custRegisterForm, setCustRegisterForm] = useState({ name: '', phone: '', telegramContact: '', pin: '', note: '' });
         const [customerAuthBusy, setCustomerAuthBusy] = useState(false);
         const [customerAuthStep, setCustomerAuthStep] = useState('');
         const [customerAuthError, setCustomerAuthError] = useState('');
         const [showPinText, setShowPinText] = useState(false);
+        const [profileSyncing, setProfileSyncing] = useState(false);
+        const [profileSyncSource, setProfileSyncSource] = useState('idle'); // 'idle' | 'live' | 'cached'
+        const [profileSyncError, setProfileSyncError] = useState('');
+        const lastProfileSyncRef = useRef(0);
 
         // --- Staff Auth & POS Modals ---
         const [showStaffLoginModal, setShowStaffLoginModal] = useState(false);
@@ -16199,68 +16856,220 @@
             if (!phoneKey || !record) return;
             try {
                 const map = JSON.parse(localStorage.getItem('solaris_b2c_customer_quick_cache_v1') || '{}');
+                const prev = map?.[phoneKey] || {};
                 map[phoneKey] = {
-                    id: record.id,
-                    name: record.name || 'Customer',
-                    phone: record.phone || '',
+                    id: record.id || prev.id || `cust_${phoneKey}`,
+                    name: record.name || prev.name || 'Customer',
+                    phone: record.phone || prev.phone || '',
                     phoneKey,
-                    pinHash: record.pinHash || '',
-                    note: record.note || '',
-                    points: Number(record.points) || 0,
-                    registeredShopId: record.registeredShopId || record.shopId || '',
-                    registeredShopName: record.registeredShopName || record.shopName || '',
+                    pinHash: record.pinHash || prev.pinHash || '',
+                    note: record.note ?? prev.note ?? '',
+                    telegramContact: String(record.telegramContact ?? record.telegram ?? prev.telegramContact ?? '').trim(),
+                    points: Math.max(0, Math.round(Number(record.points) || 0)),
+                    status: String(record.status || prev.status || 'active').trim().toLowerCase(),
+                    registeredShopId: record.registeredShopId || record.shopId || prev.registeredShopId || '',
+                    registeredShopName: record.registeredShopName || record.shopName || prev.registeredShopName || '',
+                    lastSyncedAtMs: Number(record.lastSyncedAtMs) || Date.now(),
                     cachedAtMs: Date.now()
                 };
                 localStorage.setItem('solaris_b2c_customer_quick_cache_v1', JSON.stringify(map));
             } catch (e) {}
         }, []);
 
-        // Parallel Single-Round-Trip Customer Lookup in /customers/ (replaces 3-4 sequential awaits)
-        const lookupCustomerInFirestore = useCallback(async (phoneKey, rawPhone, includeLegacy = false) => {
-            const docId = `cust_${phoneKey}`;
-            const tasks = [
-                withTimeout(b2cDb.collection('customers').doc(docId).get(), 6500, 'Customer Direct Lookup'),
-                withTimeout(b2cDb.collection('customers').where('phoneKey', '==', phoneKey).limit(1).get(), 6500, 'Customer PhoneKey Lookup')
-            ];
-            if (rawPhone && rawPhone !== phoneKey) {
-                tasks.push(withTimeout(b2cDb.collection('customers').where('phone', '==', rawPhone).limit(1).get(), 6500, 'Customer Phone Lookup'));
+        // Phase 1: CostGuard On-Demand Customer Profile & Active Points Sync (20s Cooldown)
+        const refreshCustomerProfile = useCallback(async ({ force = false } = {}) => {
+            if (!customerAccount?.id) return null;
+            const nowMs = Date.now();
+            if (!force && (nowMs - lastProfileSyncRef.current) < 20000) {
+                return customerAccount;
             }
-            if (includeLegacy) {
-                tasks.push(withTimeout(b2cDb.collection('b2c_customers').doc(docId).get(), 5000, 'Legacy Customer Lookup'));
-            }
-
-            const results = await Promise.allSettled(tasks);
-            let allFailed = true;
-            let firstErr = null;
-
-            for (let i = 0; i < results.length; i++) {
-                const res = results[i];
-                if (res.status === 'rejected') {
-                    if (!firstErr) firstErr = res.reason;
-                    continue;
-                }
-                allFailed = false;
-                const snap = res.value;
-                if (snap && typeof snap.exists === 'boolean' && snap.exists) {
-                    return { id: snap.id, ...(snap.data() || {}) };
-                }
-                if (snap && Array.isArray(snap.docs) && snap.docs.length > 0) {
-                    const d = snap.docs[0];
-                    return { id: d.id, ...(d.data() || {}) };
-                }
+            if (!isDbReady || !b2cDb) {
+                setProfileSyncSource('cached');
+                setProfileSyncError('Offline mode — showing cached balance.');
+                return customerAccount;
             }
 
-            if (allFailed && firstErr) throw firstErr;
-            return null;
-        }, []);
+            setProfileSyncing(true);
+            setProfileSyncError('');
+            try {
+                const snap = await withTimeout(
+                    b2cDb.collection('customers').doc(customerAccount.id).get(),
+                    6000,
+                    'Refresh Customer Profile'
+                );
+                if (!snap || !snap.exists) {
+                    setProfileSyncSource('cached');
+                    return customerAccount;
+                }
+                const syncedMs = Date.now();
+                const updated = normalizeCustomerAccount(
+                    { id: snap.id, ...(snap.data() || {}), lastSyncedAtMs: syncedMs },
+                    customerAccount
+                );
+                lastProfileSyncRef.current = syncedMs;
+                setCustomerAccount(prev => (prev && prev.id === updated.id ? updated : prev));
+                if (updated?.phoneKey) writeCustomerQuickCache(updated.phoneKey, updated);
+                setProfileSyncSource('live');
+                return updated;
+            } catch (err) {
+                setProfileSyncSource('cached');
+                setProfileSyncError('Could not reach cloud — showing last saved points.');
+                return customerAccount;
+            } finally {
+                setProfileSyncing(false);
+            }
+        }, [customerAccount, isDbReady, writeCustomerQuickCache]);
 
-        const finishCustomerAuth = useCallback((accountObj, welcomeMsg) => {
+        // Auto-sync live Active Points when opening the Customer Profile tab
+        useEffect(() => {
+            if (showCustomerAuthModal && customerAuthTab === 'profile' && customerAccount?.id) {
+                refreshCustomerProfile({ force: false });
+            }
+        }, [showCustomerAuthModal, customerAuthTab, customerAccount?.id, refreshCustomerProfile]);
+
+        // Phase 3: Save Edited Customer Profile (Full Name, Telegram Contact & Delivery Note)
+        const handleUpdateCustomerProfile = useCallback(async ({ name, telegramContact, note }) => {
+            if (!customerAccount?.id) return { ok: false, error: 'No active customer session.' };
+            const cleanName = String(name || '').trim().slice(0, 60);
+            const rawTelegram = String(telegramContact || '').trim().slice(0, 80);
+            const cleanNote = String(note || '').trim().slice(0, 160);
+            if (!cleanName) return { ok: false, error: 'Please enter your full name.' };
+
+            const parsedTg = parseTelegramContact(rawTelegram);
+            if (rawTelegram && !parsedTg.isValid) {
+                return { ok: false, error: 'Invalid Telegram contact. Use @username, phone number, or a t.me/... link.' };
+            }
+
+            const nowMs = Date.now();
+            const patch = {
+                name: cleanName,
+                telegramContact: parsedTg.raw,
+                telegramUrl: parsedTg.href || '',
+                note: cleanNote,
+                updatedAtMs: nowMs
+            };
+
+            try {
+                if (isDbReady && b2cDb) {
+                    await withTimeout(
+                        b2cDb.collection('customers').doc(customerAccount.id).set({
+                            ...patch,
+                            updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                        }, { merge: true }),
+                        8000,
+                        'Update Customer Profile'
+                    );
+                } else {
+                    const localMap = JSON.parse(localStorage.getItem('solaris_b2c_local_customers_v1') || '{}');
+                    const key = customerAccount.phoneKey || normalizePhoneKey(customerAccount.phone);
+                    if (key && localMap[key]) {
+                        localMap[key] = { ...localMap[key], ...patch };
+                        localStorage.setItem('solaris_b2c_local_customers_v1', JSON.stringify(localMap));
+                    }
+                }
+
+                const updated = normalizeCustomerAccount({
+                    ...customerAccount,
+                    ...patch,
+                    lastSyncedAtMs: nowMs
+                });
+                lastProfileSyncRef.current = nowMs;
+                setCustomerAccount(updated);
+                if (updated?.phoneKey) writeCustomerQuickCache(updated.phoneKey, updated);
+                setProfileSyncSource(isDbReady ? 'live' : 'cached');
+                showToast('Customer profile updated!', 'success');
+                return { ok: true, account: updated };
+            } catch (err) {
+                const msg = formatFirestoreErr(err, 'Failed to update customer profile.');
+                showToast(msg, 'error');
+                return { ok: false, error: msg };
+            }
+        }, [customerAccount, isDbReady, writeCustomerQuickCache, showToast]);
+
+        // Change Customer 6-Digit PIN (Verifies current PIN against Firestore / local store before updating hash)
+        const handleChangeCustomerPin = useCallback(async ({ currentPin, newPin }) => {
+            if (!customerAccount?.id) return { ok: false, error: 'No active customer session.' };
+            const phoneKey = customerAccount.phoneKey || normalizePhoneKey(customerAccount.phone);
+            const cleanCurrent = sanitizeSixDigitPin(currentPin);
+            const cleanNew = sanitizeSixDigitPin(newPin);
+
+            if (!phoneKey) return { ok: false, error: 'Phone number missing on customer profile.' };
+            if (cleanCurrent.length !== 6 || cleanNew.length !== 6) {
+                return { ok: false, error: 'PIN code must be exactly 6 digits.' };
+            }
+            if (cleanCurrent === cleanNew) {
+                return { ok: false, error: 'New PIN must be different from your current PIN.' };
+            }
+
+            try {
+                const [currentHash, newHash] = await Promise.all([
+                    hashCustomerPin(phoneKey, cleanCurrent),
+                    hashCustomerPin(phoneKey, cleanNew)
+                ]);
+                const nowMs = Date.now();
+
+                if (isDbReady && b2cDb) {
+                    const docRef = b2cDb.collection('customers').doc(customerAccount.id);
+                    const snap = await withTimeout(docRef.get(), 7000, 'Verify Current PIN');
+                    if (!snap || !snap.exists) {
+                        return { ok: false, error: 'Customer account not found in cloud database.' };
+                    }
+                    const data = snap.data() || {};
+                    if (data.pinHash && data.pinHash !== currentHash) {
+                        return { ok: false, error: 'Current 6-digit PIN is incorrect.' };
+                    }
+                    await withTimeout(
+                        docRef.set({
+                            pinHash: newHash,
+                            pinUpdatedAtMs: nowMs,
+                            updatedAtMs: nowMs,
+                            updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                        }, { merge: true }),
+                        8000,
+                        'Update Customer PIN'
+                    );
+                } else {
+                    const localMap = JSON.parse(localStorage.getItem('solaris_b2c_local_customers_v1') || '{}');
+                    const found = localMap[phoneKey];
+                    const quickCached = readCustomerQuickCache(phoneKey);
+                    const storedHash = found?.pinHash || quickCached?.pinHash || '';
+                    if (storedHash && storedHash !== currentHash) {
+                        return { ok: false, error: 'Current 6-digit PIN is incorrect.' };
+                    }
+                    if (found) {
+                        localMap[phoneKey] = { ...found, pinHash: newHash, pinUpdatedAtMs: nowMs, updatedAtMs: nowMs };
+                        localStorage.setItem('solaris_b2c_local_customers_v1', JSON.stringify(localMap));
+                    }
+                }
+
+                writeCustomerQuickCache(phoneKey, {
+                    ...customerAccount,
+                    pinHash: newHash,
+                    updatedAtMs: nowMs
+                });
+                showToast('Your 6-digit PIN has been updated!', 'success');
+                return { ok: true };
+            } catch (err) {
+                const msg = formatFirestoreErr(err, 'Failed to update 6-digit PIN.');
+                showToast(msg, 'error');
+                return { ok: false, error: msg };
+            }
+        }, [customerAccount, isDbReady, readCustomerQuickCache, writeCustomerQuickCache, showToast]);
+
+        const finishCustomerAuth = useCallback((accountObj, welcomeMsg = '') => {
+            if (!accountObj) return;
             setCustomerAccount(accountObj);
+            setCheckoutForm(prev => ({
+                ...prev,
+                customerName: accountObj.name || prev.customerName,
+                customerPhone: accountObj.phone || prev.customerPhone
+            }));
             setShowCustomerAuthModal(false);
             setCustomerAuthError('');
             setCustomerAuthStep('');
             setShowPinText(false);
-            showToast(welcomeMsg, 'success');
+            if (welcomeMsg) showToast(welcomeMsg, 'success');
+
             if (pendingAddProductRef.current) {
                 const queuedProd = pendingAddProductRef.current;
                 pendingAddProductRef.current = null;
@@ -16271,6 +17080,39 @@
                 setShowCheckoutModal(true);
             }
         }, [addToCartInternal, showToast]);
+
+        const lookupCustomerInFirestore = useCallback(async (phoneKey, rawPhone = '', preferWithPin = false) => {
+            if (!b2cDb || !phoneKey) return null;
+            const defaultId = `cust_${phoneKey}`;
+            const tasks = [
+                withTimeout(b2cDb.collection('customers').doc(defaultId).get(), 7000, 'Customer Direct Lookup').catch(() => null),
+                withTimeout(b2cDb.collection('customers').where('phoneKey', '==', phoneKey).limit(2).get(), 7000, 'Customer PhoneKey Lookup').catch(() => null)
+            ];
+            if (rawPhone && rawPhone !== phoneKey) {
+                tasks.push(
+                    withTimeout(b2cDb.collection('customers').where('phone', '==', rawPhone).limit(2).get(), 7000, 'Customer Phone Lookup').catch(() => null)
+                );
+            }
+            const [directSnap, byKeySnap, byPhoneSnap] = await Promise.all(tasks);
+            const candidates = [];
+            if (directSnap && directSnap.exists) {
+                candidates.push({ id: directSnap.id, ...(directSnap.data() || {}) });
+            }
+            [byKeySnap, byPhoneSnap].forEach(qSnap => {
+                if (!qSnap || !Array.isArray(qSnap.docs)) return;
+                qSnap.docs.forEach(d => {
+                    if (!candidates.some(c => c.id === d.id)) {
+                        candidates.push({ id: d.id, ...(d.data() || {}) });
+                    }
+                });
+            });
+            if (candidates.length === 0) return null;
+            if (preferWithPin) {
+                const withPin = candidates.find(c => Boolean(c.pinHash));
+                if (withPin) return withPin;
+            }
+            return candidates[0];
+        }, []);
 
         const handleCustomerLogin = useCallback(async (e) => {
             e.preventDefault();
@@ -16288,33 +17130,33 @@
                 if (cached && cached.pinHash) {
                     const pinHashFast = await hashCustomerPin(phoneKey, pin);
                     if (cached.pinHash === pinHashFast) {
-                        const fastAccount = {
+                        const fastAccount = normalizeCustomerAccount({
                             id: cached.id,
                             name: cached.name || 'Customer',
                             phone: cached.phone || rawPhone,
                             phoneKey,
                             note: cached.note || '',
+                            telegramContact: cached.telegramContact || '',
                             points: Number(cached.points) || 0,
+                            status: cached.status || 'active',
                             registeredShopId: cached.registeredShopId || '',
-                            registeredShopName: cached.registeredShopName || ''
-                        };
+                            registeredShopName: cached.registeredShopName || '',
+                            lastSyncedAtMs: Number(cached.lastSyncedAtMs) || 0
+                        });
                         setCustLoginForm(f => ({ ...f, pin: '' }));
                         finishCustomerAuth(fastAccount, `Welcome back, ${fastAccount.name}!`);
 
-                        // Silent background refresh to keep points/note up to date with /customers/
+                        // Silent background refresh to keep points/note/telegram up to date with /customers/
                         if (isDbReady) {
                             b2cDb.collection('customers').doc(cached.id).get().then(snap => {
                                 if (!snap.exists) return;
                                 const d = snap.data() || {};
-                                const refreshed = {
-                                    ...fastAccount,
-                                    name: d.name || fastAccount.name,
-                                    phone: d.phone || fastAccount.phone,
-                                    note: d.note ?? fastAccount.note,
-                                    points: Number(d.points) || 0,
-                                    registeredShopId: d.registeredShopId || d.shopId || fastAccount.registeredShopId,
-                                    registeredShopName: d.registeredShopName || d.shopName || fastAccount.registeredShopName
-                                };
+                                const refreshed = normalizeCustomerAccount({
+                                    ...d,
+                                    id: snap.id,
+                                    phoneKey,
+                                    lastSyncedAtMs: Date.now()
+                                }, fastAccount);
                                 writeCustomerQuickCache(phoneKey, { ...refreshed, pinHash: d.pinHash || pinHashFast });
                                 setCustomerAccount(prev => (prev && prev.id === refreshed.id ? refreshed : prev));
                             }).catch(() => {});
@@ -16340,7 +17182,8 @@
                         setCustRegisterForm(f => ({
                             ...f,
                             name: f.name || matchedDoc.name || '',
-                            phone: rawPhone
+                            phone: rawPhone,
+                            telegramContact: f.telegramContact || matchedDoc.telegramContact || matchedDoc.telegram || ''
                         }));
                         setCustomerAuthError('This phone number exists at POS without a B2C PIN. Switch to Register to set your 6-digit PIN.');
                         return;
@@ -16349,16 +17192,12 @@
                         setCustomerAuthError('Incorrect 6-digit PIN code. Please try again.');
                         return;
                     }
-                    accountObj = {
-                        id: matchedDoc.id,
-                        name: matchedDoc.name || 'Customer',
+                    accountObj = normalizeCustomerAccount({
+                        ...matchedDoc,
                         phone: matchedDoc.phone || rawPhone,
                         phoneKey,
-                        note: matchedDoc.note || '',
-                        points: Number(matchedDoc.points) || 0,
-                        registeredShopId: matchedDoc.registeredShopId || matchedDoc.shopId || '',
-                        registeredShopName: matchedDoc.registeredShopName || matchedDoc.shopName || ''
-                    };
+                        lastSyncedAtMs: Date.now()
+                    });
                     writeCustomerQuickCache(phoneKey, { ...accountObj, pinHash });
                 } else {
                     const pinHash = await hashCustomerPin(phoneKey, pin);
@@ -16368,16 +17207,11 @@
                         setCustomerAuthError('Invalid phone number or 6-digit PIN.');
                         return;
                     }
-                    accountObj = {
-                        id: found.id,
-                        name: found.name,
-                        phone: found.phone,
+                    accountObj = normalizeCustomerAccount({
+                        ...found,
                         phoneKey,
-                        note: found.note || '',
-                        points: Number(found.points) || 0,
-                        registeredShopId: found.registeredShopId || found.shopId || '',
-                        registeredShopName: found.registeredShopName || found.shopName || ''
-                    };
+                        lastSyncedAtMs: Date.now()
+                    });
                     writeCustomerQuickCache(phoneKey, { ...accountObj, pinHash });
                 }
                 setCustLoginForm(f => ({ ...f, pin: '' }));
@@ -16395,9 +17229,14 @@
             const name = custRegisterForm.name.trim();
             const rawPhone = custRegisterForm.phone.trim();
             const phoneKey = normalizePhoneKey(rawPhone);
+            const rawTelegram = String(custRegisterForm.telegramContact || '').trim();
+            const parsedTelegram = parseTelegramContact(rawTelegram);
             const pin = sanitizeSixDigitPin(custRegisterForm.pin);
             if (!name) return setCustomerAuthError('Please enter your name.');
             if (phoneKey.length < 7 || phoneKey.length > 15) return setCustomerAuthError('Please enter a valid phone number.');
+            if (rawTelegram && !parsedTelegram.isValid) {
+                return setCustomerAuthError('Invalid Telegram contact. Use @username, phone number, or a t.me/... link.');
+            }
             if (pin.length !== 6) return setCustomerAuthError('PIN code must be exactly 6 digits.');
             setCustomerAuthBusy(true);
             setCustomerAuthStep('Checking phone availability...');
@@ -16439,6 +17278,8 @@
                     const mergedNote = existingDoc?.note && !String(existingDoc.note).toLowerCase().includes(autoNoteLabel.toLowerCase())
                         ? `${combinedNote} | ${String(existingDoc.note).trim()}`
                         : combinedNote;
+                    const finalTelegram = parsedTelegram.raw || String(existingDoc?.telegramContact || existingDoc?.telegram || '').trim();
+                    const finalTelegramParsed = parseTelegramContact(finalTelegram);
 
                     const customerPayload = {
                         id: targetDocId,
@@ -16448,6 +17289,8 @@
                         pinHash,
                         note: mergedNote,
                         b2cNoteLabel: autoNoteLabel,
+                        telegramContact: finalTelegramParsed.raw,
+                        telegramUrl: finalTelegramParsed.href || '',
                         points: existingPoints,
                         shopId: existingDoc?.shopId || shopId,
                         shopName: existingDoc?.shopName || shopLabel,
@@ -16470,18 +17313,12 @@
                         'Register Customer'
                     );
 
-                    const accountObj = {
-                        id: targetDocId,
-                        name,
-                        phone: rawPhone,
-                        phoneKey,
-                        note: mergedNote,
-                        points: existingPoints,
-                        registeredShopId: shopId,
-                        registeredShopName: shopLabel
-                    };
+                    const accountObj = normalizeCustomerAccount({
+                        ...customerPayload,
+                        lastSyncedAtMs: nowMs
+                    });
                     writeCustomerQuickCache(phoneKey, { ...accountObj, pinHash });
-                    setCustRegisterForm({ name: '', phone: '', pin: '', note: '' });
+                    setCustRegisterForm({ name: '', phone: '', telegramContact: '', pin: '', note: '' });
                     finishCustomerAuth(accountObj, `Account created! Welcome, ${name}.`);
                 } else {
                     const pinHash = await hashCustomerPin(phoneKey, pin);
@@ -16499,6 +17336,8 @@
                         pinHash,
                         note: combinedNote,
                         b2cNoteLabel: autoNoteLabel,
+                        telegramContact: parsedTelegram.raw,
+                        telegramUrl: parsedTelegram.href || '',
                         points: 0,
                         shopId,
                         shopName: shopLabel,
@@ -16511,18 +17350,12 @@
                     };
                     localMap[phoneKey] = localRecord;
                     localStorage.setItem('solaris_b2c_local_customers_v1', JSON.stringify(localMap));
-                    const accountObj = {
-                        id: localRecord.id,
-                        name: localRecord.name,
-                        phone: localRecord.phone,
-                        phoneKey,
-                        note: localRecord.note,
-                        points: 0,
-                        registeredShopId: shopId,
-                        registeredShopName: shopLabel
-                    };
+                    const accountObj = normalizeCustomerAccount({
+                        ...localRecord,
+                        lastSyncedAtMs: nowMs
+                    });
                     writeCustomerQuickCache(phoneKey, { ...accountObj, pinHash });
-                    setCustRegisterForm({ name: '', phone: '', pin: '', note: '' });
+                    setCustRegisterForm({ name: '', phone: '', telegramContact: '', pin: '', note: '' });
                     finishCustomerAuth(accountObj, `Account created! Welcome, ${name}.`);
                 }
             } catch (err) {
@@ -20027,72 +20860,18 @@
                     {/* Modal Body */}
                     <div className="p-5 sm:p-6 space-y-4">
                         {customerAuthTab === 'profile' && customerAccount ? (
-                            <div className="space-y-4">
-                                <div className={`p-4 rounded-2xl border space-y-3 ${
-                                    dark ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50 border-slate-200/90'
-                                }`}>
-                                    <div className="flex items-center gap-3">
-                                        <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-white font-black text-lg flex items-center justify-center shrink-0 shadow-md shadow-blue-600/20">
-                                            {(customerAccount.name || 'C').trim().charAt(0).toUpperCase()}
-                                        </div>
-                                        <div className="min-w-0 flex-1">
-                                            <div className="font-black text-sm sm:text-base truncate">{customerAccount.name}</div>
-                                            <div className="text-xs font-mono opacity-70 truncate flex items-center gap-1.5 mt-0.5">
-                                                <i className="fas fa-phone text-[10px] text-blue-500"></i>
-                                                <span>{customerAccount.phone}</span>
-                                            </div>
-                                        </div>
-                                        <div className={`px-2.5 py-1.5 rounded-xl border text-right shrink-0 ${
-                                            dark ? 'bg-amber-500/10 border-amber-500/30 text-amber-300' : 'bg-amber-50 border-amber-200 text-amber-700'
-                                        }`}>
-                                            <div className="text-[9px] font-black uppercase tracking-wider opacity-75">Points</div>
-                                            <div className="text-xs font-black tabular-nums">{customerAccount.points || 0} pts</div>
-                                        </div>
-                                    </div>
-
-                                    {(customerAccount.registeredShopName || customerAccount.note) && (
-                                        <div className={`pt-2.5 border-t space-y-1 text-xs ${
-                                            dark ? 'border-slate-800 text-slate-300' : 'border-slate-200/80 text-slate-600'
-                                        }`}>
-                                            {customerAccount.registeredShopName && (
-                                                <div className="flex items-center gap-1.5 truncate">
-                                                    <i className="fas fa-store text-[10px] text-emerald-500 shrink-0"></i>
-                                                    <span className="truncate font-semibold">{customerAccount.registeredShopName}</span>
-                                                </div>
-                                            )}
-                                            {customerAccount.note && (
-                                                <div className="flex items-start gap-1.5 opacity-80">
-                                                    <i className="fas fa-note-sticky text-[10px] text-blue-500 mt-0.5 shrink-0"></i>
-                                                    <span className="leading-snug break-words">{customerAccount.note}</span>
-                                                </div>
-                                            )}
-                                        </div>
-                                    )}
-                                </div>
-
-                                <div className="grid grid-cols-2 gap-2.5">
-                                    <button
-                                        type="button"
-                                        onClick={() => { closeCustomerAuth(); setActiveView('orders'); }}
-                                        className="min-h-[44px] py-2.5 px-4 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-blue-600/20 flex items-center justify-center gap-1.5 transition active:scale-[0.99]"
-                                    >
-                                        <i className="fas fa-receipt text-xs"></i>
-                                        <span>My Orders</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={handleCustomerLogout}
-                                        className={`min-h-[44px] py-2.5 px-4 rounded-2xl border text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 transition active:scale-[0.99] ${
-                                            dark
-                                                ? 'bg-rose-950/40 hover:bg-rose-950/65 border-rose-500/35 text-rose-300'
-                                                : 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-600'
-                                        }`}
-                                    >
-                                        <i className="fas fa-right-from-bracket text-xs"></i>
-                                        <span>Sign Out</span>
-                                    </button>
-                                </div>
-                            </div>
+                            <CustomerProfilePanel
+                                customerAccount={customerAccount}
+                                dark={dark}
+                                syncing={profileSyncing}
+                                syncSource={profileSyncSource}
+                                syncError={profileSyncError}
+                                onRefresh={refreshCustomerProfile}
+                                onSaveProfile={handleUpdateCustomerProfile}
+                                onChangePin={handleChangeCustomerPin}
+                                onViewOrders={() => { closeCustomerAuth(); setActiveView('orders'); }}
+                                onLogout={handleCustomerLogout}
+                            />
                         ) : (
                             <>
                                 {/* Segmented Auth Mode Switcher */}
@@ -20255,7 +21034,39 @@
                                         <div className="space-y-1.5">
                                             <div className="flex items-center justify-between gap-2">
                                                 <label className={`block text-xs font-extrabold ${dark ? 'text-slate-200' : 'text-slate-700'}`}>
-                                                    Create 6-Digit PIN
+                                                    Telegram Contact <span className="opacity-55 font-semibold">(Optional)</span>
+                                                </label>
+                                                {(() => {
+                                                    const preview = parseTelegramContact(custRegisterForm.telegramContact);
+                                                    if (!custRegisterForm.telegramContact.trim()) return null;
+                                                    return preview.isValid && preview.href ? (
+                                                        <span className="text-[10px] font-extrabold text-sky-600 dark:text-sky-400 truncate max-w-[160px]">
+                                                            <i className="fas fa-check-circle mr-1"></i>{preview.href.replace('https://', '')}
+                                                        </span>
+                                                    ) : (
+                                                        <span className="text-[10px] font-bold text-rose-500">
+                                                            Invalid format
+                                                        </span>
+                                                    );
+                                                })()}
+                                            </div>
+                                            <div className="relative">
+                                                <i className="fab fa-telegram absolute left-3.5 top-1/2 -translate-y-1/2 text-xs text-sky-500 pointer-events-none"></i>
+                                                <input
+                                                    type="text"
+                                                    disabled={customerAuthBusy}
+                                                    value={custRegisterForm.telegramContact}
+                                                    onChange={e => setCustRegisterForm(f => ({ ...f, telegramContact: e.target.value }))}
+                                                    placeholder="@username, 012 345 678, or t.me/..."
+                                                    className={inputClass(dark, 'w-full pl-10 disabled:opacity-60')}
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <div className="space-y-1.5">
+                                            <div className="flex items-center justify-between gap-2">
+                                                <label className={`block text-xs font-extrabold ${dark ? 'text-slate-200' : 'text-slate-700'}`}>
+                                                    6-Digit PIN
                                                 </label>
                                                 <span className={`text-[10.5px] font-mono font-bold tabular-nums ${
                                                     custRegisterForm.pin.length === 6 ? 'text-emerald-500' : 'opacity-55'
