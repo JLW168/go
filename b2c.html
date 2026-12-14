@@ -4969,9 +4969,10 @@
                 setExpandedShopProdIds(new Set());
                 return;
             }
-            const focusTimer = setTimeout(() => {
-                try { inputRef.current?.focus(); } catch (e) {}
-            }, 40);
+            const isTouchDevice = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+            const focusTimer = !isTouchDevice ? setTimeout(() => {
+                try { inputRef.current?.focus({ preventScroll: true }); } catch (e) {}
+            }, 40) : null;
             const handleEscape = (e) => {
                 if (e.key === 'Escape' && typeof onClose === 'function') onClose();
             };
@@ -4983,7 +4984,7 @@
             document.addEventListener('keydown', handleEscape);
             document.addEventListener('mousedown', handleOutsideClick);
             return () => {
-                clearTimeout(focusTimer);
+                if (focusTimer) clearTimeout(focusTimer);
                 stopVoiceCapture();
                 document.removeEventListener('keydown', handleEscape);
                 document.removeEventListener('mousedown', handleOutsideClick);
@@ -5093,7 +5094,7 @@
                 aria-expanded={open}
                 aria-label={open ? 'Close Rat AI Search Assistant' : 'Open Rat AI Search Assistant'}
                 title="Rat AI Search"
-                className={`pointer-events-auto group relative rounded-full border-2 flex items-center justify-center transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-blue-500/40 ${
+                className={`pointer-events-auto touch-manipulation group relative rounded-full border-2 flex items-center justify-center transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-blue-500/40 ${
                     inline ? 'w-11 h-11 sm:w-12 sm:h-12 shadow-sm' : 'w-16 h-16 shadow-xl'
                 } ${
                     open
@@ -5201,7 +5202,7 @@
                                     }}
                                     placeholder={isListeningVoice ? 'Listening... speak your request' : 'Ask Rat: e.g. coffee under $5, nearest shop...'}
                                     aria-label="Ask Rat AI to search products or shops"
-                                    className={`w-full min-h-[42px] pl-9 ${voiceSupported && query ? 'pr-[72px]' : (voiceSupported || query) ? 'pr-10' : 'pr-3.5'} py-2 rounded-2xl border text-xs sm:text-sm font-medium outline-none focus:ring-2 focus:ring-blue-500 transition ${
+                                    className={`w-full min-h-[42px] pl-9 ${voiceSupported && query ? 'pr-[72px]' : (voiceSupported || query) ? 'pr-10' : 'pr-3.5'} py-2 rounded-2xl border text-[16px] sm:text-sm leading-normal font-medium outline-none focus:ring-2 focus:ring-blue-500 transition touch-manipulation ${
                                         isListeningVoice
                                             ? 'border-rose-500 ring-2 ring-rose-500/30 ' + (dark ? 'bg-slate-900 text-slate-100 placeholder:text-rose-300' : 'bg-rose-50/40 text-slate-900 placeholder:text-rose-500')
                                             : dark
