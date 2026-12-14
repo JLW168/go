@@ -1178,7 +1178,7 @@
 
     const isManagerOrAdminRole = (profile) => {
         const r = String(profile?.role || '').trim().toLowerCase();
-        return isAdminRole(profile) || r === 'manager' || r === 'supervisor';
+        return isAdminRole(profile) || r === 'manager' || r === 'shop manager' || r === 'supervisor';
     };
 
     const computeHaversineKm = (lat1, lon1, lat2, lon2) => {
@@ -1406,18 +1406,320 @@
         return Math.max(0, Math.floor(raw - reserved));
     };
 
-    const evaluateShopsForBasket = ({ shops, customerCoords, fulfilmentType, basket, productsById, reservationMap, deliveryZones }) => {
+    // Phase 1: Integrated Delivery Distance Charge Engine (TIER_BRACKET <= m | BASE_PLUS_KM | FIXED)
+    const hasConfiguredDeliveryCharge = (shop) => {
+        const cfg = shop?.deliveryChargeConfig;
+        if (!cfg || typeof cfg !== 'object') return false;
+        return Boolean(
+            cfg.pricingMethod ||
+            cfg.freeDeliveryPromo ||
+            (Array.isArray(cfg.tiers) && cfg.tiers.length > 0) ||
+            Number(cfg.baseFee) > 0 ||
+            Number(cfg.ratePerKm) > 0 ||
+            Number(cfg.maxDeliveryDistanceMeters) > 0 ||
+            cfg.enabled === false
+        );
+    };
+
+    const evaluateDeliveryDistanceCharge = (shop, distanceMeters, itemsSubTotal = 0, distanceMeta = null) => {
+        const deliveryOn = Boolean(shop && shop.b2cDeliveryEnabled !== false && shop.deliveryEnabled !== false);
+        if (!shop || !deliveryOn) {
+            return {
+                isDeliveryEnabled: false,
+                isOutOfRange: false,
+                fee: 0,
+                distanceMeters: distanceMeters ?? null,
+                straightLineMeters: distanceMeta?.straightLineMeters ?? distanceMeters ?? null,
+                roadDistanceMeters: distanceMeta?.roadDistanceMeters ?? null,
+                distanceMethodology: distanceMeta?.methodology || 'HAVERSINE_GPS',
+                maxRangeMeters: 0,
+                matchedTier: null,
+                pricingMethod: 'DISABLED',
+                isFreeByMinOrder: false,
+                isFreeByPromo: false,
+                feeBreakdown: null,
+                reason: 'DISABLED'
+            };
+        }
+
+        const cfg = shop.deliveryChargeConfig || {};
+        const pricingMethod = cfg.pricingMethod || 'TIER_BRACKET'; // 'TIER_BRACKET' | 'BASE_PLUS_KM' | 'FIXED'
+        const roundingStep = Math.max(1, Number(cfg.roundingStepKhr) || 100);
+        const roundKhr = (val) => {
+            const num = Math.max(0, Number(val) || 0);
+            return roundingStep > 1 ? Math.round(num / roundingStep) * roundingStep : Math.round(num);
+        };
+
+        const tiers = Array.isArray(cfg.tiers)
+            ? [...cfg.tiers]
+                .map(t => ({
+                    ...t,
+                    maxDistanceMeters: Number(t.maxDistanceMeters ?? t.distanceLessEqual ?? 0),
+                    chargeAmount: Number(t.chargeAmount ?? t.costCharge ?? 0)
+                }))
+                .filter(t => t.maxDistanceMeters > 0)
+                .sort((a, b) => a.maxDistanceMeters - b.maxDistanceMeters)
+            : [];
+
+        const highestTierDistance = tiers.length > 0 ? tiers[tiers.length - 1].maxDistanceMeters : 0;
+        const explicitMaxRange = Number(cfg.maxDeliveryDistanceMeters) || 0;
+        const maxRangeMeters = pricingMethod === 'TIER_BRACKET'
+            ? (highestTierDistance > 0 ? highestTierDistance : explicitMaxRange)
+            : (explicitMaxRange > 0 ? explicitMaxRange : highestTierDistance);
+
+        const freeMinOrder = Number(cfg.freeDeliveryMinOrder) || 0;
+        const freeDeliveryPromo = Boolean(cfg.freeDeliveryPromo);
+        const defaultFee = Number(cfg.defaultFee) || 0;
+        const baseFee = Number(cfg.baseFee ?? defaultFee) || 0;
+        const baseIncludedMeters = Math.max(0, Number(cfg.baseIncludedMeters) || 0);
+        const ratePerKm = Math.max(0, Number(cfg.ratePerKm) || 0);
+        const specialSurcharge = Math.max(0, Number(cfg.specialSurcharge) || 0);
+        const minFee = Math.max(0, Number(cfg.minFee) || 0);
+        const maxFee = Math.max(0, Number(cfg.maxFee) || 0);
+
+        if (cfg.enabled === false) {
+            return {
+                isDeliveryEnabled: true,
+                isOutOfRange: false,
+                fee: 0,
+                distanceMeters: distanceMeters ?? null,
+                straightLineMeters: distanceMeta?.straightLineMeters ?? distanceMeters ?? null,
+                roadDistanceMeters: distanceMeta?.roadDistanceMeters ?? null,
+                distanceMethodology: distanceMeta?.methodology || 'HAVERSINE_GPS',
+                maxRangeMeters,
+                matchedTier: null,
+                pricingMethod,
+                isFreeByMinOrder: false,
+                isFreeByPromo: false,
+                feeBreakdown: null,
+                reason: 'NO_FEE_CONFIG'
+            };
+        }
+
+        const effectiveDistance = (distanceMeta?.roadDistanceMeters !== undefined && distanceMeta?.roadDistanceMeters !== null)
+            ? Number(distanceMeta.roadDistanceMeters)
+            : (distanceMeters !== null && distanceMeters !== undefined && !isNaN(distanceMeters) ? Number(distanceMeters) : null);
+
+        if (effectiveDistance !== null && !isNaN(effectiveDistance)) {
+            const dist = Math.max(0, effectiveDistance);
+
+            if (maxRangeMeters > 0 && dist > maxRangeMeters) {
+                return {
+                    isDeliveryEnabled: true,
+                    isOutOfRange: true,
+                    fee: 0,
+                    distanceMeters: dist,
+                    straightLineMeters: distanceMeta?.straightLineMeters ?? distanceMeters ?? dist,
+                    roadDistanceMeters: distanceMeta?.roadDistanceMeters ?? null,
+                    distanceMethodology: distanceMeta?.methodology || 'HAVERSINE_GPS',
+                    maxRangeMeters,
+                    matchedTier: null,
+                    pricingMethod,
+                    isFreeByMinOrder: false,
+                    isFreeByPromo: false,
+                    feeBreakdown: null,
+                    reason: 'OUT_OF_RANGE'
+                };
+            }
+
+            if (freeDeliveryPromo) {
+                return {
+                    isDeliveryEnabled: true,
+                    isOutOfRange: false,
+                    fee: 0,
+                    distanceMeters: dist,
+                    straightLineMeters: distanceMeta?.straightLineMeters ?? distanceMeters ?? dist,
+                    roadDistanceMeters: distanceMeta?.roadDistanceMeters ?? null,
+                    distanceMethodology: distanceMeta?.methodology || 'HAVERSINE_GPS',
+                    maxRangeMeters,
+                    matchedTier: null,
+                    pricingMethod,
+                    isFreeByMinOrder: false,
+                    isFreeByPromo: true,
+                    feeBreakdown: { baseFeeApplied: 0, distanceChargeApplied: 0, specialSurchargeApplied: 0, discountApplied: baseFee },
+                    reason: 'FREE_PROMO'
+                };
+            }
+
+            if (freeMinOrder > 0 && Number(itemsSubTotal) >= freeMinOrder) {
+                return {
+                    isDeliveryEnabled: true,
+                    isOutOfRange: false,
+                    fee: 0,
+                    distanceMeters: dist,
+                    straightLineMeters: distanceMeta?.straightLineMeters ?? distanceMeters ?? dist,
+                    roadDistanceMeters: distanceMeta?.roadDistanceMeters ?? null,
+                    distanceMethodology: distanceMeta?.methodology || 'HAVERSINE_GPS',
+                    maxRangeMeters,
+                    matchedTier: null,
+                    pricingMethod,
+                    isFreeByMinOrder: true,
+                    isFreeByPromo: false,
+                    feeBreakdown: { baseFeeApplied: 0, distanceChargeApplied: 0, specialSurchargeApplied: 0, discountApplied: baseFee },
+                    reason: 'FREE_MIN_ORDER'
+                };
+            }
+
+            // METHOD 1: Formula Mode -> Base Fee + (Chargeable KM * Rate per KM) + Surcharge
+            if (pricingMethod === 'BASE_PLUS_KM') {
+                const chargeableMeters = Math.max(0, dist - baseIncludedMeters);
+                const chargeableKm = chargeableMeters / 1000;
+                const distanceChargeApplied = chargeableKm * ratePerKm;
+                let rawFee = baseFee + distanceChargeApplied + specialSurcharge;
+                if (minFee > 0 && rawFee < minFee) rawFee = minFee;
+                if (maxFee > 0 && rawFee > maxFee) rawFee = maxFee;
+                const finalFee = roundKhr(rawFee);
+
+                return {
+                    isDeliveryEnabled: true,
+                    isOutOfRange: false,
+                    fee: finalFee,
+                    distanceMeters: dist,
+                    straightLineMeters: distanceMeta?.straightLineMeters ?? distanceMeters ?? dist,
+                    roadDistanceMeters: distanceMeta?.roadDistanceMeters ?? null,
+                    distanceMethodology: distanceMeta?.methodology || 'HAVERSINE_GPS',
+                    maxRangeMeters,
+                    matchedTier: {
+                        label: `${(dist / 1000).toFixed(2)} km`,
+                        maxDistanceMeters: maxRangeMeters || Math.ceil(dist),
+                        chargeAmount: finalFee
+                    },
+                    pricingMethod,
+                    isFreeByMinOrder: false,
+                    isFreeByPromo: false,
+                    feeBreakdown: {
+                        baseFeeApplied: baseFee,
+                        chargeableKm: Number(chargeableKm.toFixed(2)),
+                        ratePerKm,
+                        distanceChargeApplied: Math.round(distanceChargeApplied),
+                        specialSurchargeApplied: specialSurcharge
+                    },
+                    reason: 'FORMULA_CALC'
+                };
+            }
+
+            // METHOD 2: Fixed Delivery Fee
+            if (pricingMethod === 'FIXED') {
+                let rawFixed = baseFee + specialSurcharge;
+                if (minFee > 0 && rawFixed < minFee) rawFixed = minFee;
+                if (maxFee > 0 && rawFixed > maxFee) rawFixed = maxFee;
+                const finalFixed = roundKhr(rawFixed);
+                return {
+                    isDeliveryEnabled: true,
+                    isOutOfRange: false,
+                    fee: finalFixed,
+                    distanceMeters: dist,
+                    straightLineMeters: distanceMeta?.straightLineMeters ?? distanceMeters ?? dist,
+                    roadDistanceMeters: distanceMeta?.roadDistanceMeters ?? null,
+                    distanceMethodology: distanceMeta?.methodology || 'HAVERSINE_GPS',
+                    maxRangeMeters,
+                    matchedTier: { label: 'Fixed Fee', maxDistanceMeters: maxRangeMeters || 0, chargeAmount: finalFixed },
+                    pricingMethod,
+                    isFreeByMinOrder: false,
+                    isFreeByPromo: false,
+                    feeBreakdown: { baseFeeApplied: baseFee, distanceChargeApplied: 0, specialSurchargeApplied: specialSurcharge },
+                    reason: 'FIXED_FEE'
+                };
+            }
+
+            // METHOD 3 (Default): Distance Bracket Tiers (<= m)
+            const matched = tiers.find(tier => dist <= tier.maxDistanceMeters);
+            if (matched) {
+                let rawTierFee = Math.max(0, Number(matched.chargeAmount) || 0) + specialSurcharge;
+                if (minFee > 0 && rawTierFee < minFee) rawTierFee = minFee;
+                if (maxFee > 0 && rawTierFee > maxFee) rawTierFee = maxFee;
+                const finalTierFee = roundKhr(rawTierFee);
+
+                return {
+                    isDeliveryEnabled: true,
+                    isOutOfRange: false,
+                    fee: finalTierFee,
+                    distanceMeters: dist,
+                    straightLineMeters: distanceMeta?.straightLineMeters ?? distanceMeters ?? dist,
+                    roadDistanceMeters: distanceMeta?.roadDistanceMeters ?? null,
+                    distanceMethodology: distanceMeta?.methodology || 'HAVERSINE_GPS',
+                    maxRangeMeters,
+                    matchedTier: matched,
+                    pricingMethod,
+                    isFreeByMinOrder: false,
+                    isFreeByPromo: false,
+                    feeBreakdown: {
+                        baseFeeApplied: Number(matched.chargeAmount) || 0,
+                        distanceChargeApplied: 0,
+                        specialSurchargeApplied: specialSurcharge
+                    },
+                    reason: 'TIER_MATCH'
+                };
+            }
+
+            return {
+                isDeliveryEnabled: true,
+                isOutOfRange: false,
+                fee: roundKhr(Math.max(0, defaultFee + specialSurcharge)),
+                distanceMeters: dist,
+                straightLineMeters: distanceMeta?.straightLineMeters ?? distanceMeters ?? dist,
+                roadDistanceMeters: distanceMeta?.roadDistanceMeters ?? null,
+                distanceMethodology: distanceMeta?.methodology || 'HAVERSINE_GPS',
+                maxRangeMeters,
+                matchedTier: null,
+                pricingMethod,
+                isFreeByMinOrder: false,
+                isFreeByPromo: false,
+                feeBreakdown: null,
+                reason: 'DEFAULT_FEE'
+            };
+        }
+
+        // Fallback when GPS distance is not yet available
+        const fallbackRaw = (pricingMethod === 'BASE_PLUS_KM' || pricingMethod === 'FIXED')
+            ? (baseFee + specialSurcharge)
+            : (tiers.length > 0 ? Number(tiers[0].chargeAmount || 0) + specialSurcharge : Math.max(0, defaultFee + specialSurcharge));
+        const fallbackFee = roundKhr(fallbackRaw);
+
+        return {
+            isDeliveryEnabled: true,
+            isOutOfRange: false,
+            fee: fallbackFee,
+            distanceMeters: null,
+            straightLineMeters: null,
+            roadDistanceMeters: null,
+            distanceMethodology: 'PENDING_PIN',
+            maxRangeMeters,
+            matchedTier: tiers[0] || null,
+            pricingMethod,
+            isFreeByMinOrder: false,
+            isFreeByPromo: false,
+            feeBreakdown: null,
+            reason: 'NO_GPS_DEFAULT'
+        };
+    };
+
+    const evaluateShopsForBasket = ({ shops, customerCoords, fulfilmentType, basket, productsById, reservationMap, deliveryZones, itemsSubTotal = 0 }) => {
         const activeZones = (deliveryZones || []).filter(z => z.active !== false).sort((a, b) => Number(a.maxRadiusKm) - Number(b.maxRadiusKm));
         return (shops || []).filter(s => s.b2cPlatform === true).map(shop => {
             const coords = getShopCoords(shop);
             const distanceKm = (customerCoords && coords) ? computeHaversineKm(customerCoords.lat, customerCoords.lng, coords.lat, coords.lng) : null;
+            const distanceMeters = distanceKm !== null ? Math.round(distanceKm * 1000) : null;
             let matchedZone = activeZones[0] || null;
             let outsideDeliveryRadius = false;
-            if (fulfilmentType === 'delivery' && distanceKm !== null && activeZones.length > 0) {
-                const found = activeZones.find(z => distanceKm <= Number(z.maxRadiusKm));
-                if (found) matchedZone = found;
-                else outsideDeliveryRadius = true;
+            let deliveryChargeEval = null;
+            let computedDeliveryFeeKHR = 0;
+
+            if (hasConfiguredDeliveryCharge(shop)) {
+                deliveryChargeEval = evaluateDeliveryDistanceCharge(shop, distanceMeters, itemsSubTotal);
+                if (fulfilmentType === 'delivery') {
+                    outsideDeliveryRadius = Boolean(deliveryChargeEval.isOutOfRange);
+                    computedDeliveryFeeKHR = outsideDeliveryRadius ? 0 : (Number(deliveryChargeEval.fee) || 0);
+                }
+            } else if (fulfilmentType === 'delivery') {
+                if (distanceKm !== null && activeZones.length > 0) {
+                    const found = activeZones.find(z => distanceKm <= Number(z.maxRadiusKm));
+                    if (found) matchedZone = found;
+                    else outsideDeliveryRadius = true;
+                }
+                computedDeliveryFeeKHR = outsideDeliveryRadius ? 0 : (Number(matchedZone?.feeKHR) || 0);
             }
+
             const missingItems = [];
             (basket || []).forEach(item => {
                 const prod = productsById.get(item.productId);
@@ -1426,7 +1728,7 @@
             });
             const modeDisabled = fulfilmentType === 'pickup' ? shop.b2cPickupEnabled === false : shop.b2cDeliveryEnabled === false;
             const eligible = !modeDisabled && !outsideDeliveryRadius && missingItems.length === 0;
-            return { shop, distanceKm, matchedZone, outsideDeliveryRadius, missingItems, modeDisabled, eligible };
+            return { shop, distanceKm, distanceMeters, matchedZone, deliveryChargeEval, computedDeliveryFeeKHR, outsideDeliveryRadius, missingItems, modeDisabled, eligible };
         }).sort((a, b) => {
             if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
             if (a.distanceKm !== null && b.distanceKm !== null) return a.distanceKm - b.distanceKm;
@@ -3327,6 +3629,41 @@
             };
         }, [order, nowMs, isClosed, isCompleted, isRejected, isCancelled, isReadyOrOut]);
 
+        // Phase 3C-3: Unified Delivery Charge Metadata for On-Screen & 80mm Printed Receipts
+        const deliveryReceiptMeta = useMemo(() => {
+            if (!order || order.fulfilmentType !== 'delivery') return null;
+            const feeKhr = Math.max(0, Number(order.deliveryFeeKHR) || 0);
+            const rawDist = order.deliveryDistanceMeters;
+            const distMeters = (rawDist !== null && rawDist !== undefined && rawDist !== '' && isFinite(Number(rawDist)))
+                ? Math.max(0, Number(rawDist))
+                : null;
+            const distKmText = distMeters !== null ? `${(distMeters / 1000).toFixed(2)} km` : '';
+            const isFreePromo = Boolean(order.deliveryFreeByPromo || order.deliveryChargeReason === 'FREE_PROMO');
+            const isFreeMinOrder = Boolean(order.deliveryFreeByMinOrder || order.deliveryChargeReason === 'FREE_MIN_ORDER');
+            const badgeText = isFreePromo
+                ? 'Free Promo'
+                : isFreeMinOrder
+                    ? 'Free Min Order'
+                    : String(order.deliveryMatchedTierLabel || '').trim();
+            const badgeTone = (isFreePromo || isFreeMinOrder || feeKhr === 0) ? 'emerald' : 'sky';
+            const fb = (order.deliveryFeeBreakdown && typeof order.deliveryFeeBreakdown === 'object') ? order.deliveryFeeBreakdown : null;
+            const formulaText = (order.deliveryPricingMethod === 'BASE_PLUS_KM' && fb)
+                ? `Base ${formatKHR(fb.baseFeeApplied)} + ${fb.chargeableKm}km × ${formatKHR(fb.ratePerKm)}`
+                : '';
+            const surchargeKhr = Math.max(0, Number(fb?.specialSurchargeApplied) || 0);
+            return {
+                feeKhr,
+                distMeters,
+                distKmText,
+                isFreePromo,
+                isFreeMinOrder,
+                badgeText,
+                badgeTone,
+                formulaText,
+                surchargeKhr
+            };
+        }, [order]);
+
         const handleCopyReceiptNo = useCallback(() => {
             if (!order) return;
             const receiptText = String(order.posReceiptNo || order.orderNo || order.id || '').trim();
@@ -3366,6 +3703,15 @@
             const paidFlag = order.paymentStatus === 'paid' || Boolean(order.verifiedAba || order.autoVerified);
             const uniqueOff = Math.max(0, Math.round(Number(order.khqrUniqueOffsetKHR) || 0));
             const otherDisc = Math.max(0, Math.round((Number(order.discountKHR) || 0) - uniqueOff));
+            const deliveryPrintHtml = (isDelivery && deliveryReceiptMeta)
+                ? `
+  <div class="row">
+    <span>Delivery Fee${deliveryReceiptMeta.badgeText ? ` (${esc(deliveryReceiptMeta.badgeText)})` : ''}</span>
+    <span>${deliveryReceiptMeta.feeKhr > 0 ? `+${esc(formatKHR(deliveryReceiptMeta.feeKhr))}` : 'FREE'}</span>
+  </div>
+  ${(deliveryReceiptMeta.distKmText || deliveryReceiptMeta.formulaText) ? `<div class="small">${esc([deliveryReceiptMeta.distKmText ? `Dist: ${deliveryReceiptMeta.distKmText}` : '', deliveryReceiptMeta.formulaText].filter(Boolean).join(' • '))}</div>` : ''}
+  ${deliveryReceiptMeta.surchargeKhr > 0 ? `<div class="row small"><span>Incl. Surcharge</span><span>+${esc(formatKHR(deliveryReceiptMeta.surchargeKhr))}</span></div>` : ''}`
+                : '';
             const itemsHtml = (order.items || []).map(it => `
                 <tr>
                     <td style="padding:3px 0;vertical-align:top;">${esc(it.quantity)}x ${esc(it.name)}</td>
@@ -3408,7 +3754,7 @@
     <tbody>${itemsHtml}</tbody>
   </table>
   <div class="hr"></div>
-  ${Number(order.deliveryFeeKHR) > 0 ? `<div class="row"><span>Delivery Fee</span><span>+${esc(formatKHR(order.deliveryFeeKHR))}</span></div>` : ''}
+  ${deliveryPrintHtml}
   ${otherDisc > 0 ? `<div class="row"><span>Discount</span><span>-${esc(formatKHR(otherDisc))}</span></div>` : ''}
   ${uniqueOff > 0 ? `<div class="row"><span>KHQR Match Disc</span><span>-${esc(formatKHR(uniqueOff))}</span></div>` : ''}
   <div class="row bold" style="font-size:13px;margin-top:4px;">
@@ -3464,7 +3810,7 @@
             } catch (e) {
                 showToast?.('Unable to print receipt right now.', 'error');
             }
-        }, [order, shop, showToast]);
+        }, [order, shop, deliveryReceiptMeta, showToast]);
 
         if (!order || !scheduleInfo) return null;
 
@@ -3810,10 +4156,47 @@
                             ))}
                         </div>
                         <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800 space-y-1">
-                            {Number(order.deliveryFeeKHR) > 0 && (
-                                <div className="flex justify-between text-[11px] opacity-75">
-                                    <span>Delivery Fee</span>
-                                    <span>+{formatKHR(order.deliveryFeeKHR)}</span>
+                            {scheduleInfo.isDelivery && deliveryReceiptMeta && (
+                                <div className="space-y-0.5">
+                                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                                        <span className="flex items-center gap-1.5 min-w-0 opacity-80">
+                                            <span>Delivery Fee</span>
+                                            {deliveryReceiptMeta.badgeText && (
+                                                <span className={`px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase shrink-0 ${
+                                                    deliveryReceiptMeta.badgeTone === 'emerald'
+                                                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                                        : 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                                                }`}>
+                                                    {deliveryReceiptMeta.badgeText}
+                                                </span>
+                                            )}
+                                        </span>
+                                        <span className={`font-bold tabular-nums shrink-0 ${
+                                            deliveryReceiptMeta.feeKhr === 0
+                                                ? 'text-emerald-600 dark:text-emerald-400'
+                                                : 'opacity-85'
+                                        }`}>
+                                            {deliveryReceiptMeta.feeKhr > 0 ? `+${formatKHR(deliveryReceiptMeta.feeKhr)}` : 'Free'}
+                                        </span>
+                                    </div>
+                                    {(deliveryReceiptMeta.distKmText || deliveryReceiptMeta.formulaText || deliveryReceiptMeta.surchargeKhr > 0) && (
+                                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] opacity-70">
+                                            {deliveryReceiptMeta.distKmText && (
+                                                <span className="font-mono font-bold">
+                                                    <i className="fas fa-route text-sky-500 mr-1"></i>
+                                                    {deliveryReceiptMeta.distKmText}
+                                                </span>
+                                            )}
+                                            {deliveryReceiptMeta.formulaText && (
+                                                <span className="tabular-nums">{deliveryReceiptMeta.formulaText}</span>
+                                            )}
+                                            {deliveryReceiptMeta.surchargeKhr > 0 && (
+                                                <span className="text-rose-600 dark:text-rose-400 font-bold tabular-nums">
+                                                    +{formatKHR(deliveryReceiptMeta.surchargeKhr)} Surcharge
+                                                </span>
+                                            )}
+                                        </div>
+                                    )}
                                 </div>
                             )}
                             {otherDiscountKhr > 0 && (
@@ -6868,6 +7251,755 @@
         );
     });
 
+    // Phase 2: Full Delivery Charge Management UI (Pricing Engine Rules + Distance <= m Table + Modal)
+    const DeliveryChargeSection = memo(({ dark, shops, employeeProfile, isDbReady, onSaveShopDeliveryConfig, onAppendAuditLog, onShowToast }) => {
+        const isSuper = isAdminRole(employeeProfile);
+        const allowedShopIds = useMemo(() => {
+            if (!employeeProfile) return [];
+            if (Array.isArray(employeeProfile.shopIds) && employeeProfile.shopIds.length > 0) return employeeProfile.shopIds;
+            if (employeeProfile.shopId) return [employeeProfile.shopId];
+            return [];
+        }, [employeeProfile]);
+
+        const hasAllShopAccess = isSuper || allowedShopIds.includes('All') || allowedShopIds.length === 0;
+
+        const availableShops = useMemo(() => {
+            return (shops || []).filter(s =>
+                s && s.id && (hasAllShopAccess || allowedShopIds.includes(s.id))
+            );
+        }, [shops, hasAllShopAccess, allowedShopIds]);
+
+        const [filterShop, setFilterShop] = useState(() => (
+            hasAllShopAccess ? 'All' : (allowedShopIds[0] || 'All')
+        ));
+        const [isSaving, setIsSaving] = useState(false);
+        const [confirmDeleteKey, setConfirmDeleteKey] = useState('');
+        const [isModalOpen, setIsModalOpen] = useState(false);
+        const [editingRow, setEditingRow] = useState(null); // { shopId, tierId }
+        const [formData, setFormData] = useState({
+            shopId: '',
+            distanceLessEqual: 500,
+            costCharge: 1000,
+            note: ''
+        });
+
+        useEffect(() => {
+            if (filterShop === 'All') {
+                if (!hasAllShopAccess && availableShops.length === 1) {
+                    setFilterShop(availableShops[0].id);
+                }
+                return;
+            }
+            if (availableShops.length > 0 && !availableShops.some(s => s.id === filterShop)) {
+                setFilterShop(hasAllShopAccess ? 'All' : availableShops[0].id);
+            }
+        }, [availableShops, filterShop, hasAllShopAccess]);
+
+        const displayedShops = useMemo(() => {
+            if (filterShop && filterShop !== 'All') {
+                return availableShops.filter(s => s.id === filterShop);
+            }
+            return availableShops;
+        }, [availableShops, filterShop]);
+
+        const persistConfig = async (shopId, updatedConfig, auditAction = 'DELIVERY_CHARGE_UPDATED', auditDetails = {}) => {
+            const targetShop = (shops || []).find(s => s.id === shopId);
+            if (!targetShop) throw new Error('Selected shop branch not found.');
+
+            if (isDbReady && b2cDb) {
+                await withTimeout(
+                    b2cDb.collection('shops').doc(shopId).update({
+                        deliveryChargeConfig: updatedConfig,
+                        updatedAtMs: Date.now()
+                    }),
+                    9000,
+                    'Save Delivery Charge Config'
+                );
+            }
+
+            if (typeof onSaveShopDeliveryConfig === 'function') {
+                onSaveShopDeliveryConfig(shopId, updatedConfig);
+            }
+
+            if (typeof onAppendAuditLog === 'function') {
+                await onAppendAuditLog(auditAction, {
+                    shopId,
+                    shopName: targetShop.name || shopId,
+                    pricingMethod: updatedConfig.pricingMethod || 'TIER_BRACKET',
+                    tiersCount: Array.isArray(updatedConfig.tiers) ? updatedConfig.tiers.length : 0,
+                    maxDeliveryDistanceMeters: Number(updatedConfig.maxDeliveryDistanceMeters) || 0,
+                    ...auditDetails
+                });
+            }
+        };
+
+        const openAddModal = () => {
+            const defaultShopId = (filterShop && filterShop !== 'All')
+                ? filterShop
+                : (availableShops[0]?.id || '');
+
+            const targetShop = (shops || []).find(s => s.id === defaultShopId);
+            const existingTiers = Array.isArray(targetShop?.deliveryChargeConfig?.tiers)
+                ? [...targetShop.deliveryChargeConfig.tiers].sort((a, b) => Number(a.maxDistanceMeters || 0) - Number(b.maxDistanceMeters || 0))
+                : [];
+            const lastMax = existingTiers.length > 0
+                ? Number(existingTiers[existingTiers.length - 1].maxDistanceMeters || 0)
+                : 0;
+
+            setEditingRow(null);
+            setFormData({
+                shopId: defaultShopId,
+                distanceLessEqual: lastMax > 0 ? lastMax + 500 : 500,
+                costCharge: lastMax > 0 ? 2000 : 1000,
+                note: ''
+            });
+            setIsModalOpen(true);
+        };
+
+        const openEditModal = (shopId, tier) => {
+            setEditingRow({ shopId, tierId: tier.id });
+            setFormData({
+                shopId,
+                distanceLessEqual: Number(tier.maxDistanceMeters ?? tier.distanceLessEqual ?? 500),
+                costCharge: Number(tier.chargeAmount ?? tier.costCharge ?? 0),
+                note: tier.note || ''
+            });
+            setIsModalOpen(true);
+        };
+
+        const handleSaveModal = async (e) => {
+            e.preventDefault();
+            const targetShopId = formData.shopId;
+            if (!targetShopId || isSaving) return;
+
+            const distLimit = Math.max(1, Number(formData.distanceLessEqual) || 0);
+            const cost = Math.max(0, Number(formData.costCharge) || 0);
+            const cleanNote = String(formData.note || '').trim();
+
+            setIsSaving(true);
+            try {
+                const targetShop = (shops || []).find(s => s.id === targetShopId);
+                if (!targetShop) throw new Error('Selected shop branch not found.');
+
+                if (editingRow && editingRow.shopId !== targetShopId) {
+                    const oldShop = (shops || []).find(s => s.id === editingRow.shopId);
+                    if (oldShop) {
+                        const oldCfg = oldShop.deliveryChargeConfig || {};
+                        const remainingOldTiers = (oldCfg.tiers || [])
+                            .filter(t => t.id !== editingRow.tierId)
+                            .sort((a, b) => Number(a.maxDistanceMeters || 0) - Number(b.maxDistanceMeters || 0));
+                        const recalculatedOldTiers = remainingOldTiers.map((t, idx) => ({
+                            ...t,
+                            minDistanceMeters: idx === 0 ? 0 : Number(remainingOldTiers[idx - 1].maxDistanceMeters) + 1,
+                            label: `<= ${Number(t.maxDistanceMeters)} m`
+                        }));
+                        const oldHighest = recalculatedOldTiers.length > 0
+                            ? Number(recalculatedOldTiers[recalculatedOldTiers.length - 1].maxDistanceMeters)
+                            : 0;
+                        await persistConfig(
+                            oldShop.id,
+                            {
+                                ...oldCfg,
+                                enabled: true,
+                                maxDeliveryDistanceMeters: oldHighest,
+                                tiers: recalculatedOldTiers,
+                                updatedAt: Date.now()
+                            },
+                            'DELIVERY_TIER_MOVED',
+                            { movedTierId: editingRow.tierId, toShopId: targetShopId }
+                        );
+                    }
+                }
+
+                const currentCfg = targetShop.deliveryChargeConfig || {};
+                const existingTiers = Array.isArray(currentCfg.tiers) ? [...currentCfg.tiers] : [];
+                const tierId = (editingRow && editingRow.shopId === targetShopId)
+                    ? editingRow.tierId
+                    : `tier_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+
+                const newTierItem = {
+                    id: tierId,
+                    label: `<= ${distLimit} m`,
+                    distanceLessEqual: distLimit,
+                    maxDistanceMeters: distLimit,
+                    costCharge: cost,
+                    chargeAmount: cost,
+                    note: cleanNote
+                };
+
+                let nextTiers = (editingRow && editingRow.shopId === targetShopId)
+                    ? existingTiers.map(t => (t.id === tierId ? newTierItem : t))
+                    : [...existingTiers, newTierItem];
+
+                nextTiers.sort((a, b) => Number(a.maxDistanceMeters || 0) - Number(b.maxDistanceMeters || 0));
+                nextTiers = nextTiers.map((t, idx) => ({
+                    ...t,
+                    minDistanceMeters: idx === 0 ? 0 : Number(nextTiers[idx - 1].maxDistanceMeters) + 1,
+                    label: `<= ${Number(t.maxDistanceMeters)} m`
+                }));
+
+                const highestMaxDistance = nextTiers.length > 0
+                    ? Number(nextTiers[nextTiers.length - 1].maxDistanceMeters)
+                    : 0;
+
+                const updatedConfig = {
+                    ...currentCfg,
+                    enabled: true,
+                    pricingMethod: currentCfg.pricingMethod || 'TIER_BRACKET',
+                    maxDeliveryDistanceMeters: highestMaxDistance,
+                    tiers: nextTiers,
+                    updatedAt: Date.now()
+                };
+
+                await persistConfig(
+                    targetShopId,
+                    updatedConfig,
+                    editingRow ? 'DELIVERY_TIER_UPDATED' : 'DELIVERY_TIER_ADDED',
+                    { maxDistanceMeters: distLimit, chargeAmount: cost }
+                );
+
+                setIsModalOpen(false);
+                setEditingRow(null);
+                onShowToast?.(editingRow ? 'Distance Charge updated!' : 'Distance Charge added to table!', 'success');
+            } catch (err) {
+                onShowToast?.(formatFirestoreErr(err, 'Error saving Distance Charge'), 'error');
+            } finally {
+                setIsSaving(false);
+            }
+        };
+
+        const handleDeleteTier = async (shopId, tierId) => {
+            const targetShop = (shops || []).find(s => s.id === shopId);
+            if (!targetShop || isSaving) return;
+
+            setConfirmDeleteKey('');
+            setIsSaving(true);
+            try {
+                const currentCfg = targetShop.deliveryChargeConfig || {};
+                const filtered = (currentCfg.tiers || [])
+                    .filter(t => t.id !== tierId)
+                    .sort((a, b) => Number(a.maxDistanceMeters || 0) - Number(b.maxDistanceMeters || 0));
+
+                const recalculated = filtered.map((t, idx) => ({
+                    ...t,
+                    minDistanceMeters: idx === 0 ? 0 : Number(filtered[idx - 1].maxDistanceMeters) + 1,
+                    label: `<= ${Number(t.maxDistanceMeters)} m`
+                }));
+
+                const highestMaxDistance = recalculated.length > 0
+                    ? Number(recalculated[recalculated.length - 1].maxDistanceMeters)
+                    : 0;
+
+                await persistConfig(
+                    shopId,
+                    {
+                        ...currentCfg,
+                        enabled: true,
+                        maxDeliveryDistanceMeters: highestMaxDistance,
+                        tiers: recalculated,
+                        updatedAt: Date.now()
+                    },
+                    'DELIVERY_TIER_DELETED',
+                    { deletedTierId: tierId }
+                );
+                onShowToast?.('Distance Charge rule deleted.', 'info');
+            } catch (err) {
+                onShowToast?.(formatFirestoreErr(err, 'Error deleting rule'), 'error');
+            } finally {
+                setIsSaving(false);
+            }
+        };
+
+        const handleSaveEngineConfig = async (shopId, partialCfg) => {
+            const targetShop = (shops || []).find(s => s.id === shopId);
+            if (!targetShop || isSaving) return;
+            const currentCfg = targetShop.deliveryChargeConfig || {};
+            const hasChanged = Object.keys(partialCfg || {}).some(k => currentCfg[k] !== partialCfg[k]);
+            if (!hasChanged) return;
+
+            setIsSaving(true);
+            try {
+                const updatedConfig = {
+                    ...currentCfg,
+                    enabled: currentCfg.enabled !== false,
+                    pricingMethod: currentCfg.pricingMethod || 'TIER_BRACKET',
+                    ...partialCfg,
+                    updatedAt: Date.now()
+                };
+                await persistConfig(shopId, updatedConfig, 'DELIVERY_ENGINE_UPDATED', partialCfg);
+                onShowToast?.(`Saved Delivery Fee settings for ${targetShop.name}!`, 'success');
+            } catch (err) {
+                onShowToast?.(formatFirestoreErr(err, 'Failed to save settings'), 'error');
+            } finally {
+                setIsSaving(false);
+            }
+        };
+
+        return (
+            <div className={`xl:col-span-2 p-4 sm:p-5 rounded-3xl border space-y-5 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                {/* Section Header & Shop Filter + Add Rule CTA */}
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                    <div className="flex items-start sm:items-center gap-3 min-w-0">
+                        <div className="w-10 h-10 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shadow-sm shrink-0">
+                            <i className="fa-solid fa-motorcycle text-sm"></i>
+                        </div>
+                        <div className="min-w-0">
+                            <h3 className="font-black text-sm sm:text-base leading-tight">Delivery Zones &amp; Fees</h3>
+                            <p className="text-[11px] opacity-65 mt-0.5">
+                                Configure distance charge rules (<code className="font-mono font-bold">&lt;= m</code>) per shop. Distances above the highest rule automatically show <strong>No Service</strong>.
+                            </p>
+                        </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
+                        <select
+                            className={inputClass(dark, '!min-h-[38px] !rounded-xl !text-xs font-bold flex-1 sm:flex-none cursor-pointer')}
+                            value={filterShop}
+                            onChange={e => setFilterShop(e.target.value)}
+                        >
+                            {(hasAllShopAccess || availableShops.length > 1) && (
+                                <option value="All">All Shops ({availableShops.length})</option>
+                            )}
+                            {availableShops.map(s => (
+                                <option key={s.id} value={s.id}>{s.name}</option>
+                            ))}
+                        </select>
+
+                        <button
+                            type="button"
+                            disabled={availableShops.length === 0 || isSaving}
+                            onClick={openAddModal}
+                            className="min-h-[38px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold shadow-sm inline-flex items-center gap-1.5 whitespace-nowrap transition active:scale-95"
+                        >
+                            <i className="fa-solid fa-plus text-[10px]"></i>
+                            <span>Add Distance Charge</span>
+                        </button>
+                    </div>
+                </div>
+
+                {/* Per-Branch Pricing Engine Rules */}
+                {displayedShops.length > 0 && (
+                    <div className="grid grid-cols-1 gap-3">
+                        {displayedShops.map(shop => {
+                            const cfg = shop.deliveryChargeConfig || {};
+                            const method = cfg.pricingMethod || 'TIER_BRACKET';
+                            const deliveryOn = shop.b2cDeliveryEnabled !== false && shop.deliveryEnabled !== false;
+                            const baseFeeVal = cfg.baseFee ?? 1000;
+                            const ratePerKmVal = cfg.ratePerKm ?? 1500;
+                            const freeMinVal = cfg.freeDeliveryMinOrder ?? 0;
+                            const surchargeVal = cfg.specialSurcharge ?? 0;
+                            const maxRangeVal = cfg.maxDeliveryDistanceMeters ?? 0;
+                            return (
+                                <div
+                                    key={`cfg_${shop.id}`}
+                                    className={`p-3.5 sm:p-4 rounded-2xl border space-y-3 ${
+                                        dark ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50/90 border-slate-200'
+                                    }`}
+                                >
+                                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200/70 dark:border-slate-800">
+                                        <div className="flex items-center gap-2 flex-wrap min-w-0">
+                                            <span className="font-black text-xs sm:text-sm truncate">
+                                                <i className="fas fa-store text-emerald-500 mr-1.5"></i>{shop.name}
+                                            </span>
+                                            <span className={`text-[9.5px] font-black uppercase px-2 py-0.5 rounded-full border ${
+                                                dark ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                            }`}>
+                                                {method === 'BASE_PLUS_KM' ? 'Formula (Base + KM)' : method === 'FIXED' ? 'Fixed Fee' : 'Brackets (<= m)'}
+                                            </span>
+                                            <span className={`text-[9.5px] font-black uppercase px-2 py-0.5 rounded-full ${
+                                                deliveryOn
+                                                    ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                                                    : 'bg-slate-500/15 text-slate-500'
+                                            }`}>
+                                                Delivery {deliveryOn ? 'ON' : 'OFF'}
+                                            </span>
+                                        </div>
+
+                                        <label className={`inline-flex items-center gap-2 text-[11px] font-extrabold px-3 py-1 rounded-xl border cursor-pointer select-none ${
+                                            dark ? 'bg-emerald-950/40 border-emerald-500/35 text-emerald-300' : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                        }`}>
+                                            <input
+                                                type="checkbox"
+                                                disabled={isSaving}
+                                                className="w-3.5 h-3.5 accent-emerald-600 rounded"
+                                                checked={Boolean(cfg.freeDeliveryPromo)}
+                                                onChange={e => handleSaveEngineConfig(shop.id, { freeDeliveryPromo: e.target.checked })}
+                                            />
+                                            <span>Free Delivery Promo</span>
+                                        </label>
+                                    </div>
+
+                                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+                                        <div>
+                                            <label className="block text-[10px] font-extrabold uppercase tracking-wider opacity-60 mb-1">Method</label>
+                                            <select
+                                                disabled={isSaving}
+                                                className={inputClass(dark, 'w-full !min-h-[36px] !px-2.5 !py-1.5 !rounded-xl !text-xs font-bold')}
+                                                value={method}
+                                                onChange={e => handleSaveEngineConfig(shop.id, { pricingMethod: e.target.value })}
+                                            >
+                                                <option value="TIER_BRACKET">Brackets (&lt;= m)</option>
+                                                <option value="BASE_PLUS_KM">Base + KM</option>
+                                                <option value="FIXED">Fixed Fee</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label className="block text-[10px] font-extrabold uppercase tracking-wider opacity-60 mb-1">Base Fee (៛)</label>
+                                            <input
+                                                key={`base_${shop.id}_${baseFeeVal}`}
+                                                type="number"
+                                                min="0"
+                                                step="100"
+                                                defaultValue={baseFeeVal}
+                                                onBlur={e => handleSaveEngineConfig(shop.id, { baseFee: Math.max(0, Number(e.target.value) || 0) })}
+                                                className={inputClass(dark, 'w-full !min-h-[36px] !px-2.5 !py-1.5 !rounded-xl !text-xs font-black')}
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-[10px] font-extrabold uppercase tracking-wider opacity-60 mb-1">Rate / KM (៛)</label>
+                                            <input
+                                                key={`rate_${shop.id}_${ratePerKmVal}`}
+                                                type="number"
+                                                min="0"
+                                                step="100"
+                                                defaultValue={ratePerKmVal}
+                                                onBlur={e => handleSaveEngineConfig(shop.id, { ratePerKm: Math.max(0, Number(e.target.value) || 0) })}
+                                                className={inputClass(dark, 'w-full !min-h-[36px] !px-2.5 !py-1.5 !rounded-xl !text-xs font-black text-amber-600 dark:text-amber-400')}
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-[10px] font-extrabold uppercase tracking-wider opacity-60 mb-1">Free Min Order (៛)</label>
+                                            <input
+                                                key={`freeMin_${shop.id}_${freeMinVal}`}
+                                                type="number"
+                                                min="0"
+                                                step="1000"
+                                                placeholder="0 = Off"
+                                                defaultValue={freeMinVal}
+                                                onBlur={e => handleSaveEngineConfig(shop.id, { freeDeliveryMinOrder: Math.max(0, Number(e.target.value) || 0) })}
+                                                className={inputClass(dark, 'w-full !min-h-[36px] !px-2.5 !py-1.5 !rounded-xl !text-xs font-black text-emerald-600 dark:text-emerald-400')}
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-[10px] font-extrabold uppercase tracking-wider opacity-60 mb-1">Surcharge (៛)</label>
+                                            <input
+                                                key={`surcharge_${shop.id}_${surchargeVal}`}
+                                                type="number"
+                                                min="0"
+                                                step="100"
+                                                placeholder="0"
+                                                defaultValue={surchargeVal}
+                                                onBlur={e => handleSaveEngineConfig(shop.id, { specialSurcharge: Math.max(0, Number(e.target.value) || 0) })}
+                                                className={inputClass(dark, 'w-full !min-h-[36px] !px-2.5 !py-1.5 !rounded-xl !text-xs font-bold text-rose-600 dark:text-rose-400')}
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-[10px] font-extrabold uppercase tracking-wider opacity-60 mb-1">Max Range (m)</label>
+                                            <input
+                                                key={`maxRange_${shop.id}_${maxRangeVal}`}
+                                                type="number"
+                                                min="0"
+                                                step="100"
+                                                placeholder="Auto"
+                                                defaultValue={maxRangeVal}
+                                                onBlur={e => handleSaveEngineConfig(shop.id, { maxDeliveryDistanceMeters: Math.max(0, Number(e.target.value) || 0) })}
+                                                className={inputClass(dark, 'w-full !min-h-[36px] !px-2.5 !py-1.5 !rounded-xl !text-xs font-mono font-bold')}
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                )}
+
+                {/* Distance Charge Calculation Table */}
+                <div className={`rounded-2xl border overflow-hidden ${dark ? 'border-slate-800 bg-slate-950/60' : 'border-slate-200 bg-slate-50/50'}`}>
+                    <div className={`px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs ${
+                        dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-100/80 border-slate-200'
+                    }`}>
+                        <span className="font-extrabold flex items-center gap-2">
+                            <i className="fa-solid fa-table-list text-emerald-500"></i>
+                            <span>Distance Charge Calculation Table</span>
+                        </span>
+                        <span className="text-[10.5px] opacity-65 font-semibold">
+                            e.g. &lt;= 500 m : ៛1,000 • &gt; Max : No Service
+                        </span>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                        <table className="w-full min-w-[680px] text-left text-xs border-collapse">
+                            <thead>
+                                <tr className={`uppercase tracking-wider text-[10px] border-b ${
+                                    dark ? 'bg-slate-900/90 text-slate-400 border-slate-800' : 'bg-slate-50 text-slate-600 border-slate-200'
+                                }`}>
+                                    <th className="p-3 font-extrabold">Shop Name</th>
+                                    <th className="p-3 font-extrabold">Distance (&lt;=)</th>
+                                    <th className="p-3 font-extrabold text-right">Cost Charge (៛)</th>
+                                    <th className="p-3 font-extrabold">Note</th>
+                                    <th className="p-3 font-extrabold text-right">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody className={`divide-y ${dark ? 'divide-slate-800/80' : 'divide-slate-200/80'}`}>
+                                {displayedShops.length === 0 ? (
+                                    <tr>
+                                        <td colSpan="5" className="p-6 text-center opacity-60">No shops available.</td>
+                                    </tr>
+                                ) : (
+                                    displayedShops.map(shop => {
+                                        const deliveryOn = shop.b2cDeliveryEnabled !== false && shop.deliveryEnabled !== false;
+                                        const tiers = Array.isArray(shop.deliveryChargeConfig?.tiers)
+                                            ? [...shop.deliveryChargeConfig.tiers]
+                                                .map(t => ({
+                                                    ...t,
+                                                    maxDistanceMeters: Number(t.maxDistanceMeters ?? t.distanceLessEqual ?? 0),
+                                                    chargeAmount: Number(t.chargeAmount ?? t.costCharge ?? 0)
+                                                }))
+                                                .filter(t => t.maxDistanceMeters > 0)
+                                                .sort((a, b) => a.maxDistanceMeters - b.maxDistanceMeters)
+                                            : [];
+
+                                        const highestDistance = tiers.length > 0
+                                            ? tiers[tiers.length - 1].maxDistanceMeters
+                                            : (Number(shop.deliveryChargeConfig?.maxDeliveryDistanceMeters) || 0);
+
+                                        return (
+                                            <React.Fragment key={shop.id}>
+                                                {tiers.length === 0 ? (
+                                                    <tr className={dark ? 'bg-slate-900/50' : 'bg-white'}>
+                                                        <td className="p-3 font-extrabold">
+                                                            <div className="flex items-center gap-1.5">
+                                                                <span>{shop.name}</span>
+                                                                <span className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${
+                                                                    deliveryOn ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : 'bg-slate-500/15 text-slate-500'
+                                                                }`}>
+                                                                    {deliveryOn ? 'ON' : 'OFF'}
+                                                                </span>
+                                                            </div>
+                                                        </td>
+                                                        <td colSpan="3" className="p-3 opacity-55 italic">
+                                                            No distance bracket tiers configured yet for this branch.
+                                                        </td>
+                                                        <td className="p-3 text-right">
+                                                            <button
+                                                                type="button"
+                                                                disabled={isSaving}
+                                                                onClick={() => {
+                                                                    setEditingRow(null);
+                                                                    setFormData({
+                                                                        shopId: shop.id,
+                                                                        distanceLessEqual: 500,
+                                                                        costCharge: 1000,
+                                                                        note: ''
+                                                                    });
+                                                                    setIsModalOpen(true);
+                                                                }}
+                                                                className="px-3 py-1.5 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-600 dark:text-emerald-400 text-[11px] font-extrabold transition"
+                                                            >
+                                                                <i className="fa-solid fa-plus mr-1"></i>Add Rule
+                                                            </button>
+                                                        </td>
+                                                    </tr>
+                                                ) : (
+                                                    tiers.map((tier, idx) => {
+                                                        const prevMax = idx > 0 ? tiers[idx - 1].maxDistanceMeters : 0;
+                                                        const delKey = `${shop.id}__${tier.id}`;
+                                                        return (
+                                                            <tr key={tier.id} className={dark ? 'bg-slate-900/50 hover:bg-slate-800/50' : 'bg-white hover:bg-slate-50'}>
+                                                                <td className="p-3 font-extrabold">
+                                                                    <div className="flex items-center gap-1.5">
+                                                                        <span>{shop.name}</span>
+                                                                        <span className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${
+                                                                            deliveryOn ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : 'bg-slate-500/15 text-slate-500'
+                                                                        }`}>
+                                                                            {deliveryOn ? 'ON' : 'OFF'}
+                                                                        </span>
+                                                                    </div>
+                                                                </td>
+                                                                <td className="p-3 font-mono font-bold">
+                                                                    <span className={`px-2 py-0.5 rounded-lg border ${
+                                                                        dark ? 'bg-emerald-950/50 border-emerald-500/30 text-emerald-300' : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                                                    }`}>
+                                                                        &lt;= {tier.maxDistanceMeters.toLocaleString()} m
+                                                                    </span>
+                                                                    <span className="text-[10.5px] opacity-60 font-sans ml-2">
+                                                                        ({prevMax > 0 ? `${prevMax + 1}m–` : '0m–'}{tier.maxDistanceMeters}m • {(tier.maxDistanceMeters / 1000).toFixed(2)} km)
+                                                                    </span>
+                                                                </td>
+                                                                <td className="p-3 text-right font-black tabular-nums">
+                                                                    {tier.chargeAmount === 0 ? (
+                                                                        <span className="text-emerald-600 dark:text-emerald-400">Free (៛0)</span>
+                                                                    ) : (
+                                                                        <span className="text-amber-600 dark:text-amber-400">{formatKHR(tier.chargeAmount)}</span>
+                                                                    )}
+                                                                </td>
+                                                                <td className="p-3 opacity-75">{tier.note || <span className="opacity-45 italic">—</span>}</td>
+                                                                <td className="p-3 text-right whitespace-nowrap">
+                                                                    <button
+                                                                        type="button"
+                                                                        disabled={isSaving}
+                                                                        onClick={() => openEditModal(shop.id, tier)}
+                                                                        className="w-8 h-8 rounded-lg bg-blue-600/10 hover:bg-blue-600/20 disabled:opacity-45 text-blue-600 dark:text-blue-400 inline-flex items-center justify-center mr-1 transition"
+                                                                        title="Edit Rule"
+                                                                    >
+                                                                        <i className="fa-solid fa-pen text-[11px]"></i>
+                                                                    </button>
+                                                                    {confirmDeleteKey === delKey ? (
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={isSaving}
+                                                                            onClick={() => handleDeleteTier(shop.id, tier.id)}
+                                                                            className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-45 text-white text-[10px] font-extrabold inline-flex items-center justify-center transition"
+                                                                        >
+                                                                            Confirm
+                                                                        </button>
+                                                                    ) : (
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={isSaving}
+                                                                            onClick={() => setConfirmDeleteKey(delKey)}
+                                                                            className="w-8 h-8 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-45 text-rose-600 inline-flex items-center justify-center transition"
+                                                                            title="Delete Rule"
+                                                                        >
+                                                                            <i className="fa-solid fa-trash text-[11px]"></i>
+                                                                        </button>
+                                                                    )}
+                                                                </td>
+                                                            </tr>
+                                                        );
+                                                    })
+                                                )}
+
+                                                {highestDistance > 0 && (
+                                                    <tr className={dark ? 'bg-rose-950/25' : 'bg-rose-50/75'}>
+                                                        <td className="p-3 font-extrabold text-rose-600 dark:text-rose-400">{shop.name}</td>
+                                                        <td className="p-3 font-mono font-black text-rose-600 dark:text-rose-400">
+                                                            Out of Range &gt; {highestDistance.toLocaleString()} m ({(highestDistance / 1000).toFixed(2)} km)
+                                                        </td>
+                                                        <td className="p-3 text-right">
+                                                            <span className="px-2.5 py-0.5 rounded-full text-[9.5px] font-black uppercase bg-rose-600 text-white">
+                                                                No Service
+                                                            </span>
+                                                        </td>
+                                                        <td className="p-3 text-[11px] font-bold text-rose-600 dark:text-rose-400">
+                                                            Out of delivery service range
+                                                        </td>
+                                                        <td className="p-3 text-right text-[10.5px] font-bold opacity-60">
+                                                            Auto Cutoff
+                                                        </td>
+                                                    </tr>
+                                                )}
+                                            </React.Fragment>
+                                        );
+                                    })
+                                )}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                {/* Add / Edit Distance Charge Rule Modal */}
+                <ModalShell
+                    open={isModalOpen}
+                    onClose={() => { if (!isSaving) { setIsModalOpen(false); setEditingRow(null); } }}
+                    dark={dark}
+                    maxWidth="sm:max-w-md"
+                >
+                    <form onSubmit={handleSaveModal} className="space-y-4">
+                        <div className="flex items-center justify-between gap-2">
+                            <h3 className="font-black text-base flex items-center gap-2">
+                                <i className="fa-solid fa-motorcycle text-emerald-500"></i>
+                                <span>{editingRow ? 'Edit Distance Charge' : 'Add Distance Charge'}</span>
+                            </h3>
+                            <button
+                                type="button"
+                                onClick={() => { setIsModalOpen(false); setEditingRow(null); }}
+                                className="w-8 h-8 rounded-xl bg-slate-500/10 flex items-center justify-center"
+                            >
+                                <i className="fas fa-times text-xs"></i>
+                            </button>
+                        </div>
+
+                        <div className="space-y-3 text-xs">
+                            <div>
+                                <label className="block font-bold mb-1">Shop Branch *</label>
+                                <select
+                                    required
+                                    value={formData.shopId}
+                                    onChange={e => setFormData(d => ({ ...d, shopId: e.target.value }))}
+                                    className={inputClass(dark, 'w-full font-bold')}
+                                >
+                                    <option value="" disabled>Select Shop...</option>
+                                    {availableShops.map(s => (
+                                        <option key={s.id} value={s.id}>{s.name}</option>
+                                    ))}
+                                </select>
+                            </div>
+
+                            <div>
+                                <label className="block font-bold mb-1">
+                                    Distance (&lt;= meters) * • <span className="opacity-65">{((Number(formData.distanceLessEqual) || 0) / 1000).toFixed(2)} km</span>
+                                </label>
+                                <input
+                                    type="number"
+                                    required
+                                    min="1"
+                                    step="1"
+                                    value={formData.distanceLessEqual}
+                                    onChange={e => setFormData(d => ({ ...d, distanceLessEqual: e.target.value }))}
+                                    className={inputClass(dark, 'w-full font-mono font-black')}
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block font-bold mb-1">Cost Charge (KHR) *</label>
+                                <input
+                                    type="number"
+                                    required
+                                    min="0"
+                                    step="100"
+                                    value={formData.costCharge}
+                                    onChange={e => setFormData(d => ({ ...d, costCharge: e.target.value }))}
+                                    className={inputClass(dark, 'w-full font-mono font-black text-amber-600 dark:text-amber-400')}
+                                />
+                            </div>
+
+                            <div>
+                                <label className="block font-bold mb-1">Note (Optional)</label>
+                                <input
+                                    type="text"
+                                    value={formData.note}
+                                    onChange={e => setFormData(d => ({ ...d, note: e.target.value }))}
+                                    placeholder="e.g., Near shop delivery"
+                                    className={inputClass(dark, 'w-full')}
+                                />
+                            </div>
+                        </div>
+
+                        <div className="flex justify-end gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                            <button
+                                type="button"
+                                disabled={isSaving}
+                                onClick={() => { setIsModalOpen(false); setEditingRow(null); }}
+                                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-500/15 text-xs font-bold"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={isSaving || !formData.shopId}
+                                className="min-h-[40px] px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition"
+                            >
+                                <i className={`fas ${isSaving ? 'fa-spinner fa-spin' : 'fa-check'}`}></i>
+                                <span>{isSaving ? 'Saving...' : editingRow ? 'Update Rule' : 'Save Rule'}</span>
+                            </button>
+                        </div>
+                    </form>
+                </ModalShell>
+            </div>
+        );
+    });
+
     // =========================================================================
     // 4.5 PAYMENT MODAL & DYNAMIC KHQR ENGINE (PHASE 1 INTEGRATION)
     // =========================================================================
@@ -8624,7 +9756,7 @@
         }
     }
 
-    const PaymentModal = ({ total, cart = [], products = [], loyaltyRule = null, customer, shop, systemConfig, todaySales = [], activeShift = null, userProfile = null, defaultMethod = 'KHQR', dark = false, b2cMode = false, fulfilmentType = 'pickup', onFulfilmentTypeChange = null, pickupMinutes = 20, onPickupMinutesChange = null, deliveryZoneEta = '25–40 mins', deliveryFeeKHR = 0, customerAreaLabel = '', deliveryAddress = '', onDeliveryAddressChange = null, deliveryNote = '', onDeliveryNoteChange = null, onConfirm, onCancel, isProcessing }) => {
+    const PaymentModal = ({ total, cart = [], products = [], loyaltyRule = null, customer, shop, systemConfig, todaySales = [], activeShift = null, userProfile = null, defaultMethod = 'KHQR', dark = false, b2cMode = false, fulfilmentType = 'pickup', onFulfilmentTypeChange = null, pickupMinutes = 20, onPickupMinutesChange = null, deliveryZoneEta = '25–40 mins', deliveryFeeKHR = 0, deliveryChargeEval = null, deliveryFeeMeta = null, customerAreaLabel = '', deliveryAddress = '', onDeliveryAddressChange = null, deliveryNote = '', onDeliveryNoteChange = null, onConfirm, onCancel, isProcessing }) => {
         const hasOwnOpenShift = isShiftOwnedByUser(activeShift, userProfile);
         const [method, setMethod] = useState(() => (b2cMode ? 'KHQR' : (defaultMethod || 'KHQR')));
         const [tenderedKHR, setTenderedKHR] = useState('');
@@ -9051,14 +10183,17 @@
         const splitCashAmount = isSplitMethod ? Math.min(netTotal, Math.max(0, Math.round(totalTendered))) : (method === 'Cash' ? netTotal : 0);
         const splitKhqrAmount = isSplitMethod ? Math.max(0, Math.round(netTotal - splitCashAmount)) : (method === 'KHQR' ? netTotal : 0);
         const isSplitReady = isSplitMethod && splitCashAmount > 0 && splitKhqrAmount > 0;
-        const isKhqrLiveActive = (method === 'KHQR' && netTotal > 0) || isSplitReady;
+        const isDeliveryOrder = fulfilmentType === 'delivery';
+        const isBlockedDeliveryOutOfRange = Boolean(
+            b2cMode && isDeliveryOrder && (deliveryFeeMeta?.isOutOfRange || deliveryChargeEval?.isOutOfRange)
+        );
+        const isKhqrLiveActive = !isBlockedDeliveryOutOfRange && ((method === 'KHQR' && netTotal > 0) || isSplitReady);
         const baseKhqrDueKhr = isSplitMethod ? splitKhqrAmount : netTotal;
         const appliedUniqueOffsetKhr = (b2cMode && isKhqrLiveActive && !isSplitMethod && uniqueOffsetKhr > 0 && uniqueOffsetKhr < baseKhqrDueKhr)
             ? Math.round(uniqueOffsetKhr)
             : 0;
         const khqrDueKhr = Math.max(0, baseKhqrDueKhr - appliedUniqueOffsetKhr);
         const effectiveNetTotal = Math.max(0, netTotal - appliedUniqueOffsetKhr);
-        const isDeliveryOrder = fulfilmentType === 'delivery';
         const trimmedDeliveryAddress = String(deliveryAddress || '').trim();
         const isMissingDeliveryAddress = isDeliveryOrder && trimmedDeliveryAddress.length === 0;
         const MIN_PICKUP_MINUTES = 15;
@@ -9181,7 +10316,7 @@
         );
         // Phase 1: Require completed KHQR auto-verification before B2C order submission when balance > 0
         const isKhqrVerificationPending = Boolean(b2cMode && netTotal > 0 && !verifiedAbaPayload);
-        const canPay = !isBelowVoidCredit && !isMissingDeliveryAddress && !isKhqrVerificationPending && (method === 'KHQR' ? true : (isSplitMethod ? isSplitReady : totalTendered >= netTotal));
+        const canPay = !isBlockedDeliveryOutOfRange && !isBelowVoidCredit && !isMissingDeliveryAddress && !isKhqrVerificationPending && (method === 'KHQR' ? true : (isSplitMethod ? isSplitReady : totalTendered >= netTotal));
 
         // Atomic KHQR verification timer session (prevents stale Cash-mode timestamps & auto-stops at 0:00)
         // Anchored on baseKhqrDueKhr so applying a unique micro-amount offset never resets the countdown timer
@@ -9823,7 +10958,7 @@
         const handleAutoVerifiedMatch = async (parsedAba, forceConfirm = false) => {
             if (hasAutoConfirmedRef.current || isClaimingTrxRef.current) return;
             if (!hasOwnOpenShift && !isPaywayAutoVerifyEnabled) return;
-            if (isBelowVoidCredit) return;
+            if (isBelowVoidCredit || isBlockedDeliveryOutOfRange) return;
             if (isSplitMethod && !isSplitReady) return;
             const hasManualApv = Boolean(apvRefInput && apvRefInput.trim().length >= 3);
             if (!forceConfirm && !hasManualApv) {
@@ -10522,7 +11657,7 @@
                             </div>
                         )}
 
-                        <div className={`grid grid-cols-1 ${(isKhqrLiveActive || (isSplitMethod && !isSplitReady) || (method === 'KHQR' && netTotal === 0)) ? 'md:grid-cols-2' : ''} gap-4 items-start`}>
+                        <div className={`grid grid-cols-1 ${(isKhqrLiveActive || isBlockedDeliveryOutOfRange || (isSplitMethod && !isSplitReady) || (method === 'KHQR' && netTotal === 0)) ? 'md:grid-cols-2' : ''} gap-4 items-start`}>
                             {/* Left Column: B2C Fulfilment/Timer/Note + Cash/Split Tendered or ABA KHQR Verification */}
                             <div className="space-y-3">
                                 {b2cMode && (
@@ -10573,24 +11708,90 @@
 
                                         {isDeliveryOrder ? (
                                             <div className="space-y-2.5">
-                                                <div className={`p-3 rounded-2xl border flex items-center justify-between gap-2 ${
-                                                    dark ? 'bg-sky-950/35 border-sky-500/35' : 'bg-sky-50/90 border-sky-200'
+                                                <div className={`p-3 rounded-2xl border space-y-2 ${
+                                                    isBlockedDeliveryOutOfRange
+                                                        ? dark ? 'bg-rose-950/35 border-rose-500/45' : 'bg-rose-50/90 border-rose-200'
+                                                        : dark ? 'bg-sky-950/35 border-sky-500/35' : 'bg-sky-50/90 border-sky-200'
                                                 }`}>
-                                                    <div className="min-w-0">
-                                                        <div className="text-[10px] font-black uppercase tracking-wider text-sky-600 dark:text-sky-400 flex items-center gap-1">
-                                                            <i className="fas fa-truck-fast"></i>
-                                                            <span>Expected Delivery to Door</span>
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <div className="min-w-0">
+                                                            <div className={`text-[10px] font-black uppercase tracking-wider flex items-center gap-1 ${
+                                                                isBlockedDeliveryOutOfRange
+                                                                    ? 'text-rose-600 dark:text-rose-400'
+                                                                    : 'text-sky-600 dark:text-sky-400'
+                                                            }`}>
+                                                                <i className={`fas ${isBlockedDeliveryOutOfRange ? 'fa-ban' : 'fa-truck-fast'}`}></i>
+                                                                <span>{isBlockedDeliveryOutOfRange ? 'Out of Delivery Range' : 'Expected Delivery to Door'}</span>
+                                                            </div>
+                                                            <div className={`text-xs font-black mt-0.5 ${dark ? 'text-slate-100' : 'text-slate-900'}`}>
+                                                                {isBlockedDeliveryOutOfRange ? (
+                                                                    <span className="text-rose-600 dark:text-rose-300">
+                                                                        {deliveryFeeMeta?.distMeters != null && deliveryFeeMeta?.maxRangeMeters > 0
+                                                                            ? `${(deliveryFeeMeta.distMeters / 1000).toFixed(2)} km • Max ${(deliveryFeeMeta.maxRangeMeters / 1000).toFixed(2)} km`
+                                                                            : 'Outside branch delivery range'}
+                                                                    </span>
+                                                                ) : (
+                                                                    <>
+                                                                        {etaScheduleMeta.badgeText}{' '}
+                                                                        <span className="text-sky-600 dark:text-sky-300 font-bold">• Est. {etaScheduleMeta.windowLabel}</span>
+                                                                    </>
+                                                                )}
+                                                            </div>
                                                         </div>
-                                                        <div className={`text-xs font-black mt-0.5 ${dark ? 'text-slate-100' : 'text-slate-900'}`}>
-                                                            {etaScheduleMeta.badgeText}{' '}
-                                                            <span className="text-sky-600 dark:text-sky-300 font-bold">• Est. {etaScheduleMeta.windowLabel}</span>
-                                                        </div>
+                                                        <span className={`px-2.5 py-1 rounded-xl text-[10px] font-black shrink-0 tabular-nums ${
+                                                            isBlockedDeliveryOutOfRange
+                                                                ? 'bg-rose-600 text-white'
+                                                                : deliveryFeeKHR === 0
+                                                                    ? dark ? 'bg-emerald-500/20 text-emerald-300' : 'bg-emerald-100 text-emerald-700'
+                                                                    : dark ? 'bg-sky-500/20 text-sky-200' : 'bg-sky-100 text-sky-700'
+                                                        }`}>
+                                                            {isBlockedDeliveryOutOfRange
+                                                                ? 'No Service'
+                                                                : deliveryFeeKHR > 0
+                                                                    ? `+${khrFormatter.format(deliveryFeeKHR)} KHR`
+                                                                    : 'Free'}
+                                                        </span>
                                                     </div>
-                                                    <span className={`px-2.5 py-1 rounded-xl text-[10px] font-black shrink-0 tabular-nums ${
-                                                        dark ? 'bg-sky-500/20 text-sky-200' : 'bg-sky-100 text-sky-700'
-                                                    }`}>
-                                                        {deliveryFeeKHR > 0 ? `+${khrFormatter.format(deliveryFeeKHR)} KHR` : 'Free'}
-                                                    </span>
+
+                                                    {!isBlockedDeliveryOutOfRange && (deliveryFeeMeta?.distMeters != null || deliveryFeeMeta?.badgeText || deliveryChargeEval?.feeBreakdown || deliveryFeeMeta?.remainingForFree > 0) && (
+                                                        <div className={`pt-2 border-t flex flex-wrap items-center justify-between gap-1.5 text-[10.5px] ${
+                                                            dark ? 'border-sky-500/20 text-slate-300' : 'border-sky-200/80 text-slate-700'
+                                                        }`}>
+                                                            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                                                {deliveryFeeMeta?.distMeters != null && (
+                                                                    <span className="font-mono font-bold tabular-nums">
+                                                                        <i className="fas fa-route text-sky-500 mr-1"></i>
+                                                                        {(deliveryFeeMeta.distMeters / 1000).toFixed(2)} km
+                                                                    </span>
+                                                                )}
+                                                                {deliveryFeeMeta?.badgeText && (
+                                                                    <span className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-black uppercase ${
+                                                                        deliveryFeeMeta.badgeTone === 'emerald'
+                                                                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                                                                            : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                                                                    }`}>
+                                                                        {deliveryFeeMeta.badgeText}
+                                                                    </span>
+                                                                )}
+                                                                {deliveryChargeEval?.pricingMethod === 'BASE_PLUS_KM' && deliveryChargeEval?.feeBreakdown && (
+                                                                    <span className="opacity-75 font-semibold tabular-nums">
+                                                                        Base {khrFormatter.format(deliveryChargeEval.feeBreakdown.baseFeeApplied)} + {deliveryChargeEval.feeBreakdown.chargeableKm}km × {khrFormatter.format(deliveryChargeEval.feeBreakdown.ratePerKm)}
+                                                                    </span>
+                                                                )}
+                                                                {Number(deliveryChargeEval?.feeBreakdown?.specialSurchargeApplied) > 0 && (
+                                                                    <span className="text-rose-600 dark:text-rose-400 font-bold tabular-nums">
+                                                                        +{khrFormatter.format(deliveryChargeEval.feeBreakdown.specialSurchargeApplied)} Surcharge
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            {deliveryFeeMeta?.remainingForFree > 0 && (
+                                                                <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                                                                    <i className="fas fa-gift mr-1 text-[9px]"></i>
+                                                                    Add {khrFormatter.format(deliveryFeeMeta.remainingForFree)} KHR for Free Delivery
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    )}
                                                 </div>
                                                 <div>
                                                     <label className={`block text-[11px] font-bold mb-1 ${dark ? 'text-slate-300' : 'text-slate-700'}`}>
@@ -10867,11 +12068,42 @@
                                                 <span className="font-bold tabular-nums">{khrFormatter.format(b2cTicketSubtotalKhr)} KHR</span>
                                             </div>
                                             {isDeliveryOrder && (
-                                                <div className="flex items-center justify-between opacity-75">
-                                                    <span>Delivery Fee</span>
-                                                    <span className="font-bold text-sky-600 dark:text-sky-400 tabular-nums">
-                                                        {deliveryFeeKHR > 0 ? `+${khrFormatter.format(deliveryFeeKHR)} KHR` : 'Free'}
-                                                    </span>
+                                                <div className="space-y-0.5">
+                                                    <div className="flex items-center justify-between gap-1.5">
+                                                        <span className="flex items-center gap-1.5 min-w-0 opacity-80">
+                                                            <span>Delivery Fee</span>
+                                                            {deliveryFeeMeta?.badgeText && (
+                                                                <span className={`px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase shrink-0 ${
+                                                                    deliveryFeeMeta.badgeTone === 'rose'
+                                                                        ? 'bg-rose-600 text-white'
+                                                                        : deliveryFeeMeta.badgeTone === 'emerald'
+                                                                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                                                            : 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                                                                }`}>
+                                                                    {deliveryFeeMeta.badgeText}
+                                                                </span>
+                                                            )}
+                                                        </span>
+                                                        <span className={`font-bold tabular-nums shrink-0 ${
+                                                            isBlockedDeliveryOutOfRange
+                                                                ? 'text-rose-600 dark:text-rose-400'
+                                                                : deliveryFeeKHR === 0
+                                                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                                                    : 'text-sky-600 dark:text-sky-400'
+                                                        }`}>
+                                                            {isBlockedDeliveryOutOfRange
+                                                                ? 'No Service'
+                                                                : deliveryFeeKHR > 0
+                                                                    ? `+${khrFormatter.format(deliveryFeeKHR)} KHR`
+                                                                    : 'Free'}
+                                                        </span>
+                                                    </div>
+                                                    {!isBlockedDeliveryOutOfRange && Number(deliveryChargeEval?.feeBreakdown?.specialSurchargeApplied) > 0 && (
+                                                        <div className="flex items-center justify-between text-[10.5px] text-rose-600 dark:text-rose-400 font-semibold">
+                                                            <span>Includes Special Surcharge</span>
+                                                            <span className="tabular-nums">+{khrFormatter.format(deliveryChargeEval.feeBreakdown.specialSurchargeApplied)} KHR</span>
+                                                        </div>
+                                                    )}
                                                 </div>
                                             )}
                                             {appliedUniqueOffsetKhr > 0 && (
@@ -11160,7 +12392,66 @@
                                 </div>
                             )}
 
-                            {method === 'KHQR' && netTotal === 0 && (
+                            {isBlockedDeliveryOutOfRange && (
+                                <div
+                                    role="alert"
+                                    className={`h-full min-h-[300px] border-2 border-dashed rounded-2xl p-5 flex flex-col items-center justify-center text-center space-y-3.5 animate-fade-in-up ${
+                                        dark
+                                            ? 'bg-rose-950/25 border-rose-500/45 text-rose-100'
+                                            : 'bg-rose-50/85 border-rose-300 text-rose-950'
+                                    }`}
+                                >
+                                    <div className={`w-14 h-14 rounded-2xl border flex items-center justify-center ${
+                                        dark
+                                            ? 'bg-rose-500/20 border-rose-500/40 text-rose-400'
+                                            : 'bg-rose-100 border-rose-200 text-rose-600'
+                                    }`}>
+                                        <i className="fas fa-ban text-2xl"></i>
+                                    </div>
+                                    <div className="space-y-1 max-w-xs">
+                                        <h4 className="text-sm font-black uppercase tracking-wider text-rose-600 dark:text-rose-400">
+                                            KHQR Paused — No Service
+                                        </h4>
+                                        <p className={`text-xs leading-relaxed ${dark ? 'text-rose-100/85' : 'text-rose-900/85'}`}>
+                                            {deliveryFeeMeta?.distMeters != null && deliveryFeeMeta?.maxRangeMeters > 0
+                                                ? `Your location (${(deliveryFeeMeta.distMeters / 1000).toFixed(2)} km away) exceeds ${shopDisplayName}'s maximum delivery range of ${(deliveryFeeMeta.maxRangeMeters / 1000).toFixed(2)} km.`
+                                                : `Your current location is outside ${shopDisplayName}'s delivery service range.`}
+                                        </p>
+                                    </div>
+                                    <div className="flex flex-col sm:flex-row items-center justify-center gap-2 w-full max-w-xs pt-1">
+                                        {typeof onFulfilmentTypeChange === 'function' && shop?.b2cPickupEnabled !== false && (
+                                            <button
+                                                type="button"
+                                                disabled={Boolean(verifiedAbaPayload)}
+                                                onClick={() => onFulfilmentTypeChange('pickup')}
+                                                className="w-full sm:flex-1 min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold shadow-sm inline-flex items-center justify-center gap-1.5 transition active:scale-95"
+                                            >
+                                                <i className="fas fa-store text-[11px]"></i>
+                                                <span>Switch to Store Pickup</span>
+                                            </button>
+                                        )}
+                                        {typeof onCancel === 'function' && (
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    releaseActiveCloudIntent();
+                                                    onCancel();
+                                                }}
+                                                className={`w-full sm:w-auto min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition ${
+                                                    dark
+                                                        ? 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                                                        : 'bg-white hover:bg-rose-100/70 border-rose-200 text-rose-700'
+                                                }`}
+                                            >
+                                                <i className="fas fa-arrow-left text-[10px]"></i>
+                                                <span>Back</span>
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+                            )}
+
+                            {!isBlockedDeliveryOutOfRange && method === 'KHQR' && netTotal === 0 && (
                                 <div className="h-full min-h-[300px] bg-emerald-950/25 border border-emerald-500/40 rounded-xl p-5 flex flex-col items-center justify-center text-center space-y-3 animate-fade-in-up">
                                     <div className="w-16 h-16 rounded-2xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center">
                                         <i className="fas fa-check-double text-3xl"></i>
@@ -12221,30 +13512,34 @@
                             >
                                 {isProcessing || autoSubmitStatus === 'submitting' ? (
                                     <div className="loader w-4 h-4"></div>
+                                ) : isBlockedDeliveryOutOfRange ? (
+                                    <i className="fas fa-ban"></i>
                                 ) : isKhqrVerificationPending ? (
                                     <i className={`fas ${isKhqrTimerExpired && !isInSettlementGrace ? (hasExpiredSavedQr ? 'fa-ban' : 'fa-hourglass-end') : 'fa-spinner fa-spin'}`}></i>
                                 ) : (
                                     <i className="fas fa-check"></i>
                                 )}
-                                {isBelowVoidCredit
-                                    ? `Add +${khrFormatter.format(voidCreditShortfall)} KHR More (No-Refund)`
-                                    : isMissingDeliveryAddress
-                                        ? 'Enter Delivery Address'
-                                        : isKhqrVerificationPending
-                                            ? (isInSettlementGrace
-                                                ? 'Checking Bank Settlement...'
-                                                : isKhqrTimerExpired
-                                                    ? (hasExpiredSavedQr
-                                                        ? 'Saved KHQR Invalid — Regenerate New QR'
-                                                        : 'KHQR Expired — Regenerate New QR')
-                                                    : 'Waiting for KHQR Payment...')
-                                            : verifiedAbaPayload
-                                                ? 'Complete Verified Order'
-                                                : b2cMode
-                                                    ? (isDeliveryOrder ? 'Submit Delivery Order' : 'Submit Pickup Order')
-                                                    : linkedVoidCredit
-                                                        ? (isSplitMethod ? 'Complete Split Exchange' : 'Complete Exchange Sale')
-                                                        : (isSplitMethod ? 'Complete Split Sale' : 'Complete Sale')}
+                                {isBlockedDeliveryOutOfRange
+                                    ? 'Out of Delivery Range — No Service'
+                                    : isBelowVoidCredit
+                                        ? `Add +${khrFormatter.format(voidCreditShortfall)} KHR More (No-Refund)`
+                                        : isMissingDeliveryAddress
+                                            ? 'Enter Delivery Address'
+                                            : isKhqrVerificationPending
+                                                ? (isInSettlementGrace
+                                                    ? 'Checking Bank Settlement...'
+                                                    : isKhqrTimerExpired
+                                                        ? (hasExpiredSavedQr
+                                                            ? 'Saved KHQR Invalid — Regenerate New QR'
+                                                            : 'KHQR Expired — Regenerate New QR')
+                                                        : 'Waiting for KHQR Payment...')
+                                                : verifiedAbaPayload
+                                                    ? 'Complete Verified Order'
+                                                    : b2cMode
+                                                        ? (isDeliveryOrder ? 'Submit Delivery Order' : 'Submit Pickup Order')
+                                                        : linkedVoidCredit
+                                                            ? (isSplitMethod ? 'Complete Split Exchange' : 'Complete Exchange Sale')
+                                                            : (isSplitMethod ? 'Complete Split Sale' : 'Complete Sale')}
                             </button>
                         </div>
                     </div>
@@ -12388,7 +13683,6 @@
         const [rejectReason, setRejectReason] = useState('');
         const [dispatchModalOrder, setDispatchModalOrder] = useState(null);
         const [riderForm, setRiderForm] = useState({ name: '', phone: '' });
-        const [zoneForm, setZoneForm] = useState({ name: '', radius: '8', fee: '8000' });
         const [deleteOrderModalTarget, setDeleteOrderModalTarget] = useState(null);
         const [deletingOrderBusy, setDeletingOrderBusy] = useState(false);
 
@@ -13191,12 +14485,13 @@
 
         const needDeliveryZones = checkoutForm.fulfilmentType === 'delivery' || showCheckoutModal || showShopModal || (activeView === 'pos_queue' && posTab === 'config');
         useEffect(() => {
-            if (!needDeliveryZones || !isDbReady || !frontStoreReady) return;
+            if (!needDeliveryZones || !isDbReady || (!frontStoreReady && !isEmployeeMode)) return;
             const unsub = b2cDb.collection('b2c_delivery_zones').onSnapshot(snap => {
                 if (!snap.empty) setDeliveryZones(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+                else setDeliveryZones([]);
             }, () => {});
             return () => { try { unsub(); } catch (e) {} };
-        }, [needDeliveryZones, isDbReady, frontStoreReady]);
+        }, [needDeliveryZones, isDbReady, frontStoreReady, isEmployeeMode]);
 
         // [ANCHOR: STAFF_AND_CUSTOMER_ORDERS_STREAM — Phase 1A: Priority Unblocked Staff b2c_orders Stream (Newest 100 + Warm Toggle)]
         const isStaffOrderStream = authMode === 'employee';
@@ -13344,6 +14639,11 @@
             return map;
         }, [cart]);
 
+        const basketEstimatedSubtotal = useMemo(
+            () => (cart || []).reduce((sum, item) => sum + ((Number(item.unitPrice) || 0) * (Number(item.quantity) || 0)), 0),
+            [cart]
+        );
+
         const evaluatedShops = useMemo(() => evaluateShopsForBasket({
             shops,
             customerCoords,
@@ -13351,14 +14651,15 @@
             basket: cart,
             productsById,
             reservationMap: activeReservationMap,
-            deliveryZones
-        }), [shops, customerCoords, checkoutForm.fulfilmentType, cart, productsById, activeReservationMap, deliveryZones]);
+            deliveryZones,
+            itemsSubTotal: basketEstimatedSubtotal
+        }), [shops, customerCoords, checkoutForm.fulfilmentType, cart, productsById, activeReservationMap, deliveryZones, basketEstimatedSubtotal]);
 
         const activeShopEval = useMemo(() => {
-            if (evaluatedShops.length === 0) return null;
+            if (!Array.isArray(evaluatedShops) || evaluatedShops.length === 0) return null;
             if (selectedShopId) {
-                const matched = evaluatedShops.find(ev => ev.shop.id === selectedShopId);
-                if (matched) return matched;
+                const match = evaluatedShops.find(ev => ev.shop?.id === selectedShopId);
+                if (match) return match;
             }
             return evaluatedShops[0];
         }, [evaluatedShops, selectedShopId]);
@@ -13891,34 +15192,90 @@
 
         const cartSubtotal = useMemo(() => cart.reduce((sum, item) => {
             const prod = productsById.get(item.productId);
-            const livePrice = prod ? getShopPrice(prod, activeShop?.id) : (Number(item.unitPrice) || 0);
-            return sum + (livePrice * (Number(item.quantity) || 0));
+            const price = prod ? getShopPrice(prod, activeShop?.id) : (Number(item.unitPrice) || 0);
+            return sum + (price * (Number(item.quantity) || 0));
         }, 0), [cart, productsById, activeShop?.id]);
+
+        const activeDeliveryEval = activeShopEval?.deliveryChargeEval || null;
+
+        const isDeliveryOutOfRange = checkoutForm.fulfilmentType === 'delivery' && Boolean(activeShopEval?.outsideDeliveryRadius);
 
         const deliveryFee = useMemo(() => {
             if (checkoutForm.fulfilmentType !== 'delivery') return 0;
+            if (activeShopEval && typeof activeShopEval.computedDeliveryFeeKHR === 'number') {
+                return activeShopEval.computedDeliveryFeeKHR;
+            }
             return Number(activeShopEval?.matchedZone?.feeKHR) || 0;
         }, [checkoutForm.fulfilmentType, activeShopEval]);
 
-        const grandTotal = cartSubtotal + (checkoutForm.fulfilmentType === 'delivery' && cart.length > 0 ? deliveryFee : 0);
+        const deliveryFeeMeta = useMemo(() => {
+            if (checkoutForm.fulfilmentType !== 'delivery') return null;
+            const cfg = activeShop?.deliveryChargeConfig || {};
+            const freeMinOrder = Number(cfg.freeDeliveryMinOrder) || 0;
+            const remainingForFree = freeMinOrder > 0 && !activeDeliveryEval?.isFreeByPromo && cartSubtotal < freeMinOrder
+                ? Math.max(0, freeMinOrder - cartSubtotal)
+                : 0;
+            const distMeters = activeShopEval?.distanceMeters ?? activeDeliveryEval?.distanceMeters ?? null;
+            const maxRangeMeters = Number(activeDeliveryEval?.maxRangeMeters) || (
+                Number(activeShopEval?.matchedZone?.maxRadiusKm) > 0
+                    ? Math.round(Number(activeShopEval.matchedZone.maxRadiusKm) * 1000)
+                    : 0
+            );
+            let badgeText = '';
+            let badgeTone = 'sky';
+            if (isDeliveryOutOfRange) {
+                badgeText = 'No Service';
+                badgeTone = 'rose';
+            } else if (activeDeliveryEval?.isFreeByPromo) {
+                badgeText = 'Free Promo';
+                badgeTone = 'emerald';
+            } else if (activeDeliveryEval?.isFreeByMinOrder) {
+                badgeText = 'Free Min Order';
+                badgeTone = 'emerald';
+            } else if (activeDeliveryEval?.pricingMethod === 'BASE_PLUS_KM' && activeDeliveryEval?.feeBreakdown) {
+                badgeText = `${activeDeliveryEval.feeBreakdown.chargeableKm} km`;
+                badgeTone = 'sky';
+            } else if (activeDeliveryEval?.matchedTier?.label) {
+                badgeText = activeDeliveryEval.matchedTier.label;
+                badgeTone = 'sky';
+            } else if (activeShopEval?.matchedZone?.name) {
+                badgeText = activeShopEval.matchedZone.name;
+                badgeTone = 'sky';
+            }
+            return {
+                isOutOfRange: isDeliveryOutOfRange,
+                distMeters,
+                maxRangeMeters,
+                freeMinOrder,
+                remainingForFree,
+                badgeText,
+                badgeTone
+            };
+        }, [checkoutForm.fulfilmentType, activeShop, activeDeliveryEval, activeShopEval, cartSubtotal, isDeliveryOutOfRange]);
+
+        const grandTotal = cartSubtotal + (checkoutForm.fulfilmentType === 'delivery' && cart.length > 0 && !isDeliveryOutOfRange ? deliveryFee : 0);
 
         const customerOrders = useMemo(() => {
-            if (!customerAccount) return [];
-            const acctPhone = normalizePhoneKey(customerAccount.phoneKey || customerAccount.phone);
-            return orders.filter(o => {
-                if (customerAccount.id && o.customerAccountId === customerAccount.id) return true;
-                if (acctPhone && normalizePhoneKey(o.customerPhone) === acctPhone) return true;
-                return false;
-            });
+            if (!customerAccount?.id) return [];
+            const acctId = String(customerAccount.id);
+            const acctPhone = normalizePhoneKey(customerAccount.phone || customerAccount.phoneKey || '');
+            return (orders || [])
+                .filter(o => {
+                    if (!o) return false;
+                    if (o.customerAccountId && String(o.customerAccountId) === acctId) return true;
+                    if (acctPhone && normalizePhoneKey(o.customerPhone) === acctPhone) return true;
+                    return false;
+                })
+                .sort((a, b) => (Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0));
         }, [orders, customerAccount]);
 
         const activeCustomerOrders = useMemo(
-            () => customerOrders.filter(o => !['completed', 'cancelled', 'rejected'].includes(o.orderStatus)),
+            () => customerOrders.filter(o => !['completed', 'cancelled', 'rejected'].includes(String(o.orderStatus || '').toLowerCase())),
             [customerOrders]
         );
 
         const reportCustomerOrders = useMemo(
-            () => customerOrders.filter(o => ['completed', 'cancelled', 'rejected'].includes(o.orderStatus)),
+            () => customerOrders.filter(o => ['completed', 'cancelled', 'rejected'].includes(String(o.orderStatus || '').toLowerCase())),
             [customerOrders]
         );
 
@@ -13926,7 +15283,7 @@
             let paidCompletedCount = 0;
             let totalSpentKHR = 0;
             reportCustomerOrders.forEach(o => {
-                if (o.orderStatus === 'completed' && o.paymentStatus === 'paid') {
+                if (String(o.orderStatus || '').toLowerCase() === 'completed') {
                     paidCompletedCount += 1;
                     totalSpentKHR += Number(o.totalKHR) || 0;
                 }
@@ -13934,20 +15291,6 @@
             return { paidCompletedCount, totalSpentKHR };
         }, [reportCustomerOrders]);
 
-        const pendingOrdersCount = useMemo(
-            () => orders.filter(o => !['completed', 'cancelled', 'rejected'].includes(o.orderStatus)).length,
-            [orders]
-        );
-        const activeReservationsCount = useMemo(() => {
-            const now = Date.now();
-            return reservations.filter(r => r.state === 'active' && (r.paidHold === true || !r.expiresAtMs || r.expiresAtMs > now)).length;
-        }, [reservations]);
-        const syncedOrdersCount = useMemo(
-            () => orders.filter(o => o.posSyncStatus === 'synced').length,
-            [orders]
-        );
-
-        // Phase 2: Active Queue Order & Reservation Selectors (Search, Stage Filtering & Customer Contact Lookup)
         const ordersById = useMemo(() => {
             const map = new Map();
             orders.forEach(o => { if (o?.id) map.set(o.id, o); });
@@ -14041,6 +15384,10 @@
             () => orders.filter(o => o && o.posSyncStatus === 'synced'),
             [orders]
         );
+
+        const pendingOrdersCount = activeQueueOrders.length;
+        const activeReservationsCount = activeReservationRows.length;
+        const syncedOrdersCount = syncedPosOrders.length;
 
         const syncedReportBranches = useMemo(() => {
             const map = new Map();
@@ -14795,6 +16142,11 @@
                 showToast('Your ticket cart is empty.', 'info');
                 return;
             }
+            if (isDeliveryOutOfRange) {
+                showToast('Outside delivery range (No Service). Switch to Pickup or select a nearer shop.', 'error');
+                setMobileStoreTab('cart');
+                return;
+            }
             const syncCheck = validateCartInMemorySync();
             if (!syncCheck.ok) return;
 
@@ -14808,12 +16160,12 @@
                     }
                 })
                 .catch(() => {});
-        }, [customerAccount, cart.length, validateCartInMemorySync, verifyCartStockBeforeCheckout, openCustomerAuth, showToast]);
+        }, [customerAccount, cart.length, isDeliveryOutOfRange, validateCartInMemorySync, verifyCartStockBeforeCheckout, openCustomerAuth, showToast]);
 
         const handlePaymentModalConfirm = useCallback(async (paymentData) => {
             if (!activeShop) {
-                showToast('Please select a branch first.', 'error');
-                return { ok: false, error: 'No branch selected.' };
+                showToast('Please select an active store branch first.', 'error');
+                return { ok: false, error: 'No active branch selected.' };
             }
             if (!Array.isArray(cart) || cart.length === 0) {
                 showToast('Your cart is empty.', 'error');
@@ -14834,6 +16186,13 @@
 
             setSubmittingOrder(true);
             try {
+                // Phase 3C-1: Defense-in-depth gate — block out-of-range delivery submission
+                if (fulfilmentType === 'delivery' && isDeliveryOutOfRange && !isVerifiedPaid) {
+                    const msg = 'Delivery address is outside this branch service range (No Service). Please switch to Store Pickup.';
+                    showToast(msg, 'error');
+                    return { ok: false, error: msg };
+                }
+
                 // Phase 1: Defense-in-depth gate — block unpaid B2C submission before any Firestore reads/writes
                 if (grandTotal > 0 && !isVerifiedPaid) {
                     const msg = 'KHQR payment auto-verification is not completed yet. Please scan and pay first.';
@@ -14892,6 +16251,26 @@
                 const expectedReadyAtMs = Number(paymentData?.expectedReadyAtMs) > nowMs
                     ? Number(paymentData.expectedReadyAtMs)
                     : (nowMs + (fulfilmentType === 'pickup' ? (pickupMinutesVal * 60 * 1000) : (35 * 60 * 1000)));
+                const deliveryDistanceMeters = fulfilmentType === 'delivery'
+                    ? (deliveryFeeMeta?.distMeters ?? activeShopEval?.distanceMeters ?? activeDeliveryEval?.distanceMeters ?? null)
+                    : null;
+                const deliveryMaxRangeMeters = fulfilmentType === 'delivery'
+                    ? (Number(deliveryFeeMeta?.maxRangeMeters || activeDeliveryEval?.maxRangeMeters) || 0)
+                    : 0;
+                const deliveryPricingMethod = fulfilmentType === 'delivery'
+                    ? (activeDeliveryEval?.pricingMethod || (activeShopEval?.matchedZone ? 'LEGACY_ZONE' : 'TIER_BRACKET'))
+                    : null;
+                const deliveryChargeReason = fulfilmentType === 'delivery'
+                    ? (activeDeliveryEval?.reason || (activeShopEval?.matchedZone ? 'ZONE_MATCH' : 'DEFAULT_FEE'))
+                    : null;
+                const deliveryMatchedTierLabel = fulfilmentType === 'delivery'
+                    ? (activeDeliveryEval?.matchedTier?.label || deliveryFeeMeta?.badgeText || activeShopEval?.matchedZone?.name || '')
+                    : '';
+                const deliveryFeeBreakdown = fulfilmentType === 'delivery'
+                    ? (activeDeliveryEval?.feeBreakdown || null)
+                    : null;
+                const deliveryFreeByPromo = fulfilmentType === 'delivery' && Boolean(activeDeliveryEval?.isFreeByPromo);
+                const deliveryFreeByMinOrder = fulfilmentType === 'delivery' && Boolean(activeDeliveryEval?.isFreeByMinOrder);
 
                 const buildOrderDoc = (finalInvoiceNo, finalSeq = null) => ({
                     id: orderId,
@@ -14913,6 +16292,14 @@
                     items: orderItems,
                     subtotalKHR,
                     deliveryFeeKHR,
+                    deliveryDistanceMeters,
+                    deliveryMaxRangeMeters,
+                    deliveryPricingMethod,
+                    deliveryChargeReason,
+                    deliveryMatchedTierLabel,
+                    deliveryFeeBreakdown,
+                    deliveryFreeByPromo,
+                    deliveryFreeByMinOrder,
                     discountKHR,
                     khqrUniqueOffsetKHR,
                     pointsRedeemed: Number(paymentData?.pointsRedeemed) || 0,
@@ -15035,6 +16422,14 @@
                             items: orderItems,
                             subtotal: subtotalKHR,
                             deliveryFee: deliveryFeeKHR,
+                            deliveryDistanceMeters,
+                            deliveryMaxRangeMeters,
+                            deliveryPricingMethod,
+                            deliveryChargeReason,
+                            deliveryMatchedTierLabel,
+                            deliveryFeeBreakdown,
+                            deliveryFreeByPromo,
+                            deliveryFreeByMinOrder,
                             discount: discountKHR,
                             khqrUniqueOffsetKHR,
                             total: totalKHR,
@@ -15181,7 +16576,7 @@
             } finally {
                 setSubmittingOrder(false);
             }
-        }, [activeShop, activeShopEval, appName, cart, checkoutForm, customerAccount, deliveryFee, exchangeRate, isDbReady, productsById, verifyCartStockBeforeCheckout, showToast]);
+        }, [activeShop, activeShopEval, activeDeliveryEval, appName, cart, checkoutForm, customerAccount, deliveryFee, deliveryFeeMeta, exchangeRate, grandTotal, isDbReady, isDeliveryOutOfRange, productsById, verifyCartStockBeforeCheckout, showToast]);
 
         const handleCancelOrRejectOrder = useCallback(async (order, reasonText = '', isStaffReject = false) => {
             if (!order) return;
@@ -15427,7 +16822,17 @@
                         paymentMethod: order.paymentMethod, paymentStatus: collectStorePayment ? 'paid' : (order.paymentStatus || 'paid'),
                         apvRef: order.apvRef || null, verifiedTrxId: order.verifiedTrxId || null,
                         items: order.items, subtotal: order.subtotalKHR,
-                        deliveryFee: order.deliveryFeeKHR || 0, discount: order.discountKHR || 0,
+                        deliveryFee: order.deliveryFeeKHR || 0,
+                        deliveryDistanceMeters: order.deliveryDistanceMeters ?? null,
+                        deliveryMaxRangeMeters: Number(order.deliveryMaxRangeMeters) || 0,
+                        deliveryPricingMethod: order.deliveryPricingMethod || null,
+                        deliveryChargeReason: order.deliveryChargeReason || null,
+                        deliveryMatchedTierLabel: order.deliveryMatchedTierLabel || '',
+                        deliveryFeeBreakdown: order.deliveryFeeBreakdown || null,
+                        deliveryFreeByPromo: Boolean(order.deliveryFreeByPromo),
+                        deliveryFreeByMinOrder: Boolean(order.deliveryFreeByMinOrder),
+                        discount: order.discountKHR || 0,
+                        khqrUniqueOffsetKHR: Number(order.khqrUniqueOffsetKHR) || 0,
                         total: order.totalKHR, exchangeRate: order.exchangeRate || exchangeRate, status: 'completed',
                         createdAt: firebase.firestore.FieldValue.serverTimestamp(), createdAtMs: order.createdAtMs || nowMs, updatedAtMs: nowMs
                     }, { merge: true });
@@ -15458,14 +16863,27 @@
                     if (collectStorePayment) {
                         batch.set(b2cDb.collection('b2c_payments').doc(`pay_${order.id}`), { status: 'paid', receiptNo, paidAtMs: nowMs, collectedBy: actorName }, { merge: true });
                     }
-                    batch.update(b2cDb.collection('b2c_orders').doc(order.id), orderUpdates);
-                    await batch.commit();
+
+                    batch.update(b2cDb.collection('b2c_orders').doc(order.id), {
+                        ...orderUpdates,
+                        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                    });
+
+                    await withTimeout(batch.commit(), 12000, 'Complete & Sync POS Order');
                 } else {
-                    setOrders(prev => prev.map(o => o.id === order.id ? { ...o, ...orderUpdates } : o));
+                    setOrders(prev => prev.map(o => (o.id === order.id ? { ...o, ...orderUpdates } : o)));
                     setReservations(prev => prev.map(r => (r.orderId === order.id && (r.state === 'active' || r.state === 'deducted')) ? { ...r, state: 'consumed', consumedAtMs: nowMs } : r));
                 }
 
-                await appendAuditLog('POS_SALE_SYNCED', { orderNo: receiptNo, posSaleId, receiptNo, totalKHR: order.totalKHR, stockAlreadyDeducted: alreadyDeducted });
+                await appendAuditLog('POS_SALE_SYNCED', {
+                    orderNo: receiptNo,
+                    posSaleId,
+                    receiptNo,
+                    totalKHR: order.totalKHR,
+                    deliveryFeeKHR: Number(order.deliveryFeeKHR) || 0,
+                    deliveryMatchedTierLabel: order.deliveryMatchedTierLabel || '',
+                    stockAlreadyDeducted: alreadyDeducted
+                });
                 showToast(
                     alreadyDeducted
                         ? `Order ${receiptNo} synced to POS (stock already deducted at payment).`
@@ -15719,14 +17137,16 @@
             if (!isAdminRole(employeeProfile)) return showToast('Admin role required to update branch capabilities.', 'error');
             const currentVal = field === 'b2cPlatform' ? shop[field] === true : shop[field] !== false;
             const nextVal = !currentVal;
+            const patch = {
+                [field]: nextVal,
+                ...(field === 'b2cDeliveryEnabled' ? { deliveryEnabled: nextVal } : {}),
+                updatedAtMs: Date.now()
+            };
             try {
                 if (isDbReady) {
-                    await b2cDb.collection('shops').doc(shop.id).update({
-                        [field]: nextVal,
-                        updatedAtMs: Date.now()
-                    });
+                    await b2cDb.collection('shops').doc(shop.id).update(patch);
                 } else {
-                    setShops(prev => prev.map(s => s.id === shop.id ? { ...s, [field]: nextVal } : s));
+                    setShops(prev => prev.map(s => s.id === shop.id ? { ...s, ...patch } : s));
                 }
                 await appendAuditLog('SHOP_CAPABILITY_TOGGLED', { shopId: shop.id, shopName: shop.name, field, value: nextVal });
                 showToast(`${shop.name}: ${field} ${nextVal ? 'enabled' : 'disabled'}.`, 'success');
@@ -15847,34 +17267,14 @@
             }
         }, [employeeProfile, appName, authUser, isDbReady, appendAuditLog, showToast]);
 
-        const handleAddDeliveryZone = useCallback(async (e) => {
-            e.preventDefault();
-            if (!isManagerOrAdminRole(employeeProfile)) return showToast('Manager or Admin role required.', 'error');
-            const name = String(zoneForm.name || '').trim();
-            if (!name) return;
-            const id = `zone_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
-            const payload = {
-                id,
-                name,
-                maxRadiusKm: Math.max(1, Number(zoneForm.radius) || 8),
-                feeKHR: Math.max(0, Number(zoneForm.fee) || 0),
-                etaMinutes: '25–45 mins',
-                active: true,
-                createdAtMs: Date.now()
-            };
-            try {
-                if (isDbReady) {
-                    await b2cDb.collection('b2c_delivery_zones').doc(id).set(payload);
-                } else {
-                    setDeliveryZones(prev => [...prev, payload]);
-                }
-                setZoneForm({ name: '', radius: '8', fee: '8000' });
-                await appendAuditLog('DELIVERY_ZONE_ADDED', { name, feeKHR: payload.feeKHR });
-                showToast(`Delivery zone "${name}" added.`, 'success');
-            } catch (err) {
-                showToast(formatFirestoreErr(err, 'Failed to add delivery zone'), 'error');
-            }
-        }, [employeeProfile, zoneForm, isDbReady, appendAuditLog, showToast]);
+        const handleSaveShopDeliveryConfig = useCallback((shopId, updatedConfig) => {
+            if (!shopId) return;
+            setShops(prev => {
+                const next = prev.map(s => (s.id === shopId ? { ...s, deliveryChargeConfig: updatedConfig } : s));
+                SolarisSWRCache.write({ shops: next }, SolarisSWRCache.readSelectedShopId());
+                return next;
+            });
+        }, []);
 
         // =====================================================================
         // 5.4 RENDER
@@ -15913,45 +17313,89 @@
                                 ? 'flex flex-col lg:flex-row lg:items-center lg:justify-between lg:gap-5'
                                 : 'grid grid-cols-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] items-center lg:gap-4'
                         }`}>
-                            {/* Section 1 (Left): Brand with Integrated Live Connection Status (Existing) */}
+                            {/* Section 1 (Left): Brand Logo (Clickable to return to Front Store when in Back Office / Orders) */}
                             <div className={`flex items-center justify-start gap-2.5 w-full min-w-0 ${isPosLoggedIn ? 'lg:w-auto lg:shrink-0' : 'order-1'}`}>
-                                <div
-                                    className="flex items-center gap-2.5 sm:gap-3 min-w-0"
-                                    title={`${appName} • ${statusBadgeMeta.text}`}
-                                >
-                                    <BrandLogo
-                                        sizeClass="w-9 h-9 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl"
-                                        fallbackIcon={`${greetingMeta.icon} ${greetingMeta.iconColor} text-sm sm:text-base`}
-                                        fallbackClass="bg-white/15 backdrop-blur border border-white/20 shadow-sm"
-                                        alt={appName}
-                                    />
-                                    <div className="min-w-0">
-                                        <div className="text-[11px] sm:text-xs font-bold text-white/80 leading-tight truncate">
-                                            {greetingMeta.label}
+                                {!isStorefront ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => { setActiveView('store'); setMobileStoreTab('catalog'); }}
+                                        title={`Return to Front Store • ${appName} (${statusBadgeMeta.text})`}
+                                        aria-label={`Return to ${appName} Front Store`}
+                                        className="group flex items-center gap-2.5 sm:gap-3 min-w-0 text-left rounded-2xl p-1 -m-1 hover:bg-white/15 active:scale-[0.98] transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+                                    >
+                                        <BrandLogo
+                                            sizeClass="w-9 h-9 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl group-hover:scale-105 transition-transform"
+                                            fallbackIcon={`${greetingMeta.icon} ${greetingMeta.iconColor} text-sm sm:text-base`}
+                                            fallbackClass="bg-white/15 backdrop-blur border border-white/20 shadow-sm"
+                                            alt={appName}
+                                        />
+                                        <div className="min-w-0">
+                                            <div className="text-[11px] sm:text-xs font-bold text-white/80 leading-tight truncate flex items-center gap-1">
+                                                <span>{greetingMeta.label}</span>
+                                                <span className="opacity-75 text-[9.5px] hidden sm:inline">• Back to Store</span>
+                                            </div>
+                                            <div className="flex items-center gap-1.5 min-w-0">
+                                                <span className="text-xs sm:text-sm font-black tracking-tight text-white leading-tight truncate">
+                                                    {appName}
+                                                </span>
+                                                <span
+                                                    title={`Connection Status: ${statusBadgeMeta.text}`}
+                                                    aria-label={`Connection Status: ${statusBadgeMeta.text}`}
+                                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-white/15 backdrop-blur border border-white/20 text-[9px] font-extrabold text-white/95 shrink-0"
+                                                >
+                                                    <i className={`fas ${syncWatchdogStatus === 'offline' || syncWatchdogStatus === 'permission' ? 'fa-wifi' : 'fa-tower-broadcast'} text-[8px] ${
+                                                        statusBadgeMeta.dot.includes('emerald')
+                                                            ? 'text-emerald-300'
+                                                            : statusBadgeMeta.dot.includes('sky')
+                                                                ? 'text-sky-300'
+                                                                : statusBadgeMeta.dot.includes('amber')
+                                                                    ? 'text-amber-300'
+                                                                    : 'text-rose-300'
+                                                    }`}></i>
+                                                    <span className={`w-1.5 h-1.5 rounded-full ${statusBadgeMeta.dot}`}></span>
+                                                </span>
+                                            </div>
                                         </div>
-                                        <div className="flex items-center gap-1.5 min-w-0">
-                                            <span className="text-xs sm:text-sm font-black tracking-tight text-white leading-tight truncate">
-                                                {appName}
-                                            </span>
-                                            <span
-                                                title={`Connection Status: ${statusBadgeMeta.text}`}
-                                                aria-label={`Connection Status: ${statusBadgeMeta.text}`}
-                                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-white/15 backdrop-blur border border-white/20 text-[9px] font-extrabold text-white/95 shrink-0"
-                                            >
-                                                <i className={`fas ${syncWatchdogStatus === 'offline' || syncWatchdogStatus === 'permission' ? 'fa-wifi' : 'fa-tower-broadcast'} text-[8px] ${
-                                                    statusBadgeMeta.dot.includes('emerald')
-                                                        ? 'text-emerald-300'
-                                                        : statusBadgeMeta.dot.includes('sky')
-                                                            ? 'text-sky-300'
-                                                            : statusBadgeMeta.dot.includes('amber')
-                                                                ? 'text-amber-300'
-                                                                : 'text-rose-300'
-                                                }`}></i>
-                                                <span className={`w-1.5 h-1.5 rounded-full ${statusBadgeMeta.dot}`}></span>
-                                            </span>
+                                    </button>
+                                ) : (
+                                    <div
+                                        className="flex items-center gap-2.5 sm:gap-3 min-w-0"
+                                        title={`${appName} • ${statusBadgeMeta.text}`}
+                                    >
+                                        <BrandLogo
+                                            sizeClass="w-9 h-9 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl"
+                                            fallbackIcon={`${greetingMeta.icon} ${greetingMeta.iconColor} text-sm sm:text-base`}
+                                            fallbackClass="bg-white/15 backdrop-blur border border-white/20 shadow-sm"
+                                            alt={appName}
+                                        />
+                                        <div className="min-w-0">
+                                            <div className="text-[11px] sm:text-xs font-bold text-white/80 leading-tight truncate">
+                                                {greetingMeta.label}
+                                            </div>
+                                            <div className="flex items-center gap-1.5 min-w-0">
+                                                <span className="text-xs sm:text-sm font-black tracking-tight text-white leading-tight truncate">
+                                                    {appName}
+                                                </span>
+                                                <span
+                                                    title={`Connection Status: ${statusBadgeMeta.text}`}
+                                                    aria-label={`Connection Status: ${statusBadgeMeta.text}`}
+                                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-white/15 backdrop-blur border border-white/20 text-[9px] font-extrabold text-white/95 shrink-0"
+                                                >
+                                                    <i className={`fas ${syncWatchdogStatus === 'offline' || syncWatchdogStatus === 'permission' ? 'fa-wifi' : 'fa-tower-broadcast'} text-[8px] ${
+                                                        statusBadgeMeta.dot.includes('emerald')
+                                                            ? 'text-emerald-300'
+                                                            : statusBadgeMeta.dot.includes('sky')
+                                                                ? 'text-sky-300'
+                                                                : statusBadgeMeta.dot.includes('amber')
+                                                                    ? 'text-amber-300'
+                                                                    : 'text-rose-300'
+                                                    }`}></i>
+                                                    <span className={`w-1.5 h-1.5 rounded-full ${statusBadgeMeta.dot}`}></span>
+                                                </span>
+                                            </div>
                                         </div>
                                     </div>
-                                </div>
+                                )}
                             </div>
 
                             {/* Section 2 (Middle): POS Tabs OR Centered Badge Text + Banner Headline + Subtitle (Existing) */}
@@ -16026,9 +17470,6 @@
                             {/* Section 3 (Right): POS Controls, Back-to-Ticket, or Storefront "Partner Cop." Trigger */}
                             {isPosLoggedIn ? (
                                 <div className="flex items-center justify-end gap-1.5 sm:gap-2 w-full lg:w-auto shrink-0 border-t border-white/15 pt-2.5 lg:border-t-0 lg:pt-0">
-                                    <button type="button" onClick={() => setActiveView('store')} className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur border border-white/20 text-white text-xs font-bold transition">
-                                        <i className="fas fa-store text-[11px]"></i><span className="hidden sm:inline">Storefront</span>
-                                    </button>
                                     <button type="button" onClick={handleReleaseExpiredReservations} className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 backdrop-blur border border-amber-300/35 text-amber-100 text-xs font-bold transition" title="Release Expired Reservations">
                                         <i className="fas fa-clock-rotate-left text-[11px]"></i><span className="hidden xl:inline">Release Expired</span>
                                     </button>
@@ -16478,17 +17919,95 @@
 
                                 {/* Cart Totals & Checkout CTA */}
                                 <div className={`p-3.5 border-t rounded-b-3xl space-y-2.5 shrink-0 ${dark ? 'border-slate-800 bg-slate-950/60' : 'border-slate-200/80 bg-slate-50/70'}`}>
+                                    {isDeliveryOutOfRange && (
+                                        <div
+                                            role="alert"
+                                            className={`p-2.5 rounded-2xl border space-y-2 text-[11px] ${
+                                                dark
+                                                    ? 'bg-rose-950/45 border-rose-500/45 text-rose-200'
+                                                    : 'bg-rose-50 border-rose-200 text-rose-900'
+                                            }`}
+                                        >
+                                            <div className="flex items-start gap-2">
+                                                <i className="fas fa-ban text-rose-500 mt-0.5 shrink-0"></i>
+                                                <div className="min-w-0 leading-snug">
+                                                    <div className="font-black uppercase tracking-wide text-[10px] text-rose-600 dark:text-rose-400">
+                                                        Out of Delivery Range — No Service
+                                                    </div>
+                                                    <div className="opacity-85 mt-0.5">
+                                                        {deliveryFeeMeta?.distMeters != null && deliveryFeeMeta?.maxRangeMeters > 0
+                                                            ? `Your distance (${(deliveryFeeMeta.distMeters / 1000).toFixed(2)} km) exceeds ${activeShop?.name || 'this branch'}'s ${(deliveryFeeMeta.maxRangeMeters / 1000).toFixed(2)} km limit.`
+                                                            : 'Your location is outside this branch delivery range.'}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                            <div className="grid grid-cols-2 gap-1.5">
+                                                {activeShop?.b2cPickupEnabled !== false && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setCheckoutForm(f => ({ ...f, fulfilmentType: 'pickup' }))}
+                                                        className="min-h-[32px] px-2 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-extrabold inline-flex items-center justify-center gap-1 transition"
+                                                    >
+                                                        <i className="fas fa-store text-[9.5px]"></i>
+                                                        <span>Use Pickup</span>
+                                                    </button>
+                                                )}
+                                                <button
+                                                    type="button"
+                                                    onClick={() => { setShopModalFromLocationDecline(false); setShowShopModal(true); }}
+                                                    className={`min-h-[32px] px-2 py-1 rounded-xl border text-[10.5px] font-extrabold inline-flex items-center justify-center gap-1 transition ${
+                                                        activeShop?.b2cPickupEnabled === false ? 'col-span-2' : ''
+                                                    } ${
+                                                        dark
+                                                            ? 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                                                            : 'bg-white hover:bg-slate-100 border-rose-200 text-rose-700'
+                                                    }`}
+                                                >
+                                                    <i className="fas fa-location-dot text-[9.5px]"></i>
+                                                    <span>Change Shop</span>
+                                                </button>
+                                            </div>
+                                        </div>
+                                    )}
+
                                     <div className="space-y-1 text-xs">
                                         <div className="flex items-center justify-between opacity-70">
                                             <span>Subtotal</span>
                                             <span className="font-bold tabular-nums">{formatKHR(cartSubtotal)}</span>
                                         </div>
                                         {checkoutForm.fulfilmentType === 'delivery' && cart.length > 0 && (
-                                            <div className="flex items-center justify-between opacity-70">
-                                                <span>Delivery Fee</span>
-                                                <span className="font-bold text-sky-600 dark:text-sky-400 tabular-nums">
-                                                    {deliveryFee > 0 ? `+${formatKHR(deliveryFee)}` : 'Free'}
-                                                </span>
+                                            <div className="space-y-1">
+                                                <div className="flex items-center justify-between gap-1.5">
+                                                    <span className="flex items-center gap-1.5 min-w-0 opacity-80">
+                                                        <span className="truncate">Delivery Fee</span>
+                                                        {deliveryFeeMeta?.badgeText && (
+                                                            <span className={`px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase shrink-0 ${
+                                                                deliveryFeeMeta.badgeTone === 'rose'
+                                                                    ? 'bg-rose-600 text-white'
+                                                                    : deliveryFeeMeta.badgeTone === 'emerald'
+                                                                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                                                        : 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                                                            }`}>
+                                                                {deliveryFeeMeta.badgeText}
+                                                            </span>
+                                                        )}
+                                                    </span>
+                                                    <span className={`font-bold tabular-nums shrink-0 ${
+                                                        isDeliveryOutOfRange
+                                                            ? 'text-rose-600 dark:text-rose-400'
+                                                            : deliveryFee === 0
+                                                                ? 'text-emerald-600 dark:text-emerald-400'
+                                                                : 'text-sky-600 dark:text-sky-400'
+                                                    }`}>
+                                                        {isDeliveryOutOfRange ? 'No Service' : deliveryFee > 0 ? `+${formatKHR(deliveryFee)}` : 'Free'}
+                                                    </span>
+                                                </div>
+                                                {!isDeliveryOutOfRange && deliveryFeeMeta?.remainingForFree > 0 && (
+                                                    <div className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+                                                        <i className="fas fa-gift text-[9px]"></i>
+                                                        <span>Add {formatKHR(deliveryFeeMeta.remainingForFree)} more for Free Delivery</span>
+                                                    </div>
+                                                )}
                                             </div>
                                         )}
                                         <div className="flex items-baseline justify-between pt-1.5 border-t border-slate-200/70 dark:border-slate-800">
@@ -16501,12 +18020,18 @@
                                     </div>
                                     <button
                                         type="button"
-                                        disabled={cart.length === 0}
+                                        disabled={cart.length === 0 || isDeliveryOutOfRange}
                                         onClick={handleDynamicCheckoutAction}
                                         className="w-full min-h-[44px] py-2.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 disabled:from-slate-300 disabled:to-slate-300 dark:disabled:from-slate-800 dark:disabled:to-slate-800 disabled:text-slate-500 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-emerald-600/20 flex items-center justify-center gap-2 transition active:scale-[0.99]"
                                     >
-                                        <i className="fas fa-qrcode text-xs"></i>
-                                        <span>{customerAccount ? 'Checkout with KHQR' : 'Sign In & Checkout'}</span>
+                                        <i className={`fas ${isDeliveryOutOfRange ? 'fa-ban' : 'fa-qrcode'} text-xs`}></i>
+                                        <span>
+                                            {isDeliveryOutOfRange
+                                                ? 'Out of Range — No Service'
+                                                : customerAccount
+                                                    ? 'Checkout with KHQR'
+                                                    : 'Sign In & Checkout'}
+                                        </span>
                                     </button>
                                 </div>
                             </aside>
@@ -17220,6 +18745,305 @@
                                     </div>
                                 )}
 
+                                {/* POS TAB 2: B2C CATALOG VISIBILITY & LIVE BRANCH STOCK */}
+                                {posTab === 'catalog' && (
+                                    <div className="space-y-4">
+                                        <div className={`p-4 sm:p-5 rounded-3xl border space-y-4 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                                            <div className="flex flex-wrap items-center justify-between gap-3">
+                                                <div>
+                                                    <h3 className="font-black text-sm sm:text-base">B2C Storefront Catalog ({posCatalogSummary.total})</h3>
+                                                    <p className="text-[11px] opacity-65">Manage online visibility and inspect live branch stock across B2C-enabled shops.</p>
+                                                </div>
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <select
+                                                        value={activePosCatalogShop?.id || ''}
+                                                        onChange={e => setPosCatalogShopId(e.target.value)}
+                                                        className={inputClass(dark, '!min-h-[38px] !rounded-xl !text-xs font-bold')}
+                                                    >
+                                                        {b2cPlatformShops.length === 0 ? (
+                                                            <option value="">No B2C Branches Enabled</option>
+                                                        ) : (
+                                                            b2cPlatformShops.map(sh => (
+                                                                <option key={sh.id} value={sh.id}>{sh.name}</option>
+                                                            ))
+                                                        )}
+                                                    </select>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setShowEnableB2cModal(true)}
+                                                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition"
+                                                    >
+                                                        <i className="fas fa-plus text-[10px]"></i>
+                                                        <span>Enable B2C Products ({hiddenNonB2cCount})</span>
+                                                    </button>
+                                                </div>
+                                            </div>
+
+                                            {/* Stock Filter Pills & Search */}
+                                            <div className="flex flex-wrap items-center justify-between gap-2.5">
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    {[
+                                                        { id: 'all', label: `All (${posCatalogSummary.total})` },
+                                                        { id: 'in_stock', label: `In Stock (${posCatalogSummary.inStock})` },
+                                                        { id: 'low_stock', label: `Low ≤5 (${posCatalogSummary.lowStock})` },
+                                                        { id: 'out_of_stock', label: `Out of Stock (${posCatalogSummary.outOfStock})` }
+                                                    ].map(f => (
+                                                        <button
+                                                            key={f.id}
+                                                            type="button"
+                                                            onClick={() => setPosCatalogStockFilter(f.id)}
+                                                            className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-extrabold transition ${
+                                                                posCatalogStockFilter === f.id
+                                                                    ? 'bg-blue-600 text-white shadow-xs'
+                                                                    : dark ? 'bg-slate-950 text-slate-300 hover:bg-slate-800' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                                            }`}
+                                                        >
+                                                            {f.label}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                                <div className="relative w-full sm:w-64">
+                                                    <i className="fas fa-search absolute left-3 top-1/2 -translate-y-1/2 text-xs opacity-50 pointer-events-none"></i>
+                                                    <input
+                                                        type="text"
+                                                        value={posCatalogSearch}
+                                                        onChange={e => setPosCatalogSearch(e.target.value)}
+                                                        placeholder="Search product, SKU, barcode..."
+                                                        className={inputClass(dark, 'w-full pl-9 !min-h-[38px] !rounded-xl !text-xs')}
+                                                    />
+                                                </div>
+                                            </div>
+
+                                            {/* Product Rows */}
+                                            {!activePosCatalogShop ? (
+                                                <div className="py-10 text-center space-y-2 text-xs opacity-70">
+                                                    <i className="fas fa-store-slash text-xl opacity-50"></i>
+                                                    <div className="font-bold">No B2C-enabled shop found.</div>
+                                                    <p>Enable at least one branch in <strong>Banners &amp; Shops</strong> to manage catalog stock.</p>
+                                                </div>
+                                            ) : renderedPosCatalogRows.length === 0 ? (
+                                                <div className="py-10 text-center text-xs opacity-60">
+                                                    No B2C products match your current filter.
+                                                </div>
+                                            ) : (
+                                                <div className="space-y-2">
+                                                    {renderedPosCatalogRows.map(({ prod, unitPrice, reservedQty, sellableQty, isOutOfStock, availableB2cBranches }) => {
+                                                        const isPublished = prod.b2cPublished !== false;
+                                                        return (
+                                                            <div
+                                                                key={prod.id}
+                                                                className={`p-3 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+                                                                    dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'
+                                                                }`}
+                                                            >
+                                                                <div className="flex items-start gap-3 min-w-0 flex-1">
+                                                                    <div className={`w-11 h-11 rounded-xl overflow-hidden border flex items-center justify-center shrink-0 ${
+                                                                        dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
+                                                                    }`}>
+                                                                        {prod.imageUrl ? (
+                                                                            <img src={prod.imageUrl} alt={prod.name} loading="lazy" className="w-full h-full object-cover" />
+                                                                        ) : (
+                                                                            <i className="fas fa-box-open opacity-35"></i>
+                                                                        )}
+                                                                    </div>
+                                                                    <div className="min-w-0 flex-1 space-y-1">
+                                                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                                                            <span className="font-black text-xs sm:text-sm truncate">{prod.name}</span>
+                                                                            <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase ${
+                                                                                isOutOfStock
+                                                                                    ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                                                                                    : sellableQty <= 5
+                                                                                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                                                                        : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                                                            }`}>
+                                                                                {isOutOfStock ? 'Out of Stock' : `${sellableQty} Sellable`}
+                                                                            </span>
+                                                                            {reservedQty > 0 && (
+                                                                                <span className="px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-600 dark:text-blue-400 text-[9.5px] font-black">
+                                                                                    {reservedQty} Held
+                                                                                </span>
+                                                                            )}
+                                                                        </div>
+                                                                        <div className="text-[11px] opacity-65 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                                                            <span>{prod.category || 'General'}{prod.subCategory ? ` › ${prod.subCategory}` : ''}</span>
+                                                                            {(prod.barcode || prod.code) && <span className="font-mono">• {prod.barcode || prod.code}</span>}
+                                                                            <span className="font-black text-blue-600 dark:text-blue-400 tabular-nums">• {formatKHR(unitPrice)}</span>
+                                                                        </div>
+                                                                        {availableB2cBranches.length > 0 && (
+                                                                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                                                                {availableB2cBranches.slice(0, 4).map(br => (
+                                                                                    <span key={br.id} className={`px-2 py-0.5 rounded-lg text-[9.5px] font-bold ${dark ? 'bg-slate-900 text-slate-300 border border-slate-800' : 'bg-white text-slate-600 border border-slate-200'}`}>
+                                                                                        {br.name}: {br.qty}
+                                                                                    </span>
+                                                                                ))}
+                                                                            </div>
+                                                                        )}
+                                                                    </div>
+                                                                </div>
+
+                                                                <div className="flex items-center gap-1.5 shrink-0 justify-end">
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleToggleProductField(prod, 'b2cPublished')}
+                                                                        className={`min-h-[34px] px-3 py-1 rounded-xl text-[11px] font-extrabold border transition ${
+                                                                            isPublished
+                                                                                ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25'
+                                                                                : 'bg-slate-500/15 border-slate-500/30 text-slate-500 hover:bg-slate-500/25'
+                                                                        }`}
+                                                                    >
+                                                                        <i className={`fas ${isPublished ? 'fa-eye' : 'fa-eye-slash'} mr-1 text-[10px]`}></i>
+                                                                        <span>{isPublished ? 'Published' : 'Hidden'}</span>
+                                                                    </button>
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => handleToggleProductField(prod, 'b2c')}
+                                                                        title="Disable B2C Online for this product"
+                                                                        className="min-h-[34px] px-2.5 py-1 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 text-[11px] font-extrabold transition"
+                                                                    >
+                                                                        <i className="fas fa-ban mr-1 text-[10px]"></i>
+                                                                        <span>B2C Off</span>
+                                                                    </button>
+                                                                </div>
+                                                            </div>
+                                                        );
+                                                    })}
+
+                                                    {remainingPosCatalogCount > 0 && (
+                                                        <div className="pt-2 flex justify-center">
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => setPosCatalogVisibleLimit(prev => prev + 50)}
+                                                                className={`min-h-[38px] px-4 py-1.5 rounded-xl border text-xs font-extrabold transition ${
+                                                                    dark ? 'bg-slate-950 border-slate-800 hover:border-blue-500 text-slate-200' : 'bg-slate-50 border-slate-200 hover:border-blue-400 text-slate-700'
+                                                                }`}
+                                                            >
+                                                                Load More ({remainingPosCatalogCount} remaining)
+                                                            </button>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+                                )}
+
+                                {/* POS TAB 3: BANNERS, SHOPS & DELIVERY ZONES */}
+                                {posTab === 'config' && isManagerOrAdminRole(employeeProfile) && (
+                                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+                                        {isAdminRole(employeeProfile) && (
+                                            <AppIdentityEditorCard
+                                                dark={dark}
+                                                appName={appName}
+                                                onSaveAppName={handleSaveAppName}
+                                            />
+                                        )}
+
+                                        <BannerDesignerSection
+                                            dark={dark}
+                                            appName={appName}
+                                            activeShopName={activeShop?.name || ''}
+                                            greetingMeta={greetingMeta}
+                                            banners={banners}
+                                            onSaveBanner={handleSaveBanner}
+                                            onToggleActive={handleToggleBannerActive}
+                                            onDeleteBanner={handleDeleteBanner}
+                                        />
+
+                                        {/* Partner Shops & B2C Capabilities (Admin Management) */}
+                                        {isAdminRole(employeeProfile) && (
+                                            <div className={`xl:col-span-2 p-4 sm:p-5 rounded-3xl border space-y-4 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <div>
+                                                        <h3 className="font-black text-sm sm:text-base">Partner Shops &amp; B2C Capabilities ({shops.length})</h3>
+                                                        <p className="text-[11px] opacity-65">Control which branches appear online and enable Store Pickup or Delivery.</p>
+                                                    </div>
+                                                    <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-black uppercase shrink-0">
+                                                        {b2cPlatformShops.length} Online
+                                                    </span>
+                                                </div>
+
+                                                {shops.length === 0 ? (
+                                                    <div className="py-8 text-center text-xs opacity-60">Loading branches...</div>
+                                                ) : (
+                                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[380px] overflow-y-auto pr-1">
+                                                        {shops.map(sh => {
+                                                            const b2cOn = sh.b2cPlatform === true;
+                                                            const pickupOn = sh.b2cPickupEnabled !== false;
+                                                            const deliveryOn = sh.b2cDeliveryEnabled !== false;
+                                                            const hasCoords = Boolean(getShopCoords(sh));
+                                                            return (
+                                                                <div key={sh.id} className={`p-3.5 rounded-2xl border space-y-2.5 text-xs ${dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                                                                    <div className="flex items-start justify-between gap-2">
+                                                                        <div className="min-w-0">
+                                                                            <div className="font-black text-xs sm:text-sm truncate">{sh.name || sh.id}</div>
+                                                                            <div className="text-[11px] opacity-65 truncate">{sh.address || 'No address set'}</div>
+                                                                        </div>
+                                                                        <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase shrink-0 ${
+                                                                            hasCoords ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400' : 'bg-amber-500/15 text-amber-600'
+                                                                        }`}>
+                                                                            <i className="fas fa-location-dot mr-1 text-[8.5px]"></i>
+                                                                            {hasCoords ? 'GPS Ready' : 'No GPS'}
+                                                                        </span>
+                                                                    </div>
+                                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => handleToggleShopField(sh, 'b2cPlatform')}
+                                                                            className={`min-h-[32px] px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition ${
+                                                                                b2cOn
+                                                                                    ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs'
+                                                                                    : dark ? 'bg-slate-900 border-slate-700 text-slate-400' : 'bg-white border-slate-200 text-slate-500'
+                                                                            }`}
+                                                                        >
+                                                                            <i className={`fas ${b2cOn ? 'fa-globe' : 'fa-eye-slash'} mr-1 text-[10px]`}></i>
+                                                                            B2C Online: {b2cOn ? 'ON' : 'OFF'}
+                                                                        </button>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => handleToggleShopField(sh, 'b2cPickupEnabled')}
+                                                                            className={`min-h-[32px] px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition ${
+                                                                                pickupOn
+                                                                                    ? 'bg-blue-600/15 border-blue-500/40 text-blue-600 dark:text-blue-300'
+                                                                                    : dark ? 'bg-slate-900 border-slate-800 text-slate-500' : 'bg-white border-slate-200 text-slate-400'
+                                                                            }`}
+                                                                        >
+                                                                            <i className="fas fa-store mr-1 text-[10px]"></i>
+                                                                            Pickup: {pickupOn ? 'ON' : 'OFF'}
+                                                                        </button>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => handleToggleShopField(sh, 'b2cDeliveryEnabled')}
+                                                                            className={`min-h-[32px] px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition ${
+                                                                                deliveryOn
+                                                                                    ? 'bg-sky-600/15 border-sky-500/40 text-sky-600 dark:text-sky-300'
+                                                                                    : dark ? 'bg-slate-900 border-slate-800 text-slate-500' : 'bg-white border-slate-200 text-slate-400'
+                                                                            }`}
+                                                                        >
+                                                                            <i className="fas fa-motorcycle mr-1 text-[10px]"></i>
+                                                                            Delivery: {deliveryOn ? 'ON' : 'OFF'}
+                                                                        </button>
+                                                                    </div>
+                                                                </div>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
+
+                                        {/* Delivery Zones & Fees */}
+                                        <DeliveryChargeSection
+                                            dark={dark}
+                                            shops={shops}
+                                            employeeProfile={employeeProfile}
+                                            isDbReady={isDbReady}
+                                            onSaveShopDeliveryConfig={handleSaveShopDeliveryConfig}
+                                            onAppendAuditLog={appendAuditLog}
+                                            onShowToast={showToast}
+                                        />
+                                    </div>
+                                )}
+
                                 {/* POS TAB 4: AUDIT LOGS */}
                                 {posTab === 'audit' && (
                                     <div className={`p-4 sm:p-5 rounded-3xl border space-y-3 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
@@ -17304,10 +19128,14 @@
                                 <button
                                     type="button"
                                     onClick={handleDynamicCheckoutAction}
-                                    className="flex-[1.3] min-h-[44px] px-3 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white text-xs font-extrabold shadow-md flex items-center justify-center gap-1.5 transition active:scale-[0.98]"
+                                    className={`flex-[1.3] min-h-[44px] px-3 rounded-2xl text-white text-xs font-extrabold shadow-md flex items-center justify-center gap-1.5 transition active:scale-[0.98] ${
+                                        isDeliveryOutOfRange
+                                            ? 'bg-rose-600 hover:bg-rose-700'
+                                            : 'bg-gradient-to-r from-emerald-600 to-teal-600'
+                                    }`}
                                 >
-                                    <i className="fas fa-cash-register text-xs"></i>
-                                    <span className="truncate">{formatKHR(grandTotal)}</span>
+                                    <i className={`fas ${isDeliveryOutOfRange ? 'fa-ban' : 'fa-cash-register'} text-xs`}></i>
+                                    <span className="truncate">{isDeliveryOutOfRange ? 'No Service' : formatKHR(grandTotal)}</span>
                                 </button>
                             )}
                         </div>
@@ -17368,6 +19196,8 @@
                         onPickupMinutesChange={(mins) => setCheckoutForm(f => ({ ...f, pickupMinutes: mins }))}
                         deliveryZoneEta={activeShopEval?.matchedZone?.etaMinutes || '25–40 mins'}
                         deliveryFeeKHR={deliveryFee}
+                        deliveryChargeEval={activeDeliveryEval}
+                        deliveryFeeMeta={deliveryFeeMeta}
                         customerAreaLabel={customerAreaLabel}
                         deliveryAddress={checkoutForm.deliveryAddress}
                         onDeliveryAddressChange={(addr) => setCheckoutForm(f => ({ ...f, deliveryAddress: addr }))}
