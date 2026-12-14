@@ -3259,15 +3259,29 @@
     });
 
     // Phase 2: Dedicated B2C Post-Payment Confirmation Modal with Isolated 1-Second Live Countdown
-    const OrderConfirmationModal = memo(({ order, shop, customerCoords, dark, onClose, onBackToStore, onViewOrders }) => {
+    const OrderConfirmationModal = memo(({ order, shop, customerCoords, dark, isStaffView = false, showToast = null, onClose, onBackToStore, onViewOrders }) => {
+        const orderSt = String(order?.orderStatus || 'submitted').toLowerCase();
+        const fulfilSt = String(order?.fulfilmentStatus || 'pending').toLowerCase();
+        const isCompleted = orderSt === 'completed' || fulfilSt === 'delivered' || fulfilSt === 'collected';
+        const isRejected = orderSt === 'rejected' || fulfilSt === 'rejected';
+        const isCancelled = orderSt === 'cancelled' || fulfilSt === 'cancelled';
+        const isClosed = isCompleted || isRejected || isCancelled;
+        const isReadyOrOut = !isClosed && (orderSt === 'ready' || fulfilSt === 'ready_for_pickup' || fulfilSt === 'out_for_delivery');
+        const isPreparing = !isClosed && !isReadyOrOut && (orderSt === 'preparing' || fulfilSt === 'preparing');
+
         const [nowMs, setNowMs] = useState(() => Date.now());
+        const [copiedReceipt, setCopiedReceipt] = useState(false);
 
         useEffect(() => {
-            if (!order) return;
+            setCopiedReceipt(false);
+        }, [order?.id]);
+
+        useEffect(() => {
+            if (!order || isClosed) return;
             setNowMs(Date.now());
             const timer = setInterval(() => setNowMs(Date.now()), 1000);
             return () => clearInterval(timer);
-        }, [order?.id]);
+        }, [order?.id, isClosed]);
 
         const scheduleInfo = useMemo(() => {
             if (!order) return null;
@@ -3278,14 +3292,28 @@
                 ? Number(order.expectedReadyAtMs)
                 : (createdMs + fallbackDurationMs);
             const totalDurationMs = Math.max(60000, targetMs - createdMs);
-            const remainingMs = Math.max(0, targetMs - nowMs);
-            const remainingSec = Math.ceil(remainingMs / 1000);
+            const remainingMs = isClosed ? 0 : Math.max(0, targetMs - nowMs);
+            const remainingSec = isClosed ? 0 : Math.ceil(remainingMs / 1000);
             const mins = Math.floor(remainingSec / 60);
             const secs = remainingSec % 60;
-            const countdownLabel = remainingSec <= 0
-                ? (isDelivery ? 'Arriving Now' : 'Ready Now')
-                : `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-            const progressPct = Math.min(100, Math.max(6, Math.round(((totalDurationMs - remainingMs) / totalDurationMs) * 100)));
+            const countdownLabel = isCompleted
+                ? (isDelivery ? 'Delivered' : 'Collected')
+                : isRejected
+                    ? 'Rejected'
+                    : isCancelled
+                        ? 'Cancelled'
+                        : isReadyOrOut
+                            ? (isDelivery ? 'On the Way' : 'Ready Now')
+                            : remainingSec <= 0
+                                ? (isDelivery ? 'Arriving Now' : 'Ready Now')
+                                : `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+            const progressPct = isCompleted
+                ? 100
+                : (isRejected || isCancelled)
+                    ? 100
+                    : isReadyOrOut
+                        ? 85
+                        : Math.min(100, Math.max(6, Math.round(((totalDurationMs - remainingMs) / totalDurationMs) * 100)));
             const targetClock = new Date(targetMs).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
             return {
                 isDelivery,
@@ -3297,7 +3325,146 @@
                     ? (order.deliveryZoneEta || '25–40 mins')
                     : `${Number(order.pickupMinutes) || 20} mins`
             };
-        }, [order, nowMs]);
+        }, [order, nowMs, isClosed, isCompleted, isRejected, isCancelled, isReadyOrOut]);
+
+        const handleCopyReceiptNo = useCallback(() => {
+            if (!order) return;
+            const receiptText = String(order.posReceiptNo || order.orderNo || order.id || '').trim();
+            if (!receiptText) return;
+            let copied = false;
+            try {
+                const ta = document.createElement('textarea');
+                ta.value = receiptText;
+                ta.setAttribute('readonly', '');
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                ta.style.pointerEvents = 'none';
+                document.body.appendChild(ta);
+                ta.select();
+                ta.setSelectionRange(0, receiptText.length);
+                copied = document.execCommand('copy');
+                document.body.removeChild(ta);
+            } catch (e) {}
+            if (copied) {
+                setCopiedReceipt(true);
+                showToast?.(`Copied receipt # ${receiptText}`, 'success');
+                setTimeout(() => setCopiedReceipt(false), 2000);
+            } else {
+                showToast?.(`Receipt #: ${receiptText}`, 'info');
+            }
+        }, [order, showToast]);
+
+        const handlePrintStaffReceipt = useCallback(() => {
+            if (!order) return;
+            const esc = (v) => String(v ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+            const receiptNo = order.posReceiptNo || order.orderNo || order.id || 'RECEIPT';
+            const isDelivery = order.fulfilmentType === 'delivery';
+            const paidFlag = order.paymentStatus === 'paid' || Boolean(order.verifiedAba || order.autoVerified);
+            const uniqueOff = Math.max(0, Math.round(Number(order.khqrUniqueOffsetKHR) || 0));
+            const otherDisc = Math.max(0, Math.round((Number(order.discountKHR) || 0) - uniqueOff));
+            const itemsHtml = (order.items || []).map(it => `
+                <tr>
+                    <td style="padding:3px 0;vertical-align:top;">${esc(it.quantity)}x ${esc(it.name)}</td>
+                    <td style="padding:3px 0;text-align:right;white-space:nowrap;vertical-align:top;">${esc(formatKHR(it.lineTotal))}</td>
+                </tr>
+            `).join('');
+
+            const htmlDoc = `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Receipt ${esc(receiptNo)}</title>
+<style>
+  @page { size: 80mm auto; margin: 4mm; }
+  body { font-family: 'Courier New', Courier, monospace; color: #111; margin: 0; padding: 8px; width: 72mm; font-size: 11px; line-height: 1.4; }
+  .center { text-align: center; }
+  .bold { font-weight: 700; }
+  .hr { border-top: 1px dashed #333; margin: 7px 0; }
+  table { width: 100%; border-collapse: collapse; }
+  .row { display: flex; justify-content: space-between; gap: 6px; margin: 2px 0; }
+  .small { font-size: 10px; color: #333; }
+</style>
+</head>
+<body>
+  <div class="center">
+    <div class="bold" style="font-size:14px;">${esc(order.shopName || shop?.name || 'B2C POS')}</div>
+    ${shop?.address ? `<div class="small">${esc(shop.address)}</div>` : ''}
+    <div class="small" style="margin-top:2px;">POS BACK OFFICE RECEIPT</div>
+  </div>
+  <div class="hr"></div>
+  <div class="row"><span>Receipt:</span><span class="bold">${esc(receiptNo)}</span></div>
+  <div class="row"><span>Date:</span><span>${esc(formatDateTime(order.createdAtMs))}</span></div>
+  <div class="row"><span>Type:</span><span>${isDelivery ? 'Delivery to Door' : 'Store Pickup'}</span></div>
+  <div class="row"><span>Customer:</span><span>${esc(order.customerName || 'Guest')}</span></div>
+  ${order.customerPhone ? `<div class="row"><span>Phone:</span><span>${esc(order.customerPhone)}</span></div>` : ''}
+  ${isDelivery && order.deliveryAddress ? `<div class="small" style="margin-top:3px;"><strong>Address:</strong> ${esc(order.deliveryAddress)}</div>` : ''}
+  ${order.notes ? `<div class="small" style="margin-top:3px;"><strong>Note:</strong> ${esc(order.notes)}</div>` : ''}
+  <div class="hr"></div>
+  <table>
+    <tbody>${itemsHtml}</tbody>
+  </table>
+  <div class="hr"></div>
+  ${Number(order.deliveryFeeKHR) > 0 ? `<div class="row"><span>Delivery Fee</span><span>+${esc(formatKHR(order.deliveryFeeKHR))}</span></div>` : ''}
+  ${otherDisc > 0 ? `<div class="row"><span>Discount</span><span>-${esc(formatKHR(otherDisc))}</span></div>` : ''}
+  ${uniqueOff > 0 ? `<div class="row"><span>KHQR Match Disc</span><span>-${esc(formatKHR(uniqueOff))}</span></div>` : ''}
+  <div class="row bold" style="font-size:13px;margin-top:4px;">
+    <span>${paidFlag ? 'TOTAL PAID' : 'TOTAL DUE'}</span>
+    <span>${esc(formatKHR(order.totalKHR))}</span>
+  </div>
+  <div class="row small">
+    <span>USD Equiv.</span>
+    <span>${esc(formatUSD(order.totalKHR, order.exchangeRate))}</span>
+  </div>
+  <div class="hr"></div>
+  <div class="row small"><span>Payment:</span><span>${esc(order.paymentMethod || 'KHQR')} (${paidFlag ? 'PAID' : 'UNPAID'})</span></div>
+  ${order.apvRef ? `<div class="row small"><span>APV Ref:</span><span>${esc(order.apvRef)}</span></div>` : ''}
+  ${order.verifiedTrxId ? `<div class="row small"><span>Trx ID:</span><span>${esc(order.verifiedTrxId)}</span></div>` : ''}
+  ${order.posSaleId ? `<div class="row small"><span>POS Sale:</span><span>${esc(order.posSaleId)}</span></div>` : ''}
+  <div class="hr"></div>
+  <div class="center small">Thank you for your business!</div>
+</body>
+</html>`;
+
+            try {
+                const iframe = document.createElement('iframe');
+                iframe.style.position = 'fixed';
+                iframe.style.right = '0';
+                iframe.style.bottom = '0';
+                iframe.style.width = '0';
+                iframe.style.height = '0';
+                iframe.style.border = '0';
+                iframe.setAttribute('aria-hidden', 'true');
+                document.body.appendChild(iframe);
+
+                const doc = iframe.contentDocument || iframe.contentWindow?.document;
+                if (!doc) {
+                    document.body.removeChild(iframe);
+                    showToast?.('Unable to open print preview.', 'error');
+                    return;
+                }
+                doc.open();
+                doc.write(htmlDoc);
+                doc.close();
+
+                setTimeout(() => {
+                    try {
+                        iframe.contentWindow?.focus();
+                        iframe.contentWindow?.print();
+                    } catch (err) {
+                        showToast?.('Print dialog blocked by browser.', 'error');
+                    }
+                    setTimeout(() => {
+                        try { document.body.removeChild(iframe); } catch (e) {}
+                    }, 1500);
+                }, 150);
+            } catch (e) {
+                showToast?.('Unable to print receipt right now.', 'error');
+            }
+        }, [order, shop, showToast]);
 
         if (!order || !scheduleInfo) return null;
 
@@ -3305,6 +3472,7 @@
         const routeUrl = !scheduleInfo.isDelivery ? buildGoogleMapsRouteUrl(shop || { name: order.shopName }, customerCoords) : '';
         const itemCount = (order.items || []).reduce((sum, it) => sum + (Number(it.quantity) || 1), 0);
         const orderNote = String(order.notes || '').trim();
+        const cancelReason = String(order.cancelReason || '').trim();
         const deliveryAddr = String(order.deliveryAddress || '').trim();
         const uniqueOffsetKhr = Math.max(0, Math.round(Number(order.khqrUniqueOffsetKHR) || 0));
         const otherDiscountKhr = Math.max(0, Math.round((Number(order.discountKHR) || 0) - uniqueOffsetKhr));
@@ -3312,92 +3480,261 @@
         return (
             <ModalShell open={Boolean(order)} onClose={onClose} dark={dark} maxWidth="sm:max-w-md">
                 <div className="space-y-4">
+                    {/* Staff Back Office Top Bar (Phase 1: Distinct Staff Context) */}
+                    {isStaffView && (
+                        <div className={`flex items-center justify-between gap-2 pb-2.5 border-b ${
+                            dark ? 'border-slate-800' : 'border-slate-200/80'
+                        }`}>
+                            <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[10px] font-black uppercase tracking-wider ${
+                                dark
+                                    ? 'bg-indigo-500/15 border-indigo-500/35 text-indigo-300'
+                                    : 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                            }`}>
+                                <i className="fas fa-user-shield text-[10px]"></i>
+                                <span>POS Back Office Receipt</span>
+                            </span>
+                            <button
+                                type="button"
+                                onClick={onClose}
+                                aria-label="Close staff receipt"
+                                className={`w-8 h-8 rounded-xl flex items-center justify-center transition ${
+                                    dark ? 'bg-slate-800 hover:bg-slate-700 text-slate-300' : 'bg-slate-100 hover:bg-slate-200 text-slate-600'
+                                }`}
+                            >
+                                <i className="fas fa-times text-xs"></i>
+                            </button>
+                        </div>
+                    )}
+
                     {/* Header Badge & Order Number */}
                     <div className="text-center space-y-2 pt-1">
                         <div className={`w-16 h-16 rounded-full border-2 flex items-center justify-center mx-auto shadow-lg ${
-                            isPaid
-                                ? 'bg-emerald-500/15 border-emerald-500 text-emerald-500 shadow-emerald-500/15'
-                                : 'bg-blue-500/15 border-blue-500 text-blue-500 shadow-blue-500/15'
+                            (isRejected || isCancelled)
+                                ? 'bg-rose-500/15 border-rose-500 text-rose-500 shadow-rose-500/15'
+                                : (isCompleted || isPaid)
+                                    ? 'bg-emerald-500/15 border-emerald-500 text-emerald-500 shadow-emerald-500/15'
+                                    : 'bg-blue-500/15 border-blue-500 text-blue-500 shadow-blue-500/15'
                         }`}>
-                            <i className={`fas ${isPaid ? 'fa-check' : 'fa-receipt'} text-2xl`}></i>
+                            <i className={`fas ${isRejected ? 'fa-ban' : isCancelled ? 'fa-circle-xmark' : (isCompleted || isPaid) ? 'fa-check' : 'fa-receipt'} text-2xl`}></i>
                         </div>
                         <div className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full border text-[10px] font-black uppercase tracking-wider ${
-                            isPaid
-                                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
-                                : 'bg-blue-500/15 border-blue-500/30 text-blue-600 dark:text-blue-400'
+                            (isRejected || isCancelled)
+                                ? 'bg-rose-500/15 border-rose-500/30 text-rose-600 dark:text-rose-400'
+                                : (isCompleted || isPaid)
+                                    ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
+                                    : 'bg-blue-500/15 border-blue-500/30 text-blue-600 dark:text-blue-400'
                         }`}>
-                            <i className={`fas ${order.autoVerified ? 'fa-bolt' : isPaid ? 'fa-shield-check' : 'fa-clock'}`}></i>
-                            <span>{order.autoVerified ? 'KHQR Auto-Verified' : isPaid ? 'KHQR Payment Confirmed' : 'Order Submitted'}</span>
+                            <i className={`fas ${isRejected ? 'fa-ban' : isCancelled ? 'fa-circle-xmark' : isCompleted ? 'fa-circle-check' : order.autoVerified ? 'fa-bolt' : isPaid ? 'fa-shield-check' : 'fa-clock'}`}></i>
+                            <span>
+                                {isRejected
+                                    ? 'Order Rejected'
+                                    : isCancelled
+                                        ? 'Order Cancelled'
+                                        : isCompleted
+                                            ? (isPaid ? 'Paid & Completed' : 'Order Completed')
+                                            : order.autoVerified
+                                                ? 'KHQR Auto-Verified'
+                                                : isPaid
+                                                    ? 'KHQR Payment Confirmed'
+                                                    : 'Order Submitted'}
+                            </span>
                         </div>
-                        <h3 className="text-xl font-black tracking-tight">{order.orderNo}</h3>
+                        <h3 className="text-xl font-black tracking-tight">{order.posReceiptNo || order.orderNo}</h3>
                         <p className="text-xs opacity-70">
                             {order.shopName} • {scheduleInfo.isDelivery ? 'Delivery to Door' : 'Store Pickup'} • {formatDateTime(order.createdAtMs)}
                         </p>
                     </div>
 
-                    {/* Live Ticking Pickup Countdown / Expected Delivery-to-Door ETA Tracker */}
+                    {/* Order Status / Live Countdown Card (Stops spinning & timer for Completed, Rejected & Cancelled) */}
                     <div className={`p-4 rounded-2xl border space-y-3 ${
-                        scheduleInfo.isDelivery
-                            ? dark ? 'bg-sky-950/35 border-sky-500/35' : 'bg-sky-50/90 border-sky-200'
-                            : dark ? 'bg-emerald-950/30 border-emerald-500/35' : 'bg-emerald-50/90 border-emerald-200'
+                        (isRejected || isCancelled)
+                            ? dark ? 'bg-rose-950/35 border-rose-500/35' : 'bg-rose-50/90 border-rose-200'
+                            : isCompleted
+                                ? dark ? 'bg-emerald-950/30 border-emerald-500/35' : 'bg-emerald-50/90 border-emerald-200'
+                                : scheduleInfo.isDelivery
+                                    ? dark ? 'bg-sky-950/35 border-sky-500/35' : 'bg-sky-50/90 border-sky-200'
+                                    : dark ? 'bg-emerald-950/30 border-emerald-500/35' : 'bg-emerald-50/90 border-emerald-200'
                     }`}>
                         <div className="flex items-center justify-between gap-2">
                             <div className="min-w-0">
                                 <div className={`text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 ${
-                                    scheduleInfo.isDelivery ? 'text-sky-600 dark:text-sky-400' : 'text-emerald-600 dark:text-emerald-400'
+                                    (isRejected || isCancelled)
+                                        ? 'text-rose-600 dark:text-rose-400'
+                                        : isCompleted
+                                            ? 'text-emerald-600 dark:text-emerald-400'
+                                            : scheduleInfo.isDelivery
+                                                ? 'text-sky-600 dark:text-sky-400'
+                                                : 'text-emerald-600 dark:text-emerald-400'
                                 }`}>
-                                    <i className={`fas ${scheduleInfo.isDelivery ? 'fa-truck-fast' : 'fa-stopwatch'}`}></i>
-                                    <span>{scheduleInfo.isDelivery ? 'Expected Delivery to Door' : 'Store Pickup Countdown'}</span>
+                                    <i className={`fas ${isRejected ? 'fa-ban' : isCancelled ? 'fa-circle-xmark' : isCompleted ? 'fa-circle-check' : scheduleInfo.isDelivery ? 'fa-truck-fast' : 'fa-stopwatch'}`}></i>
+                                    <span>
+                                        {isRejected
+                                            ? 'Order Rejected by Shop'
+                                            : isCancelled
+                                                ? 'Order Cancelled'
+                                                : isCompleted
+                                                    ? (scheduleInfo.isDelivery ? 'Order Delivered' : 'Order Collected')
+                                                    : scheduleInfo.isDelivery
+                                                        ? 'Expected Delivery to Door'
+                                                        : 'Store Pickup Countdown'}
+                                    </span>
                                 </div>
                                 <div className="text-xs font-bold opacity-80 mt-0.5">
-                                    {scheduleInfo.isDelivery
-                                        ? `Est. Arrival ~${scheduleInfo.targetClock} (${scheduleInfo.etaBadge})`
-                                        : `Target Pickup ~${scheduleInfo.targetClock} (${scheduleInfo.etaBadge})`}
+                                    {isRejected || isCancelled
+                                        ? `Closed ${formatDateTime(order.rejectedAtMs || order.cancelledAtMs || order.updatedAtMs || order.createdAtMs)}`
+                                        : isCompleted
+                                            ? `Completed ${formatDateTime(order.syncedAtMs || order.updatedAtMs || order.createdAtMs)}`
+                                            : scheduleInfo.isDelivery
+                                                ? `Est. Arrival ~${scheduleInfo.targetClock} (${scheduleInfo.etaBadge})`
+                                                : `Target Pickup ~${scheduleInfo.targetClock} (${scheduleInfo.etaBadge})`}
                                 </div>
                             </div>
-                            <div className={`px-3 py-1.5 rounded-xl font-mono text-base font-black tabular-nums shrink-0 shadow-xs ${
-                                scheduleInfo.isDelivery
-                                    ? 'bg-sky-600 text-white'
-                                    : 'bg-emerald-600 text-white'
+                            <div className={`px-3 py-1.5 rounded-xl font-mono text-sm sm:text-base font-black tabular-nums shrink-0 shadow-xs ${
+                                (isRejected || isCancelled)
+                                    ? 'bg-rose-600 text-white'
+                                    : isCompleted
+                                        ? 'bg-emerald-600 text-white'
+                                        : scheduleInfo.isDelivery
+                                            ? 'bg-sky-600 text-white'
+                                            : 'bg-emerald-600 text-white'
                             }`}>
                                 {scheduleInfo.countdownLabel}
                             </div>
                         </div>
 
-                        {/* Animated Progress Bar */}
+                        {/* Progress Bar */}
                         <div className={`w-full h-2 rounded-full overflow-hidden ${dark ? 'bg-slate-800' : 'bg-white/90 border border-slate-200/70'}`}>
                             <div
                                 className={`h-full rounded-full transition-all duration-700 ${
-                                    scheduleInfo.isDelivery
-                                        ? 'bg-gradient-to-r from-sky-500 to-blue-600'
-                                        : 'bg-gradient-to-r from-emerald-500 to-teal-500'
+                                    (isRejected || isCancelled)
+                                        ? 'bg-gradient-to-r from-rose-500 to-rose-600'
+                                        : isCompleted
+                                            ? 'bg-gradient-to-r from-emerald-500 to-teal-500'
+                                            : scheduleInfo.isDelivery
+                                                ? 'bg-gradient-to-r from-sky-500 to-blue-600'
+                                                : 'bg-gradient-to-r from-emerald-500 to-teal-500'
                                 }`}
                                 style={{ width: `${scheduleInfo.progressPct}%` }}
                             ></div>
                         </div>
 
-                        {/* 3-Step B2C Journey */}
+                        {/* 3-Step B2C Journey (Accurate Static States for Completed/Rejected/Cancelled) */}
                         <div className="grid grid-cols-3 gap-1 text-[10px] font-bold pt-0.5">
-                            <div className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                            <div className={`flex items-center gap-1 ${(isRejected || isCancelled) ? 'opacity-75' : 'text-emerald-600 dark:text-emerald-400'}`}>
                                 <i className="fas fa-circle-check"></i>
                                 <span className="truncate">{isPaid ? 'KHQR Paid' : 'Placed'}</span>
                             </div>
-                            <div className={`flex items-center justify-center gap-1 ${
-                                scheduleInfo.isDelivery ? 'text-sky-600 dark:text-sky-400' : 'text-emerald-600 dark:text-emerald-400'
-                            }`}>
-                                <i className="fas fa-spinner fa-spin text-[9px]"></i>
-                                <span className="truncate">Preparing</span>
-                            </div>
+
+                            {isCompleted ? (
+                                <div className="flex items-center justify-center gap-1 text-emerald-600 dark:text-emerald-400">
+                                    <i className="fas fa-circle-check"></i>
+                                    <span className="truncate">Prepared</span>
+                                </div>
+                            ) : (isRejected || isCancelled) ? (
+                                <div className="flex items-center justify-center gap-1 text-rose-600 dark:text-rose-400">
+                                    <i className="fas fa-circle-minus"></i>
+                                    <span className="truncate">Stopped</span>
+                                </div>
+                            ) : isReadyOrOut ? (
+                                <div className="flex items-center justify-center gap-1 text-emerald-600 dark:text-emerald-400">
+                                    <i className="fas fa-circle-check"></i>
+                                    <span className="truncate">Prepared</span>
+                                </div>
+                            ) : isPreparing ? (
+                                <div className={`flex items-center justify-center gap-1 ${
+                                    scheduleInfo.isDelivery ? 'text-sky-600 dark:text-sky-400' : 'text-emerald-600 dark:text-emerald-400'
+                                }`}>
+                                    <i className="fas fa-spinner fa-spin text-[9px]"></i>
+                                    <span className="truncate">Preparing</span>
+                                </div>
+                            ) : (
+                                <div className="flex items-center justify-center gap-1 opacity-70">
+                                    <i className="fas fa-clock text-[9px]"></i>
+                                    <span className="truncate">Queued</span>
+                                </div>
+                            )}
+
                             <div className={`flex items-center justify-end gap-1 ${
-                                scheduleInfo.remainingSec <= 0
-                                    ? 'text-emerald-600 dark:text-emerald-400 font-black'
-                                    : 'opacity-55'
+                                (isRejected || isCancelled)
+                                    ? 'text-rose-600 dark:text-rose-400 font-black'
+                                    : (isCompleted || isReadyOrOut || scheduleInfo.remainingSec <= 0)
+                                        ? 'text-emerald-600 dark:text-emerald-400 font-black'
+                                        : 'opacity-55'
                             }`}>
-                                <i className={`fas ${scheduleInfo.isDelivery ? 'fa-house-chimney' : 'fa-bag-shopping'}`}></i>
-                                <span className="truncate">{scheduleInfo.isDelivery ? 'At Door' : 'Ready'}</span>
+                                <i className={`fas ${
+                                    isRejected
+                                        ? 'fa-ban'
+                                        : isCancelled
+                                            ? 'fa-circle-xmark'
+                                            : isCompleted
+                                                ? 'fa-circle-check'
+                                                : scheduleInfo.isDelivery
+                                                    ? 'fa-house-chimney'
+                                                    : 'fa-bag-shopping'
+                                }`}></i>
+                                <span className="truncate">
+                                    {isRejected
+                                        ? 'Rejected'
+                                        : isCancelled
+                                            ? 'Cancelled'
+                                            : isCompleted
+                                                ? (scheduleInfo.isDelivery ? 'Delivered' : 'Collected')
+                                                : isReadyOrOut
+                                                    ? (scheduleInfo.isDelivery ? 'On the Way' : 'Ready')
+                                                    : (scheduleInfo.isDelivery ? 'At Door' : 'Ready')}
+                                </span>
                             </div>
                         </div>
+
+                        {/* Rejection / Cancellation Reason Callout */}
+                        {(isRejected || isCancelled) && cancelReason && (
+                            <div className={`pt-2 border-t text-[11px] flex items-start gap-2 ${
+                                dark ? 'border-rose-500/25 text-rose-200' : 'border-rose-200 text-rose-800'
+                            }`}>
+                                <i className="fas fa-circle-info mt-0.5 shrink-0"></i>
+                                <span className="leading-snug break-words">
+                                    <strong>Reason:</strong> {cancelReason}
+                                </span>
+                            </div>
+                        )}
                     </div>
+
+                    {/* Staff Back Office: Customer Contact & POS Sync Metadata */}
+                    {isStaffView && (
+                        <div className={`p-3 rounded-2xl border text-xs space-y-2 ${dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-extrabold uppercase tracking-wider opacity-60 flex items-center gap-1.5">
+                                    <i className="fas fa-user text-blue-500"></i>
+                                    <span>Customer &amp; POS Sync</span>
+                                </span>
+                                <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase ${
+                                    order.posSyncStatus === 'synced'
+                                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                        : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                }`}>
+                                    {order.posSyncStatus === 'synced' ? 'POS Synced' : (order.posSyncStatus || 'Pending Sync')}
+                                </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2 text-[11px]">
+                                <div className="min-w-0">
+                                    <div className="opacity-55 text-[10px]">Customer</div>
+                                    <div className="font-bold truncate">{order.customerName || 'Guest Customer'}</div>
+                                </div>
+                                <div className="min-w-0 text-right">
+                                    <div className="opacity-55 text-[10px]">Phone</div>
+                                    <div className="font-mono font-bold truncate">{order.customerPhone || '—'}</div>
+                                </div>
+                            </div>
+                            {(order.posSaleId || order.syncedAtMs) && (
+                                <div className={`pt-1.5 border-t flex items-center justify-between gap-2 text-[10px] opacity-70 ${
+                                    dark ? 'border-slate-800' : 'border-slate-200/80'
+                                }`}>
+                                    <span className="font-mono truncate">Sale ID: {order.posSaleId || '—'}</span>
+                                    {order.syncedAtMs && <span className="shrink-0">Synced {formatDateTime(order.syncedAtMs)}</span>}
+                                </div>
+                            )}
+                        </div>
+                    )}
 
                     {/* Delivery Address OR Store Pickup Directions */}
                     {scheduleInfo.isDelivery && deliveryAddr && (
@@ -3505,25 +3842,64 @@
                     </div>
 
                     {/* Action Buttons */}
-                    <div className="flex items-center gap-2.5 pt-1">
-                        <button
-                            type="button"
-                            onClick={onBackToStore || onClose}
-                            className={`flex-1 min-h-[44px] py-2.5 px-4 rounded-2xl text-xs font-extrabold transition ${
-                                dark ? 'bg-slate-800 hover:bg-slate-700 text-slate-200' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                            }`}
-                        >
-                            Back to Store
-                        </button>
-                        <button
-                            type="button"
-                            onClick={onViewOrders || onClose}
-                            className="flex-[1.4] min-h-[44px] py-2.5 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-blue-600/20 flex items-center justify-center gap-1.5 transition"
-                        >
-                            <i className="fas fa-receipt text-xs"></i>
-                            <span>View My Orders</span>
-                        </button>
-                    </div>
+                    {isStaffView ? (
+                        <div className="space-y-2 pt-1">
+                            <div className="grid grid-cols-2 gap-2">
+                                <button
+                                    type="button"
+                                    onClick={handlePrintStaffReceipt}
+                                    className="min-h-[42px] py-2 px-3 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold shadow-sm flex items-center justify-center gap-1.5 transition active:scale-[0.99]"
+                                >
+                                    <i className="fas fa-print text-xs"></i>
+                                    <span>Print Receipt</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleCopyReceiptNo}
+                                    className={`min-h-[42px] py-2 px-3 rounded-2xl border text-xs font-extrabold flex items-center justify-center gap-1.5 transition active:scale-[0.99] ${
+                                        copiedReceipt
+                                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                                            : dark
+                                                ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-100'
+                                                : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-800'
+                                    }`}
+                                >
+                                    <i className={`fas ${copiedReceipt ? 'fa-check' : 'fa-copy'} text-xs`}></i>
+                                    <span>{copiedReceipt ? 'Copied!' : 'Copy Receipt #'}</span>
+                                </button>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={onClose}
+                                className={`w-full min-h-[42px] py-2 px-4 rounded-2xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+                                    dark ? 'bg-slate-800/80 hover:bg-slate-700 text-slate-200' : 'bg-slate-900 hover:bg-slate-800 text-white'
+                                }`}
+                            >
+                                <i className="fas fa-arrow-left text-xs"></i>
+                                <span>Close &amp; Return to Back Office</span>
+                            </button>
+                        </div>
+                    ) : (
+                        <div className="flex items-center gap-2.5 pt-1">
+                            <button
+                                type="button"
+                                onClick={onBackToStore || onClose}
+                                className={`flex-1 min-h-[44px] py-2.5 px-4 rounded-2xl text-xs font-extrabold transition ${
+                                    dark ? 'bg-slate-800 hover:bg-slate-700 text-slate-200' : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                                }`}
+                            >
+                                Back to Store
+                            </button>
+                            <button
+                                type="button"
+                                onClick={onViewOrders || onClose}
+                                className="flex-[1.4] min-h-[44px] py-2.5 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-extrabold shadow-md shadow-blue-600/20 flex items-center justify-center gap-1.5 transition"
+                            >
+                                <i className="fas fa-receipt text-xs"></i>
+                                <span>View My Orders</span>
+                            </button>
+                        </div>
+                    )}
                 </div>
             </ModalShell>
         );
@@ -3625,6 +4001,141 @@
                 }`}>
                     {meta.countdown}
                 </span>
+            </div>
+        );
+    });
+
+    // Live Staff-Synced Line Progress Tracker for Active Customer Order Tickets
+    const ActiveOrderProgressLine = memo(({ order, dark }) => {
+        if (!order) return null;
+        const isDelivery = order.fulfilmentType === 'delivery';
+        const orderSt = String(order.orderStatus || 'submitted').toLowerCase();
+        const fulfilSt = String(order.fulfilmentStatus || 'pending').toLowerCase();
+
+        // Map live Firestore orderStatus / fulfilmentStatus updates from POS Back Office staff
+        let currentStepIdx = 0;
+        if (orderSt === 'completed' || fulfilSt === 'delivered' || fulfilSt === 'collected') {
+            currentStepIdx = 3;
+        } else if (orderSt === 'ready' || fulfilSt === 'ready_for_pickup' || fulfilSt === 'out_for_delivery') {
+            currentStepIdx = 2;
+        } else if (orderSt === 'preparing' || fulfilSt === 'preparing') {
+            currentStepIdx = 1;
+        } else {
+            currentStepIdx = 0;
+        }
+
+        const steps = [
+            { key: 'submitted', label: 'Submitted', icon: 'fa-receipt' },
+            { key: 'preparing', label: 'Preparing', icon: 'fa-box-open' },
+            {
+                key: 'ready',
+                label: isDelivery ? 'On the Way' : 'Ready',
+                icon: isDelivery ? 'fa-motorcycle' : 'fa-bag-shopping'
+            },
+            {
+                key: 'completed',
+                label: isDelivery ? 'Delivered' : 'Collected',
+                icon: 'fa-circle-check'
+            }
+        ];
+
+        const statusHeadline = currentStepIdx === 0
+            ? 'Order received — waiting for shop staff to start preparing'
+            : currentStepIdx === 1
+                ? 'Shop staff is preparing & packing your items'
+                : currentStepIdx === 2
+                    ? (isDelivery
+                        ? `Dispatched for delivery${order.riderName ? ` with ${order.riderName}` : ''}`
+                        : 'Your order is ready for pickup at the counter!')
+                    : (isDelivery ? 'Order delivered & completed' : 'Order collected & completed');
+
+        const fillPercent = Math.round((currentStepIdx / (steps.length - 1)) * 100);
+        const accentGradient = isDelivery
+            ? 'from-sky-500 to-blue-600'
+            : 'from-emerald-500 to-teal-500';
+        const activeRingCls = isDelivery
+            ? 'bg-sky-600 border-sky-500 text-white ring-4 ring-sky-500/20'
+            : 'bg-emerald-600 border-emerald-500 text-white ring-4 ring-emerald-500/20';
+        const doneNodeCls = isDelivery
+            ? 'bg-sky-600 border-sky-600 text-white'
+            : 'bg-emerald-600 border-emerald-600 text-white';
+
+        return (
+            <div className={`p-3.5 sm:p-4 rounded-2xl border space-y-3 ${
+                dark ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50/90 border-slate-200/90'
+            }`}>
+                <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                        <span className="relative flex h-2.5 w-2.5 shrink-0">
+                            <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${isDelivery ? 'bg-sky-400' : 'bg-emerald-400'}`}></span>
+                            <span className={`relative inline-flex rounded-full h-2.5 w-2.5 ${isDelivery ? 'bg-sky-500' : 'bg-emerald-500'}`}></span>
+                        </span>
+                        <span className="text-[11px] sm:text-xs font-extrabold leading-snug truncate">
+                            {statusHeadline}
+                        </span>
+                    </div>
+                    <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase tracking-wider shrink-0 ${
+                        isDelivery
+                            ? dark ? 'bg-sky-500/20 text-sky-300' : 'bg-sky-100 text-sky-700'
+                            : dark ? 'bg-emerald-500/20 text-emerald-300' : 'bg-emerald-100 text-emerald-700'
+                    }`}>
+                        Live
+                    </span>
+                </div>
+
+                {/* Horizontal Stepper Line */}
+                <div className="relative pt-1 pb-0.5">
+                    {/* Background Track */}
+                    <div
+                        aria-hidden="true"
+                        className={`absolute top-[19px] left-[12.5%] right-[12.5%] h-1 rounded-full ${
+                            dark ? 'bg-slate-800' : 'bg-slate-200'
+                        }`}
+                    >
+                        <div
+                            className={`h-full rounded-full bg-gradient-to-r ${accentGradient} transition-all duration-500 ease-out`}
+                            style={{ width: `${fillPercent}%` }}
+                        />
+                    </div>
+
+                    {/* 4 Step Nodes */}
+                    <div className="relative z-10 grid grid-cols-4 gap-1">
+                        {steps.map((step, idx) => {
+                            const isCompleted = idx < currentStepIdx;
+                            const isCurrent = idx === currentStepIdx;
+                            return (
+                                <div key={step.key} className="flex flex-col items-center text-center gap-1.5 min-w-0">
+                                    <div
+                                        className={`w-8 h-8 rounded-full border-2 flex items-center justify-center text-[11px] transition-all duration-300 ${
+                                            isCurrent
+                                                ? activeRingCls
+                                                : isCompleted
+                                                    ? doneNodeCls
+                                                    : dark
+                                                        ? 'bg-slate-900 border-slate-700 text-slate-500'
+                                                        : 'bg-white border-slate-300 text-slate-400'
+                                        }`}
+                                    >
+                                        <i className={`fas ${isCompleted ? 'fa-check' : step.icon} ${isCurrent && idx === 1 ? 'fa-beat-fade' : ''}`}></i>
+                                    </div>
+                                    <span
+                                        className={`text-[10px] sm:text-[10.5px] leading-tight truncate max-w-full ${
+                                            isCurrent
+                                                ? isDelivery
+                                                    ? 'font-black text-sky-600 dark:text-sky-400'
+                                                    : 'font-black text-emerald-600 dark:text-emerald-400'
+                                                : isCompleted
+                                                    ? 'font-bold opacity-85'
+                                                    : 'font-semibold opacity-45'
+                                        }`}
+                                    >
+                                        {step.label}
+                                    </span>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </div>
             </div>
         );
     });
@@ -5654,27 +6165,17 @@
                                                                             </div>
                                                                         </div>
                                                                     </div>
-
-                                                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                                                        <span className={`px-1.5 py-0.5 rounded-md text-[9.5px] font-bold truncate max-w-[140px] ${
-                                                                            dark ? 'bg-slate-800 text-slate-300' : 'bg-slate-100 text-slate-600'
-                                                                        }`}>
-                                                                            {p.subCategory ? `${p.category || 'General'} • ${p.subCategory}` : (p.category || 'General')}
-                                                                        </span>
-                                                                        {ratingVal > 0 && (
-                                                                            <span className="inline-flex items-center gap-0.5 text-[9.5px] font-extrabold text-amber-500 tabular-nums">
-                                                                                <i className="fas fa-star text-[8.5px]"></i>
-                                                                                <span>{ratingVal.toFixed(1)}</span>
-                                                                            </span>
-                                                                        )}
-                                                                        {item.matchType === 'fuzzy' && (
-                                                                            <span className={`px-1.5 py-0.5 rounded-md text-[9px] font-bold ${
-                                                                                dark ? 'bg-purple-500/20 text-purple-300' : 'bg-purple-50 text-purple-700'
-                                                                            }`}>
-                                                                                Close Match
-                                                                            </span>
-                                                                        )}
-                                                                    </div>
+                                                                    {(p.category || ratingVal > 0) && (
+                                                                        <div className="flex items-center gap-1.5 flex-wrap text-[10px] opacity-70">
+                                                                            {p.category && <span className="truncate">{p.category}</span>}
+                                                                            {ratingVal > 0 && (
+                                                                                <span className="inline-flex items-center gap-0.5 text-amber-500 font-bold">
+                                                                                    <i className="fas fa-star text-[9px]"></i>
+                                                                                    <span>{ratingVal.toFixed(1)}</span>
+                                                                                </span>
+                                                                            )}
+                                                                        </div>
+                                                                    )}
                                                                 </div>
                                                             </div>
 
@@ -11888,6 +12389,8 @@
         const [dispatchModalOrder, setDispatchModalOrder] = useState(null);
         const [riderForm, setRiderForm] = useState({ name: '', phone: '' });
         const [zoneForm, setZoneForm] = useState({ name: '', radius: '8', fee: '8000' });
+        const [deleteOrderModalTarget, setDeleteOrderModalTarget] = useState(null);
+        const [deletingOrderBusy, setDeletingOrderBusy] = useState(false);
 
         // --- Toast System ---
         const [toasts, setToasts] = useState([]);
@@ -13409,6 +13912,28 @@
             });
         }, [orders, customerAccount]);
 
+        const activeCustomerOrders = useMemo(
+            () => customerOrders.filter(o => !['completed', 'cancelled', 'rejected'].includes(o.orderStatus)),
+            [customerOrders]
+        );
+
+        const reportCustomerOrders = useMemo(
+            () => customerOrders.filter(o => ['completed', 'cancelled', 'rejected'].includes(o.orderStatus)),
+            [customerOrders]
+        );
+
+        const paidCompletedOrdersSummary = useMemo(() => {
+            let paidCompletedCount = 0;
+            let totalSpentKHR = 0;
+            reportCustomerOrders.forEach(o => {
+                if (o.orderStatus === 'completed' && o.paymentStatus === 'paid') {
+                    paidCompletedCount += 1;
+                    totalSpentKHR += Number(o.totalKHR) || 0;
+                }
+            });
+            return { paidCompletedCount, totalSpentKHR };
+        }, [reportCustomerOrders]);
+
         const pendingOrdersCount = useMemo(
             () => orders.filter(o => !['completed', 'cancelled', 'rejected'].includes(o.orderStatus)).length,
             [orders]
@@ -13557,7 +14082,7 @@
 
         const handleExportSyncedPosCsv = useCallback(() => {
             if (filteredSyncedPosOrders.length === 0) {
-                showToast('No synced POS transactions to export.', 'info');
+                showToast('No B2C order report transactions to export.', 'info');
                 return;
             }
             const escapeCsv = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
@@ -13580,12 +14105,12 @@
             const url = URL.createObjectURL(blob);
             const link = document.createElement('a');
             link.href = url;
-            link.download = `synced_pos_transactions_${new Date().toISOString().slice(0, 10)}.csv`;
+            link.download = `b2c_order_report_${new Date().toISOString().slice(0, 10)}.csv`;
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
             setTimeout(() => URL.revokeObjectURL(url), 2000);
-            showToast(`Exported ${filteredSyncedPosOrders.length} synced POS transaction(s).`, 'success');
+            showToast(`Exported ${filteredSyncedPosOrders.length} B2C order report transaction(s).`, 'success');
         }, [filteredSyncedPosOrders, showToast]);
 
         const statusBadgeMeta = useMemo(() => {
@@ -14998,6 +15523,55 @@
             }
         };
 
+        const handleDeleteB2cReportOrder = useCallback(async (order) => {
+            if (!order?.id || deletingOrderBusy) return;
+            if (authMode !== 'employee' || !employeeProfile) {
+                showToast('Sign in as POS Staff to delete B2C order records.', 'error');
+                return;
+            }
+            const receiptLabel = order.posReceiptNo || order.orderNo || order.id;
+            setDeletingOrderBusy(true);
+            try {
+                if (isDbReady && b2cDb) {
+                    const batch = b2cDb.batch();
+                    batch.delete(b2cDb.collection('b2c_orders').doc(order.id));
+                    batch.delete(b2cDb.collection('b2c_payments').doc(`pay_${order.id}`));
+                    await withTimeout(batch.commit(), 10000, 'Delete B2C Order');
+                }
+
+                setOrders(prev => {
+                    const next = prev.filter(o => o?.id !== order.id);
+                    SolarisBackOfficeCache.write({ orders: next });
+                    return next;
+                });
+
+                try {
+                    const localOrders = JSON.parse(localStorage.getItem('solaris_b2c_local_orders_v1') || '[]');
+                    if (Array.isArray(localOrders)) {
+                        localStorage.setItem(
+                            'solaris_b2c_local_orders_v1',
+                            JSON.stringify(localOrders.filter(o => o?.id !== order.id))
+                        );
+                    }
+                } catch (e) {}
+
+                setCompletedOrderTicket(prev => (prev && prev.id === order.id ? null : prev));
+                setDeleteOrderModalTarget(null);
+
+                await appendAuditLog('B2C_ORDER_DELETED', {
+                    orderId: order.id,
+                    receiptNo: receiptLabel,
+                    shopName: order.shopName || '',
+                    totalKHR: Number(order.totalKHR) || 0
+                });
+                showToast(`Deleted B2C order ${receiptLabel}.`, 'success');
+            } catch (err) {
+                showToast(formatFirestoreErr(err, 'Failed to delete B2C order'), 'error');
+            } finally {
+                setDeletingOrderBusy(false);
+            }
+        }, [authMode, employeeProfile, isDbReady, deletingOrderBusy, appendAuditLog, showToast]);
+
         // Phase 3: POS Back Office Automatic Stock-Deduction Fallback Watcher for Paid B2C Orders
         const autoDeductedOrderIdsRef = useRef(new Set());
         useEffect(() => {
@@ -15941,16 +16515,31 @@
 
                     {/* VIEW 2: CUSTOMER MY ORDERS */}
                     {activeView === 'orders' && (
-                        <section className="max-w-3xl mx-auto space-y-4 animate-fade-up">
-                            <div className="flex items-center justify-between gap-3">
+                        <section className="max-w-4xl mx-auto space-y-5 animate-fade-up">
+                            {/* Page Header */}
+                            <div className="flex flex-wrap items-center justify-between gap-3">
                                 <div>
-                                    <h2 className="font-black text-lg sm:text-xl">My Orders</h2>
-                                    <p className="text-xs opacity-65">Track live pickup timers, delivery ETAs, and past KHQR receipts.</p>
+                                    <div className="flex items-center gap-2">
+                                        <h2 className="font-black text-lg sm:text-xl tracking-tight">My Orders</h2>
+                                        {customerAccount && (
+                                            <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[10px] font-black uppercase ${
+                                                dark
+                                                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                                    : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                            }`}>
+                                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                                                <span>Live Sync</span>
+                                            </span>
+                                        )}
+                                    </div>
+                                    <p className="text-xs opacity-65 mt-0.5">
+                                        Follow live staff progress on active tickets &amp; review your paid order report.
+                                    </p>
                                 </div>
                                 <button
                                     type="button"
                                     onClick={() => setActiveView('store')}
-                                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition"
+                                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition active:scale-95"
                                 >
                                     <i className="fas fa-arrow-left text-[11px]"></i>
                                     <span>Back to Store</span>
@@ -15963,7 +16552,7 @@
                                         <i className="fas fa-user-lock text-lg"></i>
                                     </div>
                                     <div className="font-black text-sm">Sign in to view your orders</div>
-                                    <p className="text-xs opacity-65">Use your phone number and 6-digit PIN to see your order history.</p>
+                                    <p className="text-xs opacity-65">Use your phone number and 6-digit PIN to track active orders and receipts.</p>
                                     <button type="button" onClick={() => openCustomerAuth('login')} className="min-h-[42px] px-5 py-2 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold">
                                         Sign In / Register
                                     </button>
@@ -15977,68 +16566,341 @@
                                     <p className="text-xs opacity-65">Your submitted KHQR pickup and delivery orders will appear here.</p>
                                 </div>
                             ) : (
-                                <div className="space-y-3">
-                                    {customerOrders.map(order => {
-                                        const canCancel = order.orderStatus === 'submitted' && order.paymentStatus !== 'paid';
-                                        return (
-                                            <div key={order.id} className={`p-4 rounded-3xl border space-y-3 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200 shadow-xs'}`}>
-                                                <div className="flex flex-wrap items-start justify-between gap-2">
-                                                    <div>
-                                                        <div className="font-black text-sm">{order.orderNo}</div>
-                                                        <div className="text-[11px] opacity-65">
-                                                            {order.shopName} • {formatDateTime(order.createdAtMs)}
-                                                        </div>
-                                                    </div>
-                                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                                        <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                                                            order.paymentStatus === 'paid'
-                                                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                                                                : 'bg-amber-500/15 text-amber-600'
-                                                        }`}>
-                                                            {order.paymentStatus === 'paid' ? 'Paid' : 'Unpaid'}
-                                                        </span>
-                                                        <span className="px-2.5 py-0.5 rounded-full bg-blue-600/15 text-blue-600 dark:text-blue-400 text-[10px] font-black uppercase">
-                                                            {String(order.fulfilmentStatus || order.orderStatus || 'submitted').replace(/_/g, ' ')}
-                                                        </span>
-                                                    </div>
-                                                </div>
+                                <div className="space-y-6">
+                                    {/* Compact Summary Strip */}
+                                    <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+                                        <div className={`p-3 sm:p-3.5 rounded-2xl border ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200 shadow-2xs'}`}>
+                                            <div className="text-[10px] sm:text-[11px] font-bold opacity-60 truncate">Active Tickets</div>
+                                            <div className="text-base sm:text-xl font-black text-blue-600 dark:text-blue-400 tabular-nums mt-0.5">
+                                                {activeCustomerOrders.length}
+                                            </div>
+                                        </div>
+                                        <div className={`p-3 sm:p-3.5 rounded-2xl border ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200 shadow-2xs'}`}>
+                                            <div className="text-[10px] sm:text-[11px] font-bold opacity-60 truncate">Paid &amp; Completed</div>
+                                            <div className="text-base sm:text-xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
+                                                {paidCompletedOrdersSummary.paidCompletedCount}
+                                            </div>
+                                        </div>
+                                        <div className={`p-3 sm:p-3.5 rounded-2xl border ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200 shadow-2xs'}`}>
+                                            <div className="text-[10px] sm:text-[11px] font-bold opacity-60 truncate">Total Spent</div>
+                                            <div className="text-sm sm:text-lg font-black tabular-nums truncate mt-0.5">
+                                                {formatKHR(paidCompletedOrdersSummary.totalSpentKHR)}
+                                            </div>
+                                        </div>
+                                    </div>
 
-                                                <OrderEtaBadge order={order} dark={dark} isStaffView={false} />
+                                    {/* SECTION 1: ACTIVE ORDER TICKETS (PROFESSIONAL TICKET CARD + LIVE PROGRESS LINE) */}
+                                    {activeCustomerOrders.length > 0 && (
+                                        <div className="space-y-3">
+                                            <div className="flex items-center justify-between px-1">
+                                                <h3 className="text-xs sm:text-sm font-black uppercase tracking-wider flex items-center gap-2">
+                                                    <i className="fas fa-ticket text-blue-500"></i>
+                                                    <span>Active Order Tickets ({activeCustomerOrders.length})</span>
+                                                </h3>
+                                                <span className="text-[10.5px] font-semibold opacity-60">Auto-updates from shop staff</span>
+                                            </div>
 
-                                                <div className={`p-3 rounded-2xl border space-y-1 text-xs ${dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200/80'}`}>
-                                                    {(order.items || []).map((it, idx) => (
-                                                        <div key={idx} className="flex items-center justify-between gap-2">
-                                                            <span className="truncate font-semibold">{it.quantity} × {it.name}</span>
-                                                            <span className="font-bold tabular-nums shrink-0">{formatKHR(it.lineTotal)}</span>
-                                                        </div>
-                                                    ))}
-                                                    <div className="pt-1.5 mt-1 border-t border-slate-200/70 dark:border-slate-800 flex items-center justify-between font-black">
-                                                        <span>Total</span>
-                                                        <span className="text-blue-600 dark:text-blue-400 tabular-nums">{formatKHR(order.totalKHR)}</span>
-                                                    </div>
-                                                </div>
+                                            <div className="space-y-4">
+                                                {activeCustomerOrders.map(order => {
+                                                    const isDelivery = order.fulfilmentType === 'delivery';
+                                                    const isPaid = order.paymentStatus === 'paid' || Boolean(order.verifiedAba || order.autoVerified);
+                                                    const canCancel = order.orderStatus === 'submitted' && !isPaid;
+                                                    const orderShop = shopsById.get(order.shopId) || activeShop;
+                                                    const routeUrl = !isDelivery ? buildGoogleMapsRouteUrl(orderShop || { name: order.shopName }, customerCoords) : '';
+                                                    const itemCount = (order.items || []).reduce((sum, it) => sum + (Number(it.quantity) || 1), 0);
 
-                                                <div className="flex items-center justify-between gap-2 pt-0.5">
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setCompletedOrderTicket(order)}
-                                                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-blue-600/10 hover:bg-blue-600/20 text-blue-600 dark:text-blue-400 text-xs font-extrabold transition"
-                                                    >
-                                                        View Receipt
-                                                    </button>
-                                                    {canCancel && (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => handleCancelOrRejectOrder(order, 'Cancelled by customer', false)}
-                                                            className="min-h-[36px] px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 text-xs font-extrabold transition"
+                                                    return (
+                                                        <article
+                                                            key={order.id}
+                                                            className={`rounded-3xl border overflow-hidden shadow-md transition ${
+                                                                dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200/90'
+                                                            }`}
                                                         >
-                                                            Cancel Order
-                                                        </button>
-                                                    )}
+                                                            {/* Branded Ticket Header */}
+                                                            <div className={`px-4 py-3.5 sm:px-5 bg-gradient-to-r text-white flex flex-wrap items-center justify-between gap-2.5 ${
+                                                                isDelivery
+                                                                    ? 'from-sky-600 via-blue-600 to-indigo-700'
+                                                                    : 'from-blue-700 via-indigo-700 to-slate-900'
+                                                            }`}>
+                                                                <div className="flex items-center gap-2.5 min-w-0">
+                                                                    <div className="w-9 h-9 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                                                                        <i className={`fas ${isDelivery ? 'fa-motorcycle' : 'fa-store'} text-sm`}></i>
+                                                                    </div>
+                                                                    <div className="min-w-0">
+                                                                        <div className="font-black text-sm sm:text-base tracking-tight truncate">
+                                                                            {order.orderNo}
+                                                                        </div>
+                                                                        <div className="text-[11px] text-white/80 truncate">
+                                                                            {order.shopName} • {formatDateTime(order.createdAtMs)}
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+                                                                <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                                                                    <span className="px-2.5 py-1 rounded-full bg-white/15 border border-white/25 text-[10px] font-black uppercase tracking-wider">
+                                                                        {isDelivery ? 'Delivery' : 'Store Pickup'}
+                                                                    </span>
+                                                                    <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${
+                                                                        isPaid
+                                                                            ? 'bg-emerald-400/25 border border-emerald-300/40 text-emerald-100'
+                                                                            : 'bg-amber-400/25 border border-amber-300/40 text-amber-100'
+                                                                    }`}>
+                                                                        <i className={`fas ${isPaid ? 'fa-shield-check' : 'fa-clock'} mr-1 text-[9px]`}></i>
+                                                                        {isPaid ? 'Paid' : 'Unpaid'}
+                                                                    </span>
+                                                                </div>
+                                                            </div>
+
+                                                            {/* Ticket Body */}
+                                                            <div className="p-4 sm:p-5 space-y-3.5">
+                                                                {/* Live Line Progress Status Tracker */}
+                                                                <ActiveOrderProgressLine order={order} dark={dark} />
+
+                                                                {/* Live Countdown / ETA Badge */}
+                                                                <OrderEtaBadge order={order} dark={dark} isStaffView={false} />
+
+                                                                {/* Rider Dispatch Info (when staff dispatches a delivery rider) */}
+                                                                {isDelivery && order.riderName && (
+                                                                    <div className={`px-3.5 py-2.5 rounded-2xl border flex items-center justify-between gap-2.5 text-xs ${
+                                                                        dark ? 'bg-indigo-950/35 border-indigo-500/35 text-indigo-200' : 'bg-indigo-50 border-indigo-200 text-indigo-900'
+                                                                    }`}>
+                                                                        <div className="flex items-center gap-2.5 min-w-0">
+                                                                            <div className="w-8 h-8 rounded-xl bg-indigo-600/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                                                                                <i className="fas fa-helmet-safety text-xs"></i>
+                                                                            </div>
+                                                                            <div className="min-w-0">
+                                                                                <div className="text-[10px] font-black uppercase tracking-wider opacity-70">Assigned Rider</div>
+                                                                                <div className="font-extrabold truncate">
+                                                                                    {order.riderName}{order.riderPhone ? ` • ${order.riderPhone}` : ''}
+                                                                                </div>
+                                                                            </div>
+                                                                        </div>
+                                                                        {order.riderPhone && (
+                                                                            <a
+                                                                                href={`tel:${String(order.riderPhone).replace(/[^+\d]/g, '')}`}
+                                                                                className="min-h-[34px] px-3 py-1 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 shrink-0 transition"
+                                                                            >
+                                                                                <i className="fas fa-phone text-[10px]"></i>
+                                                                                <span>Call</span>
+                                                                            </a>
+                                                                        )}
+                                                                    </div>
+                                                                )}
+
+                                                                {/* Delivery Address OR Pickup Directions */}
+                                                                {isDelivery && order.deliveryAddress ? (
+                                                                    <div className={`px-3.5 py-2.5 rounded-2xl border text-xs flex items-start gap-2.5 ${
+                                                                        dark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200/80'
+                                                                    }`}>
+                                                                        <i className="fas fa-location-dot text-sky-500 mt-0.5 shrink-0"></i>
+                                                                        <div className="min-w-0 flex-1">
+                                                                            <div className="text-[10px] font-black uppercase tracking-wider opacity-60">Delivery Destination</div>
+                                                                            <div className="font-bold leading-snug break-words mt-0.5">{order.deliveryAddress}</div>
+                                                                        </div>
+                                                                    </div>
+                                                                ) : !isDelivery && routeUrl ? (
+                                                                    <div className={`px-3.5 py-2.5 rounded-2xl border text-xs flex items-center justify-between gap-2.5 ${
+                                                                        dark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200/80'
+                                                                    }`}>
+                                                                        <div className="min-w-0 flex-1">
+                                                                            <div className="text-[10px] font-black uppercase tracking-wider opacity-60">Pickup Counter</div>
+                                                                            <div className="font-bold truncate mt-0.5">{order.shopName}</div>
+                                                                        </div>
+                                                                        <a
+                                                                            href={routeUrl}
+                                                                            target="_blank"
+                                                                            rel="noopener noreferrer"
+                                                                            className="min-h-[34px] px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1.5 shrink-0 transition"
+                                                                        >
+                                                                            <i className="fas fa-diamond-turn-right text-[10px]"></i>
+                                                                            <span>Directions</span>
+                                                                        </a>
+                                                                    </div>
+                                                                ) : null}
+
+                                                                {/* Ticket Items & Total with Dashed Perforation Divider */}
+                                                                <div className={`p-3.5 rounded-2xl border space-y-2 text-xs ${
+                                                                    dark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50/80 border-slate-200/80'
+                                                                }`}>
+                                                                    <div className="flex items-center justify-between text-[10.5px] font-bold opacity-65">
+                                                                        <span>Items ({itemCount})</span>
+                                                                        <span className="font-mono uppercase">
+                                                                            {order.paymentMethod}{order.apvRef ? ` • APV ${order.apvRef}` : ''}
+                                                                        </span>
+                                                                    </div>
+                                                                    <div className="space-y-1.5">
+                                                                        {(order.items || []).map((it, idx) => (
+                                                                            <div key={idx} className="flex items-center justify-between gap-2">
+                                                                                <span className="truncate font-semibold">{it.quantity} × {it.name}</span>
+                                                                                <span className="font-bold tabular-nums shrink-0">{formatKHR(it.lineTotal)}</span>
+                                                                            </div>
+                                                                        ))}
+                                                                    </div>
+                                                                    <div className={`pt-2.5 mt-1 border-t border-dashed flex items-baseline justify-between gap-2 ${
+                                                                        dark ? 'border-slate-700' : 'border-slate-300'
+                                                                    }`}>
+                                                                        <span className="font-black text-xs sm:text-sm">{isPaid ? 'Total Paid' : 'Total Due'}</span>
+                                                                        <div className="text-right">
+                                                                            <div className="font-black text-base text-blue-600 dark:text-blue-400 tabular-nums">
+                                                                                {formatKHR(order.totalKHR)}
+                                                                            </div>
+                                                                            <div className="text-[10px] opacity-60 tabular-nums">
+                                                                                ≈ {formatUSD(order.totalKHR, order.exchangeRate || exchangeRate)}
+                                                                            </div>
+                                                                        </div>
+                                                                    </div>
+                                                                </div>
+
+                                                                {/* Ticket Footer Actions */}
+                                                                <div className="flex items-center justify-between gap-2 pt-0.5">
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setCompletedOrderTicket(order)}
+                                                                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-blue-600/10 hover:bg-blue-600/20 text-blue-600 dark:text-blue-400 text-xs font-extrabold inline-flex items-center gap-1.5 transition"
+                                                                    >
+                                                                        <i className="fas fa-receipt text-[11px]"></i>
+                                                                        <span>View Full Receipt</span>
+                                                                    </button>
+                                                                    {canCancel && (
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => handleCancelOrRejectOrder(order, 'Cancelled by customer', false)}
+                                                                            className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 text-xs font-extrabold inline-flex items-center gap-1.5 transition"
+                                                                        >
+                                                                            <i className="fas fa-ban text-[11px]"></i>
+                                                                            <span>Cancel Order</span>
+                                                                        </button>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+                                                        </article>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {/* SECTION 2: MY ORDER REPORT (PAID & COMPLETED SINGLE-TRANSACTION LIST) */}
+                                    <div className={`rounded-3xl border overflow-hidden ${
+                                        dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200 shadow-2xs'
+                                    }`}>
+                                        <div className={`px-4 py-3.5 sm:px-5 border-b flex flex-wrap items-center justify-between gap-2 ${
+                                            dark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50/80 border-slate-200/80'
+                                        }`}>
+                                            <div className="flex items-center gap-2 min-w-0">
+                                                <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                                                    <i className="fas fa-file-invoice-dollar text-xs"></i>
+                                                </div>
+                                                <div className="min-w-0">
+                                                    <h3 className="font-black text-xs sm:text-sm leading-tight truncate">
+                                                        My Order Report
+                                                    </h3>
+                                                    <div className="text-[10.5px] opacity-65 truncate">
+                                                        Paid &amp; completed single-transaction history ({reportCustomerOrders.length})
+                                                    </div>
                                                 </div>
                                             </div>
-                                        );
-                                    })}
+                                            {paidCompletedOrdersSummary.paidCompletedCount > 0 && (
+                                                <span className={`px-2.5 py-1 rounded-full text-[10.5px] font-black tabular-nums ${
+                                                    dark ? 'bg-emerald-500/15 text-emerald-300' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                                }`}>
+                                                    {formatKHR(paidCompletedOrdersSummary.totalSpentKHR)}
+                                                </span>
+                                            )}
+                                        </div>
+
+                                        {reportCustomerOrders.length === 0 ? (
+                                            <div className="p-8 text-center space-y-1.5 text-xs opacity-65">
+                                                <i className="fas fa-clock-rotate-left text-base opacity-50"></i>
+                                                <div className="font-bold">No completed transactions yet</div>
+                                                <p className="text-[11px]">Once your active order is paid &amp; completed, it will appear here as a single transaction.</p>
+                                            </div>
+                                        ) : (
+                                            <div className={`divide-y ${dark ? 'divide-slate-800/80' : 'divide-slate-100'}`}>
+                                                {reportCustomerOrders.map(order => {
+                                                    const isCompleted = order.orderStatus === 'completed';
+                                                    const isRejected = order.orderStatus === 'rejected';
+                                                    const isPaid = order.paymentStatus === 'paid' || Boolean(order.verifiedAba || order.autoVerified);
+                                                    const isDelivery = order.fulfilmentType === 'delivery';
+                                                    const itemCount = (order.items || []).reduce((sum, it) => sum + (Number(it.quantity) || 1), 0);
+                                                    const itemsPreview = (order.items || [])
+                                                        .slice(0, 2)
+                                                        .map(it => `${it.quantity}× ${it.name}`)
+                                                        .join(', ');
+                                                    const extraItemsCount = Math.max(0, (order.items || []).length - 2);
+
+                                                    return (
+                                                        <button
+                                                            key={order.id}
+                                                            type="button"
+                                                            onClick={() => setCompletedOrderTicket(order)}
+                                                            className={`w-full text-left px-4 py-3 sm:px-5 sm:py-3.5 flex items-center justify-between gap-3 transition ${
+                                                                dark ? 'hover:bg-slate-800/60' : 'hover:bg-slate-50/90'
+                                                            }`}
+                                                        >
+                                                            <div className="flex items-center gap-3 min-w-0 flex-1">
+                                                                <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                                                                    isCompleted
+                                                                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                                                        : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                                                                }`}>
+                                                                    <i className={`fas ${isCompleted ? 'fa-circle-check' : isRejected ? 'fa-ban' : 'fa-circle-xmark'} text-sm`}></i>
+                                                                </div>
+                                                                <div className="min-w-0 flex-1 space-y-0.5">
+                                                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                                                        <span className="font-black text-xs sm:text-sm truncate">
+                                                                            {order.posReceiptNo || order.orderNo}
+                                                                        </span>
+                                                                        <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase shrink-0 ${
+                                                                            isCompleted && isPaid
+                                                                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                                                                : isCompleted
+                                                                                    ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
+                                                                                    : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                                                                        }`}>
+                                                                            {isCompleted && isPaid ? 'Paid & Completed' : isRejected ? 'Rejected' : String(order.orderStatus || 'closed')}
+                                                                        </span>
+                                                                    </div>
+                                                                    <div className="text-[11px] opacity-70 truncate">
+                                                                        {order.shopName} • {isDelivery ? 'Delivery' : 'Pickup'} • {itemCount} item{itemCount === 1 ? '' : 's'}
+                                                                        {itemsPreview ? ` (${itemsPreview}${extraItemsCount > 0 ? ` +${extraItemsCount}` : ''})` : ''}
+                                                                    </div>
+                                                                    {!isCompleted && order.cancelReason && (
+                                                                        <div className="text-[10.5px] text-rose-600 dark:text-rose-400 font-semibold truncate">
+                                                                            Reason: {order.cancelReason}
+                                                                        </div>
+                                                                    )}
+                                                                    <div className="text-[10px] opacity-55 flex items-center gap-2 flex-wrap">
+                                                                        <span>{formatDateTime(order.syncedAtMs || order.rejectedAtMs || order.cancelledAtMs || order.updatedAtMs || order.createdAtMs)}</span>
+                                                                        <span className="font-mono uppercase">
+                                                                            • {order.paymentMethod}{order.apvRef ? ` • APV ${order.apvRef}` : ''}
+                                                                        </span>
+                                                                    </div>
+                                                                </div>
+                                                            </div>
+
+                                                            <div className="flex items-center gap-2.5 shrink-0">
+                                                                <div className="text-right">
+                                                                    <div className={`font-black text-xs sm:text-sm tabular-nums whitespace-nowrap ${
+                                                                        isCompleted ? 'text-emerald-600 dark:text-emerald-400' : 'opacity-60 line-through'
+                                                                    }`}>
+                                                                        {formatKHR(order.totalKHR)}
+                                                                    </div>
+                                                                    <div className="text-[10px] opacity-55 tabular-nums whitespace-nowrap">
+                                                                        {formatUSD(order.totalKHR, order.exchangeRate || exchangeRate)}
+                                                                    </div>
+                                                                </div>
+                                                                <span className={`w-7 h-7 rounded-lg flex items-center justify-center text-[10px] ${
+                                                                    dark ? 'bg-slate-800 text-slate-400' : 'bg-slate-100 text-slate-500'
+                                                                }`}>
+                                                                    <i className="fas fa-chevron-right"></i>
+                                                                </span>
+                                                            </div>
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        )}
+                                    </div>
                                 </div>
                             )}
                         </section>
@@ -16163,13 +17025,28 @@
                                                                             {order.customerName} {order.customerPhone ? `• ${order.customerPhone}` : ''} • {order.shopName}
                                                                         </div>
                                                                     </div>
-                                                                    <div className="text-right shrink-0">
-                                                                        <div className="font-black text-sm text-blue-600 dark:text-blue-400 tabular-nums">{formatKHR(order.totalKHR)}</div>
-                                                                        <span className={`inline-block px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase ${
-                                                                            order.paymentStatus === 'paid' ? 'bg-emerald-500/15 text-emerald-600' : 'bg-amber-500/15 text-amber-600'
-                                                                        }`}>
-                                                                            {order.paymentMethod} • {order.paymentStatus}
-                                                                        </span>
+                                                                    <div className="text-right shrink-0 flex items-start gap-2">
+                                                                        <div>
+                                                                            <div className="font-black text-sm text-blue-600 dark:text-blue-400 tabular-nums">{formatKHR(order.totalKHR)}</div>
+                                                                            <span className={`inline-block px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase ${
+                                                                                order.paymentStatus === 'paid' ? 'bg-emerald-500/15 text-emerald-600' : 'bg-amber-500/15 text-amber-600'
+                                                                            }`}>
+                                                                                {order.paymentMethod} • {order.paymentStatus}
+                                                                            </span>
+                                                                        </div>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => setCompletedOrderTicket(order)}
+                                                                            title="View / Print Staff Receipt"
+                                                                            aria-label={`View receipt for ${order.orderNo}`}
+                                                                            className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 transition active:scale-95 ${
+                                                                                dark
+                                                                                    ? 'bg-blue-500/15 hover:bg-blue-600 border-blue-500/35 text-blue-300 hover:text-white'
+                                                                                    : 'bg-blue-50 hover:bg-blue-600 border-blue-200 text-blue-600 hover:text-white'
+                                                                            }`}
+                                                                        >
+                                                                            <i className="fas fa-receipt text-xs"></i>
+                                                                        </button>
                                                                     </div>
                                                                 </div>
 
@@ -16249,26 +17126,30 @@
                                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                                                     {activeReservationRows.slice(0, 20).map(r => (
                                                         <div key={r.id} className={`p-3 rounded-2xl border flex items-center justify-between gap-2 text-xs ${dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                                                            <div className="min-w-0">
+                                                            <div className="min-w-0 flex-1">
                                                                 <div className="font-bold truncate">{r.quantity}× {r.productName}</div>
-                                                                <div className="text-[10.5px] opacity-65 truncate">{r.orderNo} • {r.shopName} • {r.isPaidHold ? 'Paid Hold' : r.isExpired ? 'Expired' : `${r.minsLeft}m left`}</div>
+                                                                <div className="text-[10.5px] opacity-65 truncate">
+                                                                    {r.orderNo} • {r.shopName} • {r.isPaidHold ? 'Paid Hold' : r.isExpired ? 'Expired' : `${r.minsLeft}m left`}
+                                                                </div>
                                                             </div>
-                                                            {!r.isPaidHold && (
-                                                                <button type="button" onClick={() => handleReleaseSingleReservation(r)} className="px-2.5 py-1 rounded-xl bg-rose-500/15 text-rose-600 text-[10.5px] font-extrabold shrink-0">
-                                                                    Release
-                                                                </button>
-                                                            )}
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => handleReleaseSingleReservation(r)}
+                                                                className="px-2.5 py-1 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-400 text-[10.5px] font-extrabold shrink-0 transition"
+                                                            >
+                                                                Release
+                                                            </button>
                                                         </div>
                                                     ))}
                                                 </div>
                                             </div>
                                         )}
 
-                                        {/* Synced POS Transactions Report */}
+                                        {/* B2C Order Report */}
                                         <div className={`p-4 sm:p-5 rounded-3xl border space-y-3 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
                                             <div className="flex flex-wrap items-center justify-between gap-2">
                                                 <div>
-                                                    <h3 className="font-black text-sm">Synced POS Transactions ({syncedReportTotals.count})</h3>
+                                                    <h3 className="font-black text-sm">B2C Order Report ({syncedReportTotals.count})</h3>
                                                     <div className="text-[11px] opacity-65">Total: {formatKHR(syncedReportTotals.totalKHR)} • KHQR: {syncedReportTotals.khqrCount}</div>
                                                 </div>
                                                 <div className="flex flex-wrap items-center gap-2">
@@ -16293,170 +17174,49 @@
                                                 </div>
                                             </div>
                                             {filteredSyncedPosOrders.length === 0 ? (
-                                                <div className="py-6 text-center text-xs opacity-60">No synced POS transactions match.</div>
+                                                <div className="py-6 text-center text-xs opacity-60">No B2C order report transactions match.</div>
                                             ) : (
                                                 <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
                                                     {filteredSyncedPosOrders.slice(0, 30).map(o => (
-                                                        <div key={o.id} className={`p-3 rounded-2xl border flex items-center justify-between gap-2 text-xs ${dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                                                            <div className="min-w-0">
+                                                        <div key={o.id} className={`p-3 rounded-2xl border flex items-center justify-between gap-2.5 text-xs ${dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                                                            <div className="min-w-0 flex-1">
                                                                 <div className="font-bold truncate">{o.posReceiptNo || o.orderNo} • {o.shopName}</div>
                                                                 <div className="text-[10.5px] opacity-65 truncate">{o.customerName} • {o.paymentMethod} {o.apvRef ? `• APV ${o.apvRef}` : ''} • {formatDateTime(o.syncedAtMs || o.updatedAtMs)}</div>
                                                             </div>
-                                                            <span className="font-black text-emerald-600 tabular-nums shrink-0">{formatKHR(o.totalKHR)}</span>
-                                                        </div>
-                                                    ))}
-                                                </div>
-                                            )}
-                                        </div>
-                                    </div>
-                                )}
-
-                                {/* POS TAB 2: B2C CATALOG VISIBILITY */}
-                                {posTab === 'catalog' && (
-                                    <div className={`p-4 sm:p-5 rounded-3xl border space-y-4 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-                                        <div className="flex flex-wrap items-center justify-between gap-3">
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                <select
-                                                    value={activePosCatalogShop?.id || ''}
-                                                    onChange={e => setPosCatalogShopId(e.target.value)}
-                                                    className={inputClass(dark, '!min-h-[38px] !rounded-xl !text-xs font-bold')}
-                                                >
-                                                    {b2cPlatformShops.map(sh => <option key={sh.id} value={sh.id}>{sh.name}</option>)}
-                                                </select>
-                                                <select
-                                                    value={posCatalogStockFilter}
-                                                    onChange={e => setPosCatalogStockFilter(e.target.value)}
-                                                    className={inputClass(dark, '!min-h-[38px] !rounded-xl !text-xs')}
-                                                >
-                                                    <option value="all">All ({posCatalogSummary.total})</option>
-                                                    <option value="in_stock">In Stock ({posCatalogSummary.inStock})</option>
-                                                    <option value="low_stock">Low Stock ({posCatalogSummary.lowStock})</option>
-                                                    <option value="out_of_stock">Out of Stock ({posCatalogSummary.outOfStock})</option>
-                                                </select>
-                                                <input
-                                                    type="text"
-                                                    value={posCatalogSearch}
-                                                    onChange={e => setPosCatalogSearch(e.target.value)}
-                                                    placeholder="Search B2C products..."
-                                                    className={inputClass(dark, '!min-h-[38px] !rounded-xl !text-xs w-52')}
-                                                />
-                                            </div>
-                                            <button
-                                                type="button"
-                                                onClick={() => setShowEnableB2cModal(true)}
-                                                className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
-                                            >
-                                                <i className="fas fa-plus"></i>
-                                                <span>Enable Hidden Products ({hiddenNonB2cCount})</span>
-                                            </button>
-                                        </div>
-
-                                        <div className="space-y-2">
-                                            {renderedPosCatalogRows.map(({ prod, unitPrice, sellableQty, reservedQty }) => (
-                                                <div key={prod.id} className={`p-3 rounded-2xl border flex flex-wrap items-center justify-between gap-2 text-xs ${dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                                                    <div className="min-w-0 flex-1">
-                                                        <div className="font-bold truncate">{prod.name}</div>
-                                                        <div className="text-[10.5px] opacity-65 tabular-nums">
-                                                            {formatKHR(unitPrice)} • Sellable: {sellableQty} {reservedQty > 0 ? `(Held: ${reservedQty})` : ''} • {prod.category}
-                                                        </div>
-                                                    </div>
-                                                    <div className="flex items-center gap-1.5 shrink-0">
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => handleToggleProductField(prod, 'b2cPublished')}
-                                                            className={`px-2.5 py-1 rounded-xl text-[10.5px] font-extrabold ${prod.b2cPublished !== false ? 'bg-emerald-500/15 text-emerald-600' : 'bg-slate-500/15 text-slate-500'}`}
-                                                        >
-                                                            {prod.b2cPublished !== false ? 'Published' : 'Hidden'}
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => handleToggleProductField(prod, 'b2c')}
-                                                            className="px-2.5 py-1 rounded-xl bg-rose-500/15 text-rose-600 text-[10.5px] font-extrabold"
-                                                        >
-                                                            Disable B2C
-                                                        </button>
-                                                    </div>
-                                                </div>
-                                            ))}
-                                            {remainingPosCatalogCount > 0 && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setPosCatalogVisibleLimit(prev => prev + 50)}
-                                                    className="w-full py-2.5 rounded-2xl border text-xs font-extrabold hover:border-blue-500 transition"
-                                                >
-                                                    Load More ({remainingPosCatalogCount} remaining)
-                                                </button>
-                                            )}
-                                        </div>
-                                    </div>
-                                )}
-
-                                {/* POS TAB 3: BANNERS, APP IDENTITY, ZONES & BRANCHES */}
-                                {posTab === 'config' && isManagerOrAdminRole(employeeProfile) && (
-                                    <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-                                        {isAdminRole(employeeProfile) && (
-                                            <AppIdentityEditorCard dark={dark} appName={appName} onSaveAppName={handleSaveAppName} />
-                                        )}
-
-                                        <BannerDesignerSection
-                                            dark={dark}
-                                            appName={appName}
-                                            activeShopName={activeShop?.name || ''}
-                                            greetingMeta={greetingMeta}
-                                            banners={banners}
-                                            onSaveBanner={handleSaveBanner}
-                                            onToggleActive={handleToggleBannerActive}
-                                            onDeleteBanner={handleDeleteBanner}
-                                        />
-
-                                        {/* Delivery Zones Card */}
-                                        <div className={`p-4 sm:p-5 rounded-3xl border space-y-4 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-                                            <h3 className="font-black text-sm">Delivery Zones ({deliveryZones.length})</h3>
-                                            <form onSubmit={handleAddDeliveryZone} className="grid grid-cols-3 gap-2">
-                                                <input type="text" required value={zoneForm.name} onChange={e => setZoneForm(f => ({ ...f, name: e.target.value }))} placeholder="Zone name" className={inputClass(dark, '!min-h-[38px] !rounded-xl !text-xs')} />
-                                                <input type="number" min="1" value={zoneForm.radius} onChange={e => setZoneForm(f => ({ ...f, radius: e.target.value }))} placeholder="Radius km" className={inputClass(dark, '!min-h-[38px] !rounded-xl !text-xs')} />
-                                                <div className="flex gap-1.5">
-                                                    <input type="number" min="0" value={zoneForm.fee} onChange={e => setZoneForm(f => ({ ...f, fee: e.target.value }))} placeholder="Fee KHR" className={inputClass(dark, 'flex-1 min-w-0 !min-h-[38px] !rounded-xl !text-xs')} />
-                                                    <button type="submit" className="px-3 rounded-xl bg-blue-600 text-white text-xs font-extrabold shrink-0">Add</button>
-                                                </div>
-                                            </form>
-                                            <div className="space-y-1.5">
-                                                {deliveryZones.map(z => (
-                                                    <div key={z.id} className={`p-2.5 rounded-2xl border flex items-center justify-between text-xs ${dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                                                        <span className="font-bold">{z.name} (≤ {z.maxRadiusKm} km)</span>
-                                                        <span className="font-black text-blue-600 tabular-nums">{formatKHR(z.feeKHR)}</span>
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        </div>
-
-                                        {/* Branch Capabilities (Admin Only) */}
-                                        {isAdminRole(employeeProfile) && (
-                                            <div className={`p-4 sm:p-5 rounded-3xl border space-y-3 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-                                                <h3 className="font-black text-sm">Partner Shop B2C Capabilities ({shops.length})</h3>
-                                                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                                                    {shops.map(sh => (
-                                                        <div key={sh.id} className={`p-3 rounded-2xl border flex flex-wrap items-center justify-between gap-2 text-xs ${dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                                                            <div className="min-w-0">
-                                                                <div className="font-bold truncate">{sh.name}</div>
-                                                                <div className="text-[10.5px] opacity-65 truncate">{sh.address || 'Phnom Penh'}</div>
-                                                            </div>
-                                                            <div className="flex items-center gap-1.5 shrink-0">
-                                                                <button type="button" onClick={() => handleToggleShopField(sh, 'b2cPlatform')} className={`px-2 py-1 rounded-lg text-[10px] font-extrabold ${sh.b2cPlatform === true ? 'bg-emerald-500/15 text-emerald-600' : 'bg-slate-500/15 text-slate-500'}`}>
-                                                                    B2C {sh.b2cPlatform === true ? 'ON' : 'OFF'}
+                                                            <div className="flex items-center gap-2 shrink-0">
+                                                                <span className="font-black text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">{formatKHR(o.totalKHR)}</span>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => setCompletedOrderTicket(o)}
+                                                                    title="View Receipt"
+                                                                    aria-label={`View receipt for ${o.posReceiptNo || o.orderNo}`}
+                                                                    className={`w-8 h-8 rounded-xl border flex items-center justify-center transition active:scale-95 ${
+                                                                        dark
+                                                                            ? 'bg-blue-500/15 hover:bg-blue-600 border-blue-500/35 text-blue-300 hover:text-white'
+                                                                            : 'bg-blue-50 hover:bg-blue-600 border-blue-200 text-blue-600 hover:text-white'
+                                                                    }`}
+                                                                >
+                                                                    <i className="fas fa-receipt text-xs"></i>
                                                                 </button>
-                                                                <button type="button" onClick={() => handleToggleShopField(sh, 'b2cPickupEnabled')} className={`px-2 py-1 rounded-lg text-[10px] font-extrabold ${sh.b2cPickupEnabled !== false ? 'bg-blue-500/15 text-blue-600' : 'bg-slate-500/15 text-slate-500'}`}>
-                                                                    Pickup
-                                                                </button>
-                                                                <button type="button" onClick={() => handleToggleShopField(sh, 'b2cDeliveryEnabled')} className={`px-2 py-1 rounded-lg text-[10px] font-extrabold ${sh.b2cDeliveryEnabled !== false ? 'bg-sky-500/15 text-sky-600' : 'bg-slate-500/15 text-slate-500'}`}>
-                                                                    Delivery
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => setDeleteOrderModalTarget(o)}
+                                                                    title="Delete Order Record"
+                                                                    aria-label={`Delete order ${o.posReceiptNo || o.orderNo}`}
+                                                                    className={`w-8 h-8 rounded-xl border flex items-center justify-center transition active:scale-95 ${
+                                                                        dark
+                                                                            ? 'bg-rose-500/15 hover:bg-rose-600 border-rose-500/35 text-rose-300 hover:text-white'
+                                                                            : 'bg-rose-50 hover:bg-rose-600 border-rose-200 text-rose-600 hover:text-white'
+                                                                    }`}
+                                                                >
+                                                                    <i className="fas fa-trash-can text-xs"></i>
                                                                 </button>
                                                             </div>
                                                         </div>
                                                     ))}
                                                 </div>
-                                            </div>
-                                        )}
+                                            )}
+                                        </div>
                                     </div>
                                 )}
 
@@ -16579,6 +17339,8 @@
                     shop={completedOrderTicket ? (shopsById.get(completedOrderTicket.shopId) || activeShop) : activeShop}
                     customerCoords={customerCoords}
                     dark={dark}
+                    isStaffView={isPosLoggedIn}
+                    showToast={showToast}
                     onClose={() => setCompletedOrderTicket(null)}
                     onBackToStore={() => { setCompletedOrderTicket(null); setActiveView('store'); setMobileStoreTab('catalog'); }}
                     onViewOrders={() => { setCompletedOrderTicket(null); setActiveView('orders'); }}
@@ -17175,6 +17937,62 @@
                                 <button type="button" onClick={async () => { await handleCancelOrRejectOrder(rejectModalOrder, rejectReason.trim() || 'Rejected by staff', true); setRejectModalOrder(null); }} className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold">Confirm Reject</button>
                             </div>
                         </>
+                    )}
+                </ModalShell>
+
+                {/* Delete B2C Order Report Record Confirmation Modal */}
+                <ModalShell
+                    open={Boolean(deleteOrderModalTarget)}
+                    onClose={() => { if (!deletingOrderBusy) setDeleteOrderModalTarget(null); }}
+                    dark={dark}
+                    maxWidth="sm:max-w-sm"
+                >
+                    {deleteOrderModalTarget && (
+                        <div className="space-y-4">
+                            <div className="flex items-start gap-3">
+                                <div className="w-10 h-10 rounded-2xl bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                                    <i className="fas fa-trash-can text-sm"></i>
+                                </div>
+                                <div className="min-w-0 flex-1 space-y-1">
+                                    <h3 className="font-black text-sm sm:text-base leading-tight">Delete B2C Order?</h3>
+                                    <p className="text-xs opacity-70 leading-snug">
+                                        This permanently removes this transaction from the <strong>B2C Order Report</strong> and records the action in Audit Logs.
+                                    </p>
+                                </div>
+                            </div>
+
+                            <div className={`p-3 rounded-2xl border text-xs space-y-1 ${dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                                <div className="font-black truncate">
+                                    {deleteOrderModalTarget.posReceiptNo || deleteOrderModalTarget.orderNo}
+                                </div>
+                                <div className="text-[11px] opacity-70 truncate">
+                                    {deleteOrderModalTarget.customerName || 'Customer'} • {deleteOrderModalTarget.shopName || 'Branch'}
+                                </div>
+                                <div className="text-xs font-black text-emerald-600 dark:text-emerald-400 tabular-nums pt-0.5">
+                                    {formatKHR(deleteOrderModalTarget.totalKHR)}
+                                </div>
+                            </div>
+
+                            <div className="flex items-center justify-end gap-2">
+                                <button
+                                    type="button"
+                                    disabled={deletingOrderBusy}
+                                    onClick={() => setDeleteOrderModalTarget(null)}
+                                    className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-500/15 hover:bg-slate-500/25 disabled:opacity-50 text-xs font-bold transition"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={deletingOrderBusy}
+                                    onClick={() => handleDeleteB2cReportOrder(deleteOrderModalTarget)}
+                                    className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition"
+                                >
+                                    <i className={`fas ${deletingOrderBusy ? 'fa-spinner fa-spin' : 'fa-trash-can'} text-[11px]`}></i>
+                                    <span>{deletingOrderBusy ? 'Deleting...' : 'Delete Order'}</span>
+                                </button>
+                            </div>
+                        </div>
                     )}
                 </ModalShell>
 
