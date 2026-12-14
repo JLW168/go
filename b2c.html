@@ -7275,6 +7275,7 @@
         const [isSaving, setIsSaving] = useState(false);
         const [confirmDeleteKey, setConfirmDeleteKey] = useState('');
         const [isModalOpen, setIsModalOpen] = useState(false);
+        const [modalMode, setModalMode] = useState('tier'); // 'tier' | 'rules'
         const [editingRow, setEditingRow] = useState(null); // { shopId, tierId }
         const [formData, setFormData] = useState({
             shopId: '',
@@ -7282,71 +7283,76 @@
             costCharge: 1000,
             note: ''
         });
-
-        useEffect(() => {
-            if (filterShop === 'All') {
-                if (!hasAllShopAccess && availableShops.length === 1) {
-                    setFilterShop(availableShops[0].id);
-                }
-                return;
-            }
-            if (availableShops.length > 0 && !availableShops.some(s => s.id === filterShop)) {
-                setFilterShop(hasAllShopAccess ? 'All' : availableShops[0].id);
-            }
-        }, [availableShops, filterShop, hasAllShopAccess]);
+        const [rulesForm, setRulesForm] = useState({
+            shopId: '',
+            pricingMethod: 'TIER_BRACKET',
+            freeDeliveryPromo: false,
+            baseFee: 0,
+            ratePerKm: 0,
+            freeDeliveryMinOrder: 0,
+            specialSurcharge: 0,
+            maxDeliveryDistanceMeters: 0
+        });
 
         const displayedShops = useMemo(() => {
-            if (filterShop && filterShop !== 'All') {
-                return availableShops.filter(s => s.id === filterShop);
-            }
-            return availableShops;
+            if (!filterShop || filterShop === 'All') return availableShops;
+            return availableShops.filter(s => s.id === filterShop);
         }, [availableShops, filterShop]);
 
-        const persistConfig = async (shopId, updatedConfig, auditAction = 'DELIVERY_CHARGE_UPDATED', auditDetails = {}) => {
-            const targetShop = (shops || []).find(s => s.id === shopId);
-            if (!targetShop) throw new Error('Selected shop branch not found.');
-
+        const persistConfig = async (shopId, updatedConfig, auditAction, auditDetails = {}) => {
             if (isDbReady && b2cDb) {
-                await withTimeout(
-                    b2cDb.collection('shops').doc(shopId).update({
-                        deliveryChargeConfig: updatedConfig,
-                        updatedAtMs: Date.now()
-                    }),
-                    9000,
-                    'Save Delivery Charge Config'
-                );
-            }
-
-            if (typeof onSaveShopDeliveryConfig === 'function') {
-                onSaveShopDeliveryConfig(shopId, updatedConfig);
-            }
-
-            if (typeof onAppendAuditLog === 'function') {
-                await onAppendAuditLog(auditAction, {
-                    shopId,
-                    shopName: targetShop.name || shopId,
-                    pricingMethod: updatedConfig.pricingMethod || 'TIER_BRACKET',
-                    tiersCount: Array.isArray(updatedConfig.tiers) ? updatedConfig.tiers.length : 0,
-                    maxDeliveryDistanceMeters: Number(updatedConfig.maxDeliveryDistanceMeters) || 0,
-                    ...auditDetails
+                await b2cDb.collection('shops').doc(shopId).update({
+                    deliveryChargeConfig: updatedConfig,
+                    updatedAtMs: Date.now()
                 });
             }
+            onSaveShopDeliveryConfig?.(shopId, updatedConfig);
+            await onAppendAuditLog?.(auditAction, { shopId, ...auditDetails });
         };
 
-        const openAddModal = () => {
-            const defaultShopId = (filterShop && filterShop !== 'All')
-                ? filterShop
-                : (availableShops[0]?.id || '');
+        const loadShopRulesIntoForm = (shopId) => {
+            const targetShop = (shops || []).find(s => s.id === shopId);
+            const cfg = targetShop?.deliveryChargeConfig || {};
+            setRulesForm({
+                shopId: shopId || '',
+                pricingMethod: cfg.pricingMethod || 'TIER_BRACKET',
+                freeDeliveryPromo: Boolean(cfg.freeDeliveryPromo),
+                baseFee: Number(cfg.baseFee ?? cfg.defaultFee) || 0,
+                ratePerKm: Number(cfg.ratePerKm) || 0,
+                freeDeliveryMinOrder: Number(cfg.freeDeliveryMinOrder) || 0,
+                specialSurcharge: Number(cfg.specialSurcharge) || 0,
+                maxDeliveryDistanceMeters: Number(cfg.maxDeliveryDistanceMeters) || 0
+            });
+        };
 
+        const openRulesModal = (preselectedShopId = '') => {
+            const defaultShopId = preselectedShopId
+                ? preselectedShopId
+                : (filterShop && filterShop !== 'All')
+                    ? filterShop
+                    : (availableShops[0]?.id || '');
+            setEditingRow(null);
+            setModalMode('rules');
+            loadShopRulesIntoForm(defaultShopId);
+            setIsModalOpen(true);
+        };
+
+        const openAddModal = (preselectedShopId = '') => {
+            const defaultShopId = preselectedShopId
+                ? preselectedShopId
+                : (filterShop && filterShop !== 'All')
+                    ? filterShop
+                    : (availableShops[0]?.id || '');
             const targetShop = (shops || []).find(s => s.id === defaultShopId);
             const existingTiers = Array.isArray(targetShop?.deliveryChargeConfig?.tiers)
-                ? [...targetShop.deliveryChargeConfig.tiers].sort((a, b) => Number(a.maxDistanceMeters || 0) - Number(b.maxDistanceMeters || 0))
+                ? targetShop.deliveryChargeConfig.tiers
                 : [];
-            const lastMax = existingTiers.length > 0
-                ? Number(existingTiers[existingTiers.length - 1].maxDistanceMeters || 0)
-                : 0;
-
+            const lastMax = existingTiers.reduce(
+                (max, t) => Math.max(max, Number(t.maxDistanceMeters ?? t.distanceLessEqual ?? 0)),
+                0
+            );
             setEditingRow(null);
+            setModalMode('tier');
             setFormData({
                 shopId: defaultShopId,
                 distanceLessEqual: lastMax > 0 ? lastMax + 500 : 500,
@@ -7358,6 +7364,7 @@
 
         const openEditModal = (shopId, tier) => {
             setEditingRow({ shopId, tierId: tier.id });
+            setModalMode('tier');
             setFormData({
                 shopId,
                 distanceLessEqual: Number(tier.maxDistanceMeters ?? tier.distanceLessEqual ?? 500),
@@ -7460,9 +7467,12 @@
 
                 setIsModalOpen(false);
                 setEditingRow(null);
-                onShowToast?.(editingRow ? 'Distance Charge updated!' : 'Distance Charge added to table!', 'success');
+                onShowToast?.(
+                    editingRow ? 'Distance Charge rule updated!' : 'Distance Charge rule added!',
+                    'success'
+                );
             } catch (err) {
-                onShowToast?.(formatFirestoreErr(err, 'Error saving Distance Charge'), 'error');
+                onShowToast?.(formatFirestoreErr(err, 'Failed to save distance charge rule'), 'error');
             } finally {
                 setIsSaving(false);
             }
@@ -7510,26 +7520,44 @@
             }
         };
 
-        const handleSaveEngineConfig = async (shopId, partialCfg) => {
-            const targetShop = (shops || []).find(s => s.id === shopId);
-            if (!targetShop || isSaving) return;
+        const handleSaveRulesModal = async (e) => {
+            e.preventDefault();
+            const targetShopId = rulesForm.shopId;
+            if (!targetShopId || isSaving) return;
+            const targetShop = (shops || []).find(s => s.id === targetShopId);
+            if (!targetShop) {
+                onShowToast?.('Selected shop branch not found.', 'error');
+                return;
+            }
+
             const currentCfg = targetShop.deliveryChargeConfig || {};
-            const hasChanged = Object.keys(partialCfg || {}).some(k => currentCfg[k] !== partialCfg[k]);
-            if (!hasChanged) return;
+            const pricingMethod = ['TIER_BRACKET', 'BASE_PLUS_KM', 'FIXED'].includes(rulesForm.pricingMethod)
+                ? rulesForm.pricingMethod
+                : 'TIER_BRACKET';
+            const rulesPatch = {
+                pricingMethod,
+                freeDeliveryPromo: Boolean(rulesForm.freeDeliveryPromo),
+                baseFee: Math.max(0, Number(rulesForm.baseFee) || 0),
+                ratePerKm: Math.max(0, Number(rulesForm.ratePerKm) || 0),
+                freeDeliveryMinOrder: Math.max(0, Number(rulesForm.freeDeliveryMinOrder) || 0),
+                specialSurcharge: Math.max(0, Number(rulesForm.specialSurcharge) || 0),
+                maxDeliveryDistanceMeters: Math.max(0, Number(rulesForm.maxDeliveryDistanceMeters) || 0)
+            };
 
             setIsSaving(true);
             try {
                 const updatedConfig = {
                     ...currentCfg,
                     enabled: currentCfg.enabled !== false,
-                    pricingMethod: currentCfg.pricingMethod || 'TIER_BRACKET',
-                    ...partialCfg,
+                    ...rulesPatch,
                     updatedAt: Date.now()
                 };
-                await persistConfig(shopId, updatedConfig, 'DELIVERY_ENGINE_UPDATED', partialCfg);
-                onShowToast?.(`Saved Delivery Fee settings for ${targetShop.name}!`, 'success');
+                await persistConfig(targetShopId, updatedConfig, 'DELIVERY_ENGINE_UPDATED', rulesPatch);
+                setIsModalOpen(false);
+                setEditingRow(null);
+                onShowToast?.(`Saved Pricing Rules for ${targetShop.name}!`, 'success');
             } catch (err) {
-                onShowToast?.(formatFirestoreErr(err, 'Failed to save settings'), 'error');
+                onShowToast?.(formatFirestoreErr(err, 'Failed to save pricing rules'), 'error');
             } finally {
                 setIsSaving(false);
             }
@@ -7568,7 +7596,7 @@
                         <button
                             type="button"
                             disabled={availableShops.length === 0 || isSaving}
-                            onClick={openAddModal}
+                            onClick={() => openAddModal()}
                             className="min-h-[38px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold shadow-sm inline-flex items-center gap-1.5 whitespace-nowrap transition active:scale-95"
                         >
                             <i className="fa-solid fa-plus text-[10px]"></i>
@@ -7577,150 +7605,14 @@
                     </div>
                 </div>
 
-                {/* Per-Branch Pricing Engine Rules */}
-                {displayedShops.length > 0 && (
-                    <div className="grid grid-cols-1 gap-3">
-                        {displayedShops.map(shop => {
-                            const cfg = shop.deliveryChargeConfig || {};
-                            const method = cfg.pricingMethod || 'TIER_BRACKET';
-                            const deliveryOn = shop.b2cDeliveryEnabled !== false && shop.deliveryEnabled !== false;
-                            const baseFeeVal = cfg.baseFee ?? 1000;
-                            const ratePerKmVal = cfg.ratePerKm ?? 1500;
-                            const freeMinVal = cfg.freeDeliveryMinOrder ?? 0;
-                            const surchargeVal = cfg.specialSurcharge ?? 0;
-                            const maxRangeVal = cfg.maxDeliveryDistanceMeters ?? 0;
-                            return (
-                                <div
-                                    key={`cfg_${shop.id}`}
-                                    className={`p-3.5 sm:p-4 rounded-2xl border space-y-3 ${
-                                        dark ? 'bg-slate-950/75 border-slate-800' : 'bg-slate-50/90 border-slate-200'
-                                    }`}
-                                >
-                                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200/70 dark:border-slate-800">
-                                        <div className="flex items-center gap-2 flex-wrap min-w-0">
-                                            <span className="font-black text-xs sm:text-sm truncate">
-                                                <i className="fas fa-store text-emerald-500 mr-1.5"></i>{shop.name}
-                                            </span>
-                                            <span className={`text-[9.5px] font-black uppercase px-2 py-0.5 rounded-full border ${
-                                                dark ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                            }`}>
-                                                {method === 'BASE_PLUS_KM' ? 'Formula (Base + KM)' : method === 'FIXED' ? 'Fixed Fee' : 'Brackets (<= m)'}
-                                            </span>
-                                            <span className={`text-[9.5px] font-black uppercase px-2 py-0.5 rounded-full ${
-                                                deliveryOn
-                                                    ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
-                                                    : 'bg-slate-500/15 text-slate-500'
-                                            }`}>
-                                                Delivery {deliveryOn ? 'ON' : 'OFF'}
-                                            </span>
-                                        </div>
-
-                                        <label className={`inline-flex items-center gap-2 text-[11px] font-extrabold px-3 py-1 rounded-xl border cursor-pointer select-none ${
-                                            dark ? 'bg-emerald-950/40 border-emerald-500/35 text-emerald-300' : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                                        }`}>
-                                            <input
-                                                type="checkbox"
-                                                disabled={isSaving}
-                                                className="w-3.5 h-3.5 accent-emerald-600 rounded"
-                                                checked={Boolean(cfg.freeDeliveryPromo)}
-                                                onChange={e => handleSaveEngineConfig(shop.id, { freeDeliveryPromo: e.target.checked })}
-                                            />
-                                            <span>Free Delivery Promo</span>
-                                        </label>
-                                    </div>
-
-                                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
-                                        <div>
-                                            <label className="block text-[10px] font-extrabold uppercase tracking-wider opacity-60 mb-1">Method</label>
-                                            <select
-                                                disabled={isSaving}
-                                                className={inputClass(dark, 'w-full !min-h-[36px] !px-2.5 !py-1.5 !rounded-xl !text-xs font-bold')}
-                                                value={method}
-                                                onChange={e => handleSaveEngineConfig(shop.id, { pricingMethod: e.target.value })}
-                                            >
-                                                <option value="TIER_BRACKET">Brackets (&lt;= m)</option>
-                                                <option value="BASE_PLUS_KM">Base + KM</option>
-                                                <option value="FIXED">Fixed Fee</option>
-                                            </select>
-                                        </div>
-                                        <div>
-                                            <label className="block text-[10px] font-extrabold uppercase tracking-wider opacity-60 mb-1">Base Fee (៛)</label>
-                                            <input
-                                                key={`base_${shop.id}_${baseFeeVal}`}
-                                                type="number"
-                                                min="0"
-                                                step="100"
-                                                defaultValue={baseFeeVal}
-                                                onBlur={e => handleSaveEngineConfig(shop.id, { baseFee: Math.max(0, Number(e.target.value) || 0) })}
-                                                className={inputClass(dark, 'w-full !min-h-[36px] !px-2.5 !py-1.5 !rounded-xl !text-xs font-black')}
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="block text-[10px] font-extrabold uppercase tracking-wider opacity-60 mb-1">Rate / KM (៛)</label>
-                                            <input
-                                                key={`rate_${shop.id}_${ratePerKmVal}`}
-                                                type="number"
-                                                min="0"
-                                                step="100"
-                                                defaultValue={ratePerKmVal}
-                                                onBlur={e => handleSaveEngineConfig(shop.id, { ratePerKm: Math.max(0, Number(e.target.value) || 0) })}
-                                                className={inputClass(dark, 'w-full !min-h-[36px] !px-2.5 !py-1.5 !rounded-xl !text-xs font-black text-amber-600 dark:text-amber-400')}
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="block text-[10px] font-extrabold uppercase tracking-wider opacity-60 mb-1">Free Min Order (៛)</label>
-                                            <input
-                                                key={`freeMin_${shop.id}_${freeMinVal}`}
-                                                type="number"
-                                                min="0"
-                                                step="1000"
-                                                placeholder="0 = Off"
-                                                defaultValue={freeMinVal}
-                                                onBlur={e => handleSaveEngineConfig(shop.id, { freeDeliveryMinOrder: Math.max(0, Number(e.target.value) || 0) })}
-                                                className={inputClass(dark, 'w-full !min-h-[36px] !px-2.5 !py-1.5 !rounded-xl !text-xs font-black text-emerald-600 dark:text-emerald-400')}
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="block text-[10px] font-extrabold uppercase tracking-wider opacity-60 mb-1">Surcharge (៛)</label>
-                                            <input
-                                                key={`surcharge_${shop.id}_${surchargeVal}`}
-                                                type="number"
-                                                min="0"
-                                                step="100"
-                                                placeholder="0"
-                                                defaultValue={surchargeVal}
-                                                onBlur={e => handleSaveEngineConfig(shop.id, { specialSurcharge: Math.max(0, Number(e.target.value) || 0) })}
-                                                className={inputClass(dark, 'w-full !min-h-[36px] !px-2.5 !py-1.5 !rounded-xl !text-xs font-bold text-rose-600 dark:text-rose-400')}
-                                            />
-                                        </div>
-                                        <div>
-                                            <label className="block text-[10px] font-extrabold uppercase tracking-wider opacity-60 mb-1">Max Range (m)</label>
-                                            <input
-                                                key={`maxRange_${shop.id}_${maxRangeVal}`}
-                                                type="number"
-                                                min="0"
-                                                step="100"
-                                                placeholder="Auto"
-                                                defaultValue={maxRangeVal}
-                                                onBlur={e => handleSaveEngineConfig(shop.id, { maxDeliveryDistanceMeters: Math.max(0, Number(e.target.value) || 0) })}
-                                                className={inputClass(dark, 'w-full !min-h-[36px] !px-2.5 !py-1.5 !rounded-xl !text-xs font-mono font-bold')}
-                                            />
-                                        </div>
-                                    </div>
-                                </div>
-                            );
-                        })}
-                    </div>
-                )}
-
-                {/* Distance Charge Calculation Table */}
+                {/* Shop Distance Charge Calculation Table (Modal-Driven, Zero Inline Config) */}
                 <div className={`rounded-2xl border overflow-hidden ${dark ? 'border-slate-800 bg-slate-950/60' : 'border-slate-200 bg-slate-50/50'}`}>
                     <div className={`px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 text-xs ${
                         dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-100/80 border-slate-200'
                     }`}>
                         <span className="font-extrabold flex items-center gap-2">
                             <i className="fa-solid fa-table-list text-emerald-500"></i>
-                            <span>Distance Charge Calculation Table</span>
+                            <span>Shop Distance Charge Calculation Table</span>
                         </span>
                         <span className="text-[10.5px] opacity-65 font-semibold">
                             e.g. &lt;= 500 m : ៛1,000 • &gt; Max : No Service
@@ -7728,12 +7620,11 @@
                     </div>
 
                     <div className="overflow-x-auto">
-                        <table className="w-full min-w-[680px] text-left text-xs border-collapse">
+                        <table className="w-full min-w-[540px] text-left text-xs border-collapse">
                             <thead>
                                 <tr className={`uppercase tracking-wider text-[10px] border-b ${
                                     dark ? 'bg-slate-900/90 text-slate-400 border-slate-800' : 'bg-slate-50 text-slate-600 border-slate-200'
                                 }`}>
-                                    <th className="p-3 font-extrabold">Shop Name</th>
                                     <th className="p-3 font-extrabold">Distance (&lt;=)</th>
                                     <th className="p-3 font-extrabold text-right">Cost Charge (៛)</th>
                                     <th className="p-3 font-extrabold">Note</th>
@@ -7743,13 +7634,18 @@
                             <tbody className={`divide-y ${dark ? 'divide-slate-800/80' : 'divide-slate-200/80'}`}>
                                 {displayedShops.length === 0 ? (
                                     <tr>
-                                        <td colSpan="5" className="p-6 text-center opacity-60">No shops available.</td>
+                                        <td colSpan="4" className="p-6 text-center opacity-60">No shops available.</td>
                                     </tr>
                                 ) : (
                                     displayedShops.map(shop => {
+                                        const cfg = shop.deliveryChargeConfig || {};
+                                        const method = cfg.pricingMethod || 'TIER_BRACKET';
                                         const deliveryOn = shop.b2cDeliveryEnabled !== false && shop.deliveryEnabled !== false;
-                                        const tiers = Array.isArray(shop.deliveryChargeConfig?.tiers)
-                                            ? [...shop.deliveryChargeConfig.tiers]
+                                        const freePromo = Boolean(cfg.freeDeliveryPromo);
+                                        const freeMinOrder = Number(cfg.freeDeliveryMinOrder) || 0;
+                                        const surcharge = Number(cfg.specialSurcharge) || 0;
+                                        const tiers = Array.isArray(cfg.tiers)
+                                            ? [...cfg.tiers]
                                                 .map(t => ({
                                                     ...t,
                                                     maxDistanceMeters: Number(t.maxDistanceMeters ?? t.distanceLessEqual ?? 0),
@@ -7758,134 +7654,178 @@
                                                 .filter(t => t.maxDistanceMeters > 0)
                                                 .sort((a, b) => a.maxDistanceMeters - b.maxDistanceMeters)
                                             : [];
-
-                                        const highestDistance = tiers.length > 0
-                                            ? tiers[tiers.length - 1].maxDistanceMeters
-                                            : (Number(shop.deliveryChargeConfig?.maxDeliveryDistanceMeters) || 0);
+                                        const highestTierDist = tiers.length > 0 ? tiers[tiers.length - 1].maxDistanceMeters : 0;
+                                        const maxCutoffMeters = method === 'TIER_BRACKET'
+                                            ? (highestTierDist > 0 ? highestTierDist : (Number(cfg.maxDeliveryDistanceMeters) || 0))
+                                            : (Number(cfg.maxDeliveryDistanceMeters) || highestTierDist);
+                                        const methodLabel = method === 'BASE_PLUS_KM'
+                                            ? `Base + KM (${formatKHR(cfg.baseFee || 0)} + ${formatKHR(cfg.ratePerKm || 0)}/km)`
+                                            : method === 'FIXED'
+                                                ? `Fixed (${formatKHR(cfg.baseFee || 0)})`
+                                                : 'Brackets (<= m)';
 
                                         return (
                                             <React.Fragment key={shop.id}>
-                                                {tiers.length === 0 ? (
-                                                    <tr className={dark ? 'bg-slate-900/50' : 'bg-white'}>
-                                                        <td className="p-3 font-extrabold">
-                                                            <div className="flex items-center gap-1.5">
-                                                                <span>{shop.name}</span>
-                                                                <span className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${
-                                                                    deliveryOn ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : 'bg-slate-500/15 text-slate-500'
-                                                                }`}>
-                                                                    {deliveryOn ? 'ON' : 'OFF'}
+                                                {/* Per-Shop Summary Header Row with Read-Only Rule Pills & Modal Triggers */}
+                                                <tr className={dark ? 'bg-slate-900/95' : 'bg-slate-100/90'}>
+                                                    <td colSpan="4" className="px-3 py-2.5">
+                                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                                            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                                                <span className="font-black text-xs sm:text-sm truncate flex items-center gap-1.5">
+                                                                    <i className="fa-solid fa-store text-blue-500 text-[11px]"></i>
+                                                                    <span>{shop.name}</span>
                                                                 </span>
+                                                                <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase ${
+                                                                    deliveryOn
+                                                                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                                                        : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                                                                }`}>
+                                                                    {deliveryOn ? 'Delivery ON' : 'Delivery OFF'}
+                                                                </span>
+                                                                <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-bold ${
+                                                                    dark ? 'bg-slate-800 text-slate-300' : 'bg-white border border-slate-200 text-slate-700'
+                                                                }`}>
+                                                                    {methodLabel}
+                                                                </span>
+                                                                {freePromo && (
+                                                                    <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[9.5px] font-black uppercase">
+                                                                        Free Promo
+                                                                    </span>
+                                                                )}
+                                                                {freeMinOrder > 0 && (
+                                                                    <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-600 dark:text-sky-400 text-[9.5px] font-bold tabular-nums">
+                                                                        Free &gt;= {formatKHR(freeMinOrder)}
+                                                                    </span>
+                                                                )}
+                                                                {surcharge > 0 && (
+                                                                    <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[9.5px] font-bold tabular-nums">
+                                                                        +{formatKHR(surcharge)} Surcharge
+                                                                    </span>
+                                                                )}
                                                             </div>
-                                                        </td>
-                                                        <td colSpan="3" className="p-3 opacity-55 italic">
-                                                            No distance bracket tiers configured yet for this branch.
-                                                        </td>
-                                                        <td className="p-3 text-right">
-                                                            <button
-                                                                type="button"
-                                                                disabled={isSaving}
-                                                                onClick={() => {
-                                                                    setEditingRow(null);
-                                                                    setFormData({
-                                                                        shopId: shop.id,
-                                                                        distanceLessEqual: 500,
-                                                                        costCharge: 1000,
-                                                                        note: ''
-                                                                    });
-                                                                    setIsModalOpen(true);
-                                                                }}
-                                                                className="px-3 py-1.5 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-600 dark:text-emerald-400 text-[11px] font-extrabold transition"
-                                                            >
-                                                                <i className="fa-solid fa-plus mr-1"></i>Add Rule
-                                                            </button>
+
+                                                            <div className="flex items-center gap-1.5 shrink-0">
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={isSaving}
+                                                                    onClick={() => openRulesModal(shop.id)}
+                                                                    className={`min-h-[30px] px-2.5 py-1 rounded-xl border text-[11px] font-extrabold inline-flex items-center gap-1 transition active:scale-95 ${
+                                                                        dark
+                                                                            ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-blue-300'
+                                                                            : 'bg-white hover:bg-blue-50 border-slate-200 text-blue-700'
+                                                                    }`}
+                                                                >
+                                                                    <i className="fa-solid fa-sliders text-[10px]"></i>
+                                                                    <span>Rules</span>
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={isSaving}
+                                                                    onClick={() => openAddModal(shop.id)}
+                                                                    className="min-h-[30px] px-2.5 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-extrabold inline-flex items-center gap-1 shadow-xs transition active:scale-95"
+                                                                >
+                                                                    <i className="fa-solid fa-plus text-[9.5px]"></i>
+                                                                    <span>Add</span>
+                                                                </button>
+                                                            </div>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+
+                                                {/* Distance Bracket Rows */}
+                                                {tiers.length === 0 ? (
+                                                    <tr className={dark ? 'bg-slate-950/50' : 'bg-white'}>
+                                                        <td colSpan="4" className="px-4 py-4 text-center">
+                                                            <div className="flex flex-wrap items-center justify-center gap-2 text-xs opacity-75">
+                                                                <span>No distance brackets configured for <strong>{shop.name}</strong> yet.</span>
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={isSaving}
+                                                                    onClick={() => openAddModal(shop.id)}
+                                                                    className="px-2.5 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 transition"
+                                                                >
+                                                                    <i className="fa-solid fa-plus text-[9px]"></i>
+                                                                    <span>Add First Rule</span>
+                                                                </button>
+                                                            </div>
                                                         </td>
                                                     </tr>
                                                 ) : (
                                                     tiers.map((tier, idx) => {
-                                                        const prevMax = idx > 0 ? tiers[idx - 1].maxDistanceMeters : 0;
+                                                        const prevMax = idx === 0 ? 0 : tiers[idx - 1].maxDistanceMeters;
                                                         const delKey = `${shop.id}__${tier.id}`;
                                                         return (
-                                                            <tr key={tier.id} className={dark ? 'bg-slate-900/50 hover:bg-slate-800/50' : 'bg-white hover:bg-slate-50'}>
-                                                                <td className="p-3 font-extrabold">
-                                                                    <div className="flex items-center gap-1.5">
-                                                                        <span>{shop.name}</span>
-                                                                        <span className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${
-                                                                            deliveryOn ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : 'bg-slate-500/15 text-slate-500'
-                                                                        }`}>
-                                                                            {deliveryOn ? 'ON' : 'OFF'}
-                                                                        </span>
+                                                            <tr
+                                                                key={tier.id || `${shop.id}_${idx}`}
+                                                                className={`transition ${dark ? 'bg-slate-950/40 hover:bg-slate-900/70' : 'bg-white hover:bg-slate-50/90'}`}
+                                                            >
+                                                                <td className="p-3 font-mono">
+                                                                    <div className="font-black text-xs text-blue-600 dark:text-blue-400">
+                                                                        &lt;= {khrFmt.format(tier.maxDistanceMeters)} m
+                                                                    </div>
+                                                                    <div className="text-[10px] opacity-60">
+                                                                        {(prevMax / 1000).toFixed(2)} – {(tier.maxDistanceMeters / 1000).toFixed(2)} km
                                                                     </div>
                                                                 </td>
-                                                                <td className="p-3 font-mono font-bold">
-                                                                    <span className={`px-2 py-0.5 rounded-lg border ${
-                                                                        dark ? 'bg-emerald-950/50 border-emerald-500/30 text-emerald-300' : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                                                                    }`}>
-                                                                        &lt;= {tier.maxDistanceMeters.toLocaleString()} m
-                                                                    </span>
-                                                                    <span className="text-[10.5px] opacity-60 font-sans ml-2">
-                                                                        ({prevMax > 0 ? `${prevMax + 1}m–` : '0m–'}{tier.maxDistanceMeters}m • {(tier.maxDistanceMeters / 1000).toFixed(2)} km)
-                                                                    </span>
-                                                                </td>
-                                                                <td className="p-3 text-right font-black tabular-nums">
+                                                                <td className="p-3 text-right font-mono font-black tabular-nums">
                                                                     {tier.chargeAmount === 0 ? (
                                                                         <span className="text-emerald-600 dark:text-emerald-400">Free (៛0)</span>
                                                                     ) : (
                                                                         <span className="text-amber-600 dark:text-amber-400">{formatKHR(tier.chargeAmount)}</span>
                                                                     )}
                                                                 </td>
-                                                                <td className="p-3 opacity-75">{tier.note || <span className="opacity-45 italic">—</span>}</td>
-                                                                <td className="p-3 text-right whitespace-nowrap">
-                                                                    <button
-                                                                        type="button"
-                                                                        disabled={isSaving}
-                                                                        onClick={() => openEditModal(shop.id, tier)}
-                                                                        className="w-8 h-8 rounded-lg bg-blue-600/10 hover:bg-blue-600/20 disabled:opacity-45 text-blue-600 dark:text-blue-400 inline-flex items-center justify-center mr-1 transition"
-                                                                        title="Edit Rule"
-                                                                    >
-                                                                        <i className="fa-solid fa-pen text-[11px]"></i>
-                                                                    </button>
-                                                                    {confirmDeleteKey === delKey ? (
+                                                                <td className="p-3 opacity-80 max-w-[200px] truncate">
+                                                                    {tier.note || '—'}
+                                                                </td>
+                                                                <td className="p-3 text-right">
+                                                                    <div className="inline-flex items-center justify-end gap-1.5">
                                                                         <button
                                                                             type="button"
                                                                             disabled={isSaving}
-                                                                            onClick={() => handleDeleteTier(shop.id, tier.id)}
-                                                                            className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-45 text-white text-[10px] font-extrabold inline-flex items-center justify-center transition"
+                                                                            onClick={() => openEditModal(shop.id, tier)}
+                                                                            title="Edit Distance Charge"
+                                                                            className="w-8 h-8 rounded-xl bg-blue-600/10 hover:bg-blue-600/20 text-blue-600 dark:text-blue-400 flex items-center justify-center transition"
                                                                         >
-                                                                            Confirm
+                                                                            <i className="fas fa-pen text-[11px]"></i>
                                                                         </button>
-                                                                    ) : (
-                                                                        <button
-                                                                            type="button"
-                                                                            disabled={isSaving}
-                                                                            onClick={() => setConfirmDeleteKey(delKey)}
-                                                                            className="w-8 h-8 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 disabled:opacity-45 text-rose-600 inline-flex items-center justify-center transition"
-                                                                            title="Delete Rule"
-                                                                        >
-                                                                            <i className="fa-solid fa-trash text-[11px]"></i>
-                                                                        </button>
-                                                                    )}
+                                                                        {confirmDeleteKey === delKey ? (
+                                                                            <button
+                                                                                type="button"
+                                                                                disabled={isSaving}
+                                                                                onClick={() => handleDeleteTier(shop.id, tier.id)}
+                                                                                className="min-h-[32px] px-2.5 py-1 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[10.5px] font-extrabold transition"
+                                                                            >
+                                                                                Confirm
+                                                                            </button>
+                                                                        ) : (
+                                                                            <button
+                                                                                type="button"
+                                                                                disabled={isSaving}
+                                                                                onClick={() => setConfirmDeleteKey(delKey)}
+                                                                                title="Delete Distance Charge"
+                                                                                className="w-8 h-8 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 flex items-center justify-center transition"
+                                                                            >
+                                                                                <i className="fas fa-trash-can text-[11px]"></i>
+                                                                            </button>
+                                                                        )}
+                                                                    </div>
                                                                 </td>
                                                             </tr>
                                                         );
                                                     })
                                                 )}
 
-                                                {highestDistance > 0 && (
-                                                    <tr className={dark ? 'bg-rose-950/25' : 'bg-rose-50/75'}>
-                                                        <td className="p-3 font-extrabold text-rose-600 dark:text-rose-400">{shop.name}</td>
-                                                        <td className="p-3 font-mono font-black text-rose-600 dark:text-rose-400">
-                                                            Out of Range &gt; {highestDistance.toLocaleString()} m ({(highestDistance / 1000).toFixed(2)} km)
+                                                {/* Automatic Out-of-Range Cutoff Row */}
+                                                {maxCutoffMeters > 0 && (
+                                                    <tr className={dark ? 'bg-rose-950/25 text-rose-300' : 'bg-rose-50/75 text-rose-800'}>
+                                                        <td className="p-3 font-mono font-bold">
+                                                            &gt; {khrFmt.format(maxCutoffMeters)} m ({(maxCutoffMeters / 1000).toFixed(2)} km)
                                                         </td>
-                                                        <td className="p-3 text-right">
-                                                            <span className="px-2.5 py-0.5 rounded-full text-[9.5px] font-black uppercase bg-rose-600 text-white">
-                                                                No Service
-                                                            </span>
+                                                        <td className="p-3 text-right font-black uppercase text-[11px] text-rose-600 dark:text-rose-400">
+                                                            No Service
                                                         </td>
-                                                        <td className="p-3 text-[11px] font-bold text-rose-600 dark:text-rose-400">
-                                                            Out of delivery service range
-                                                        </td>
-                                                        <td className="p-3 text-right text-[10.5px] font-bold opacity-60">
-                                                            Auto Cutoff
+                                                        <td colSpan="2" className="p-3 text-[11px] opacity-80">
+                                                            Automatic out-of-range cutoff (blocks delivery checkout)
                                                         </td>
                                                     </tr>
                                                 )}
@@ -7898,21 +7838,29 @@
                     </div>
                 </div>
 
-                {/* Add / Edit Distance Charge Rule Modal */}
+                {/* Add / Edit Distance Charge & Shop Pricing Rules Modal (Step 2B) */}
                 <ModalShell
                     open={isModalOpen}
                     onClose={() => { if (!isSaving) { setIsModalOpen(false); setEditingRow(null); } }}
                     dark={dark}
                     maxWidth="sm:max-w-md"
                 >
-                    <form onSubmit={handleSaveModal} className="space-y-4">
+                    <div className="space-y-4">
+                        {/* Dynamic Modal Header */}
                         <div className="flex items-center justify-between gap-2">
                             <h3 className="font-black text-base flex items-center gap-2">
-                                <i className="fa-solid fa-motorcycle text-emerald-500"></i>
-                                <span>{editingRow ? 'Edit Distance Charge' : 'Add Distance Charge'}</span>
+                                <i className={`fa-solid ${modalMode === 'rules' ? 'fa-sliders text-blue-500' : 'fa-motorcycle text-emerald-500'}`}></i>
+                                <span>
+                                    {modalMode === 'rules'
+                                        ? 'Shop Pricing Rules'
+                                        : editingRow
+                                            ? 'Edit Distance Charge'
+                                            : 'Add Distance Charge'}
+                                </span>
                             </h3>
                             <button
                                 type="button"
+                                disabled={isSaving}
                                 onClick={() => { setIsModalOpen(false); setEditingRow(null); }}
                                 className="w-8 h-8 rounded-xl bg-slate-500/10 flex items-center justify-center"
                             >
@@ -7920,82 +7868,724 @@
                             </button>
                         </div>
 
-                        <div className="space-y-3 text-xs">
-                            <div>
-                                <label className="block font-bold mb-1">Shop Branch *</label>
-                                <select
-                                    required
-                                    value={formData.shopId}
-                                    onChange={e => setFormData(d => ({ ...d, shopId: e.target.value }))}
-                                    className={inputClass(dark, 'w-full font-bold')}
+                        {/* 2-Tab Mode Switcher (hidden when editing a specific distance tier) */}
+                        {!editingRow && (
+                            <div className={`grid grid-cols-2 p-1 rounded-2xl border gap-1 ${
+                                dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-100 border-slate-200/90'
+                            }`}>
+                                <button
+                                    type="button"
+                                    disabled={isSaving}
+                                    onClick={() => {
+                                        if (rulesForm.shopId && rulesForm.shopId !== formData.shopId) {
+                                            setFormData(d => ({ ...d, shopId: rulesForm.shopId }));
+                                        }
+                                        setModalMode('tier');
+                                    }}
+                                    className={`min-h-[36px] px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition ${
+                                        modalMode === 'tier'
+                                            ? 'bg-emerald-600 text-white shadow-sm'
+                                            : dark ? 'text-slate-400 hover:text-slate-200' : 'text-slate-600 hover:text-slate-900'
+                                    }`}
                                 >
-                                    <option value="" disabled>Select Shop...</option>
-                                    {availableShops.map(s => (
-                                        <option key={s.id} value={s.id}>{s.name}</option>
-                                    ))}
-                                </select>
+                                    <i className="fa-solid fa-route text-[10px]"></i>
+                                    <span>Distance Rule (&lt;= m)</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={isSaving}
+                                    onClick={() => {
+                                        const targetId = formData.shopId || rulesForm.shopId || availableShops[0]?.id || '';
+                                        loadShopRulesIntoForm(targetId);
+                                        setModalMode('rules');
+                                    }}
+                                    className={`min-h-[36px] px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold inline-flex items-center justify-center gap-1.5 transition ${
+                                        modalMode === 'rules'
+                                            ? 'bg-blue-600 text-white shadow-sm'
+                                            : dark ? 'text-slate-400 hover:text-slate-200' : 'text-slate-600 hover:text-slate-900'
+                                    }`}
+                                >
+                                    <i className="fa-solid fa-sliders text-[10px]"></i>
+                                    <span>Pricing Rules</span>
+                                </button>
                             </div>
+                        )}
 
-                            <div>
-                                <label className="block font-bold mb-1">
-                                    Distance (&lt;= meters) * • <span className="opacity-65">{((Number(formData.distanceLessEqual) || 0) / 1000).toFixed(2)} km</span>
-                                </label>
-                                <input
-                                    type="number"
-                                    required
-                                    min="1"
-                                    step="1"
-                                    value={formData.distanceLessEqual}
-                                    onChange={e => setFormData(d => ({ ...d, distanceLessEqual: e.target.value }))}
-                                    className={inputClass(dark, 'w-full font-mono font-black')}
-                                />
-                            </div>
+                        {modalMode === 'tier' ? (
+                            <form onSubmit={handleSaveModal} className="space-y-4">
+                                <div className="space-y-3 text-xs">
+                                    <div>
+                                        <label className="block font-bold mb-1">Shop Branch *</label>
+                                        <select
+                                            required
+                                            value={formData.shopId}
+                                            onChange={e => setFormData(d => ({ ...d, shopId: e.target.value }))}
+                                            className={inputClass(dark, 'w-full font-bold')}
+                                        >
+                                            <option value="" disabled>Select Shop...</option>
+                                            {availableShops.map(s => (
+                                                <option key={s.id} value={s.id}>{s.name}</option>
+                                            ))}
+                                        </select>
+                                    </div>
 
-                            <div>
-                                <label className="block font-bold mb-1">Cost Charge (KHR) *</label>
-                                <input
-                                    type="number"
-                                    required
-                                    min="0"
-                                    step="100"
-                                    value={formData.costCharge}
-                                    onChange={e => setFormData(d => ({ ...d, costCharge: e.target.value }))}
-                                    className={inputClass(dark, 'w-full font-mono font-black text-amber-600 dark:text-amber-400')}
-                                />
-                            </div>
+                                    <div>
+                                        <label className="block font-bold mb-1">
+                                            Distance (&lt;= meters) * • <span className="opacity-65">{((Number(formData.distanceLessEqual) || 0) / 1000).toFixed(2)} km</span>
+                                        </label>
+                                        <input
+                                            type="number"
+                                            required
+                                            min="1"
+                                            step="1"
+                                            value={formData.distanceLessEqual}
+                                            onChange={e => setFormData(d => ({ ...d, distanceLessEqual: e.target.value }))}
+                                            className={inputClass(dark, 'w-full font-mono font-black')}
+                                        />
+                                    </div>
 
-                            <div>
-                                <label className="block font-bold mb-1">Note (Optional)</label>
-                                <input
-                                    type="text"
-                                    value={formData.note}
-                                    onChange={e => setFormData(d => ({ ...d, note: e.target.value }))}
-                                    placeholder="e.g., Near shop delivery"
-                                    className={inputClass(dark, 'w-full')}
-                                />
+                                    <div>
+                                        <label className="block font-bold mb-1">Cost Charge (KHR) *</label>
+                                        <input
+                                            type="number"
+                                            required
+                                            min="0"
+                                            step="100"
+                                            value={formData.costCharge}
+                                            onChange={e => setFormData(d => ({ ...d, costCharge: e.target.value }))}
+                                            className={inputClass(dark, 'w-full font-mono font-black text-amber-600 dark:text-amber-400')}
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <label className="block font-bold mb-1">Note (Optional)</label>
+                                        <input
+                                            type="text"
+                                            value={formData.note}
+                                            onChange={e => setFormData(d => ({ ...d, note: e.target.value }))}
+                                            placeholder="e.g., Near shop delivery"
+                                            className={inputClass(dark, 'w-full')}
+                                        />
+                                    </div>
+                                </div>
+
+                                <div className="flex justify-end gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                                    <button
+                                        type="button"
+                                        disabled={isSaving}
+                                        onClick={() => { setIsModalOpen(false); setEditingRow(null); }}
+                                        className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-500/15 text-xs font-bold"
+                                    >
+                                        Cancel
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={isSaving || !formData.shopId}
+                                        className="min-h-[40px] px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition"
+                                    >
+                                        <i className={`fas ${isSaving ? 'fa-spinner fa-spin' : 'fa-check'}`}></i>
+                                        <span>{editingRow ? 'Update Rule' : 'Save Rule'}</span>
+                                    </button>
+                                </div>
+                            </form>
+                        ) : (
+                            <form onSubmit={handleSaveRulesModal} className="space-y-4">
+                                <div className="space-y-3 text-xs">
+                                    <div>
+                                        <label className="block font-bold mb-1">Shop Branch *</label>
+                                        <select
+                                            required
+                                            value={rulesForm.shopId}
+                                            onChange={e => loadShopRulesIntoForm(e.target.value)}
+                                            className={inputClass(dark, 'w-full font-bold')}
+                                        >
+                                            <option value="" disabled>Select Shop...</option>
+                                            {availableShops.map(s => (
+                                                <option key={s.id} value={s.id}>{s.name}</option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    <div>
+                                        <label className="block font-bold mb-1">Pricing Method</label>
+                                        <select
+                                            value={rulesForm.pricingMethod}
+                                            onChange={e => setRulesForm(r => ({ ...r, pricingMethod: e.target.value }))}
+                                            className={inputClass(dark, 'w-full font-bold')}
+                                        >
+                                            <option value="TIER_BRACKET">Brackets (&lt;= m)</option>
+                                            <option value="BASE_PLUS_KM">Formula (Base + KM)</option>
+                                            <option value="FIXED">Fixed Fee</option>
+                                        </select>
+                                    </div>
+
+                                    <label className={`p-3 rounded-2xl border flex items-center justify-between gap-2 cursor-pointer select-none ${
+                                        rulesForm.freeDeliveryPromo
+                                            ? dark ? 'bg-emerald-950/35 border-emerald-500/45 text-emerald-200' : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                                            : dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'
+                                    }`}>
+                                        <div className="min-w-0">
+                                            <div className="font-extrabold">Free Delivery Promo</div>
+                                            <div className="text-[10.5px] opacity-70">Waive delivery fee for all in-range orders</div>
+                                        </div>
+                                        <input
+                                            type="checkbox"
+                                            checked={Boolean(rulesForm.freeDeliveryPromo)}
+                                            onChange={e => setRulesForm(r => ({ ...r, freeDeliveryPromo: e.target.checked }))}
+                                            className="w-4 h-4 rounded accent-emerald-600 shrink-0"
+                                        />
+                                    </label>
+
+                                    {(rulesForm.pricingMethod === 'BASE_PLUS_KM' || rulesForm.pricingMethod === 'FIXED') && (
+                                        <div className={`grid ${rulesForm.pricingMethod === 'BASE_PLUS_KM' ? 'grid-cols-2' : 'grid-cols-1'} gap-2.5`}>
+                                            <div>
+                                                <label className="block font-bold mb-1">
+                                                    {rulesForm.pricingMethod === 'FIXED' ? 'Fixed Fee (៛)' : 'Base Fee (៛)'}
+                                                </label>
+                                                <input
+                                                    type="number"
+                                                    min="0"
+                                                    step="100"
+                                                    value={rulesForm.baseFee}
+                                                    onChange={e => setRulesForm(r => ({ ...r, baseFee: e.target.value }))}
+                                                    className={inputClass(dark, 'w-full font-mono font-black')}
+                                                />
+                                            </div>
+                                            {rulesForm.pricingMethod === 'BASE_PLUS_KM' && (
+                                                <div>
+                                                    <label className="block font-bold mb-1">Rate / KM (៛)</label>
+                                                    <input
+                                                        type="number"
+                                                        min="0"
+                                                        step="100"
+                                                        value={rulesForm.ratePerKm}
+                                                        onChange={e => setRulesForm(r => ({ ...r, ratePerKm: e.target.value }))}
+                                                        className={inputClass(dark, 'w-full font-mono font-black')}
+                                                    />
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+
+                                    <div className="grid grid-cols-2 gap-2.5">
+                                        <div>
+                                            <label className="block font-bold mb-1">Free Min Order (៛)</label>
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                step="500"
+                                                value={rulesForm.freeDeliveryMinOrder}
+                                                onChange={e => setRulesForm(r => ({ ...r, freeDeliveryMinOrder: e.target.value }))}
+                                                placeholder="0 = Off"
+                                                className={inputClass(dark, 'w-full font-mono font-bold')}
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block font-bold mb-1">Special Surcharge (៛)</label>
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                step="100"
+                                                value={rulesForm.specialSurcharge}
+                                                onChange={e => setRulesForm(r => ({ ...r, specialSurcharge: e.target.value }))}
+                                                placeholder="0 = None"
+                                                className={inputClass(dark, 'w-full font-mono font-bold')}
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div>
+                                        <label className="block font-bold mb-1">
+                                            Max Range Cutoff (meters) • <span className="opacity-65">{Number(rulesForm.maxDeliveryDistanceMeters) > 0 ? `${(Number(rulesForm.maxDeliveryDistanceMeters) / 1000).toFixed(2)} km` : 'Auto from highest bracket'}</span>
+                                        </label>
+                                        <input
+                                            type="number"
+                                            min="0"
+                                            step="100"
+                                            value={rulesForm.maxDeliveryDistanceMeters}
+                                            onChange={e => setRulesForm(r => ({ ...r, maxDeliveryDistanceMeters: e.target.value }))}
+                                            placeholder="0 = Auto"
+                                            className={inputClass(dark, 'w-full font-mono font-bold')}
+                                        />
+                                    </div>
+                                </div>
+
+                                <div className="flex justify-end gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                                    <button
+                                        type="button"
+                                        disabled={isSaving}
+                                        onClick={() => { setIsModalOpen(false); setEditingRow(null); }}
+                                        className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-500/15 text-xs font-bold"
+                                    >
+                                        Cancel
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={isSaving || !rulesForm.shopId}
+                                        className="min-h-[40px] px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition"
+                                    >
+                                        <i className={`fas ${isSaving ? 'fa-spinner fa-spin' : 'fa-check'}`}></i>
+                                        <span>Save Pricing Rules</span>
+                                    </button>
+                                </div>
+                            </form>
+                        )}
+                    </div>
+                </ModalShell>
+            </div>
+        );
+    });
+
+    // Phase 2A: Mobile-First POS Back Office Launchpad Home Screen (Utility Bar + Role-Aware App Grid)
+    const BackOfficeLaunchpad = memo(({
+        dark,
+        appName,
+        employeeProfile,
+        activeShop,
+        statusBadgeMeta = { text: 'Live Connected', dot: 'bg-emerald-400' },
+        syncWatchdogStatus = 'live',
+        greetingMeta = { label: 'Welcome', icon: 'fa-sun', iconColor: 'text-amber-400' },
+        pendingOrdersCount = 0,
+        activeReservationsCount = 0,
+        expiredReservationsCount = 0,
+        syncedOrdersCount = 0,
+        syncedTotalKHR = 0,
+        b2cCatalogCount = 0,
+        b2cOnlineShopsCount = 0,
+        bannersCount = 0,
+        auditLogsCount = 0,
+        onToggleDark,
+        onLaunchApp,
+        onReleaseExpired,
+        onReturnToStore,
+        onSignOut
+    }) => {
+        const isAdmin = isAdminRole(employeeProfile);
+        const isManagerOrAdmin = isManagerOrAdminRole(employeeProfile);
+        const roleLabel = employeeProfile?.role || 'Staff';
+        const staffName = employeeProfile?.name || employeeProfile?.email || 'POS Staff';
+        const statusTone = statusBadgeMeta?.dot?.includes('rose') || syncWatchdogStatus === 'offline' || syncWatchdogStatus === 'permission'
+            ? (dark ? 'bg-rose-500/15 border-rose-500/35 text-rose-300' : 'bg-rose-50 border-rose-200 text-rose-700')
+            : statusBadgeMeta?.dot?.includes('amber') || syncWatchdogStatus === 'timeout'
+                ? (dark ? 'bg-amber-500/15 border-amber-500/35 text-amber-300' : 'bg-amber-50 border-amber-200 text-amber-700')
+                : statusBadgeMeta?.dot?.includes('sky') || syncWatchdogStatus === 'fetching' || syncWatchdogStatus === 'slow'
+                    ? (dark ? 'bg-sky-500/15 border-sky-500/35 text-sky-300' : 'bg-sky-50 border-sky-200 text-sky-700')
+                    : (dark ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300' : 'bg-emerald-50 border-emerald-200 text-emerald-700');
+
+        const appTiles = useMemo(() => {
+            const list = [
+                {
+                    id: 'tile_queue',
+                    tab: 'queue',
+                    scrollId: '',
+                    label: 'Active Queue',
+                    subtitle: 'Live orders & dispatch',
+                    icon: 'fa-bell-concierge',
+                    gradient: 'from-blue-500 to-indigo-600',
+                    shadow: 'shadow-blue-600/25',
+                    badge: pendingOrdersCount > 0 ? pendingOrdersCount : null,
+                    badgeUrgent: pendingOrdersCount > 0
+                },
+                {
+                    id: 'tile_holds',
+                    tab: 'holds',
+                    scrollId: '',
+                    label: 'Stock Holds',
+                    subtitle: 'Reserved items',
+                    icon: 'fa-lock',
+                    gradient: 'from-amber-500 to-orange-600',
+                    shadow: 'shadow-amber-500/25',
+                    badge: activeReservationsCount > 0 ? activeReservationsCount : null,
+                    badgeUrgent: expiredReservationsCount > 0
+                },
+                {
+                    id: 'tile_reports',
+                    tab: 'reports',
+                    scrollId: '',
+                    label: 'Order Report',
+                    subtitle: 'Synced POS sales',
+                    icon: 'fa-file-invoice-dollar',
+                    gradient: 'from-emerald-500 to-teal-600',
+                    shadow: 'shadow-emerald-600/25',
+                    badge: syncedOrdersCount > 0 ? syncedOrdersCount : null,
+                    badgeUrgent: false
+                },
+                {
+                    id: 'tile_catalog',
+                    tab: 'catalog',
+                    scrollId: '',
+                    label: 'Catalog',
+                    subtitle: 'Products & stock',
+                    icon: 'fa-boxes-stacked',
+                    gradient: 'from-violet-500 to-purple-600',
+                    shadow: 'shadow-violet-600/25',
+                    badge: b2cCatalogCount > 0 ? b2cCatalogCount : null,
+                    badgeUrgent: false
+                }
+            ];
+
+            if (isManagerOrAdmin) {
+                list.push(
+                    {
+                        id: 'tile_delivery',
+                        tab: 'delivery',
+                        scrollId: '',
+                        label: 'Delivery Fees',
+                        subtitle: 'Zones & distance',
+                        icon: 'fa-motorcycle',
+                        gradient: 'from-teal-500 to-emerald-600',
+                        shadow: 'shadow-teal-600/25',
+                        badge: null,
+                        badgeUrgent: false
+                    },
+                    {
+                        id: 'tile_banners',
+                        tab: 'banners',
+                        scrollId: '',
+                        label: 'Banner Studio',
+                        subtitle: 'Hero promos',
+                        icon: 'fa-image',
+                        gradient: 'from-rose-500 to-orange-500',
+                        shadow: 'shadow-rose-500/25',
+                        badge: bannersCount > 0 ? bannersCount : null,
+                        badgeUrgent: false
+                    }
+                );
+            }
+
+            if (isAdmin) {
+                list.push(
+                    {
+                        id: 'tile_shops',
+                        tab: 'shops',
+                        scrollId: '',
+                        label: 'Partner Shops',
+                        subtitle: 'Branch B2C rules',
+                        icon: 'fa-store',
+                        gradient: 'from-sky-500 to-blue-600',
+                        shadow: 'shadow-sky-500/25',
+                        badge: b2cOnlineShopsCount > 0 ? b2cOnlineShopsCount : null,
+                        badgeUrgent: false
+                    },
+                    {
+                        id: 'tile_identity',
+                        tab: 'identity',
+                        scrollId: '',
+                        label: 'App Identity',
+                        subtitle: 'Brand & PWA name',
+                        icon: 'fa-signature',
+                        gradient: 'from-indigo-500 to-slate-700',
+                        shadow: 'shadow-indigo-600/25',
+                        badge: null,
+                        badgeUrgent: false
+                    }
+                );
+            }
+
+            list.push({
+                id: 'tile_audit',
+                tab: 'audit',
+                scrollId: '',
+                label: 'Audit Logs',
+                subtitle: 'Staff activity trail',
+                icon: 'fa-clock-rotate-left',
+                gradient: 'from-slate-600 to-slate-800',
+                shadow: 'shadow-slate-700/25',
+                badge: auditLogsCount > 0 ? auditLogsCount : null,
+                badgeUrgent: false
+            });
+
+            return list;
+        }, [
+            isAdmin,
+            isManagerOrAdmin,
+            pendingOrdersCount,
+            activeReservationsCount,
+            expiredReservationsCount,
+            syncedOrdersCount,
+            b2cCatalogCount,
+            bannersCount,
+            b2cOnlineShopsCount,
+            auditLogsCount
+        ]);
+
+        return (
+            <div className="max-w-4xl mx-auto space-y-5 animate-fade-up">
+                {/* Staff Launchpad Hero Card */}
+                <div className={`p-4 sm:p-5 rounded-3xl border shadow-sm space-y-4 ${
+                    dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
+                }`}>
+                    {/* Launchpad Utility Top Bar: BrandLogo + Greeting + Live Status + 1-Tap Theme Toggle */}
+                    <div className={`flex items-center justify-between gap-2 pb-3 border-b ${
+                        dark ? 'border-slate-800' : 'border-slate-100'
+                    }`}>
+                        <div className="flex items-center gap-2.5 min-w-0">
+                            <BrandLogo
+                                sizeClass="w-9 h-9 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl"
+                                fallbackIcon={`${greetingMeta?.icon || 'fa-store'} ${greetingMeta?.iconColor || 'text-blue-500'} text-sm`}
+                                fallbackClass={dark ? 'bg-slate-800 text-blue-400' : 'bg-blue-600/10 text-blue-600'}
+                                alt={appName || 'Store Logo'}
+                                borderClass={dark ? 'border border-slate-700 shadow-sm' : 'border border-slate-200 shadow-sm'}
+                            />
+                            <div className="min-w-0">
+                                <div className="text-[10.5px] sm:text-[11px] font-bold opacity-65 leading-tight truncate flex items-center gap-1">
+                                    <i className={`fas ${greetingMeta?.icon || 'fa-sun'} text-[9.5px] ${dark ? 'text-amber-300' : 'text-amber-500'}`}></i>
+                                    <span>{greetingMeta?.label || 'Welcome'}</span>
+                                </div>
+                                <div className="text-xs sm:text-sm font-black tracking-tight leading-tight truncate">
+                                    {appName}
+                                </div>
                             </div>
                         </div>
 
-                        <div className="flex justify-end gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                            <span
+                                title={`Connection Status: ${statusBadgeMeta?.text || 'Live Connected'}`}
+                                aria-label={`Connection Status: ${statusBadgeMeta?.text || 'Live Connected'}`}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[10px] font-black uppercase tracking-wide ${statusTone}`}
+                            >
+                                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusBadgeMeta?.dot || 'bg-emerald-400'}`}></span>
+                                <span className="truncate max-w-[92px] sm:max-w-none">{statusBadgeMeta?.text || 'Live'}</span>
+                            </span>
+
                             <button
                                 type="button"
-                                disabled={isSaving}
-                                onClick={() => { setIsModalOpen(false); setEditingRow(null); }}
-                                className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-500/15 text-xs font-bold"
+                                onClick={onToggleDark}
+                                aria-label={dark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                                title={dark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                                className={`min-h-[38px] min-w-[38px] rounded-xl border flex items-center justify-center touch-manipulation transition active:scale-95 ${
+                                    dark
+                                        ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-amber-300'
+                                        : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-indigo-600'
+                                }`}
                             >
-                                Cancel
-                            </button>
-                            <button
-                                type="submit"
-                                disabled={isSaving || !formData.shopId}
-                                className="min-h-[40px] px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition"
-                            >
-                                <i className={`fas ${isSaving ? 'fa-spinner fa-spin' : 'fa-check'}`}></i>
-                                <span>{isSaving ? 'Saving...' : editingRow ? 'Update Rule' : 'Save Rule'}</span>
+                                <i className={`fas ${dark ? 'fa-sun' : 'fa-moon'} text-xs sm:text-sm`}></i>
                             </button>
                         </div>
-                    </form>
-                </ModalShell>
+                    </div>
+
+                    {/* Staff Profile & Branch Row */}
+                    <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-700 text-white font-black text-base flex items-center justify-center shadow-md shadow-blue-600/20 shrink-0">
+                                {staffName.trim().charAt(0).toUpperCase() || 'S'}
+                            </div>
+                            <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                    <h2 className="font-black text-sm sm:text-base tracking-tight truncate">{staffName}</h2>
+                                    <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase ${
+                                        isAdmin
+                                            ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                                            : 'bg-blue-500/15 text-blue-600 dark:text-blue-300'
+                                    }`}>
+                                        {roleLabel}
+                                    </span>
+                                </div>
+                                <div className="text-[11px] opacity-65 truncate mt-0.5">
+                                    <i className="fas fa-table-cells-large text-blue-500 mr-1 text-[10px]"></i>
+                                    Back Office Launchpad{activeShop?.name ? ` • ${activeShop.name}` : ''}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Live Mini Telemetry Strip */}
+                    <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                        <button
+                            type="button"
+                            onClick={() => onLaunchApp && onLaunchApp('queue', '')}
+                            className={`min-h-[76px] p-2.5 sm:p-3.5 rounded-2xl border text-left flex flex-col justify-between gap-1.5 touch-manipulation transition active:scale-[0.97] ${
+                                pendingOrdersCount > 0
+                                    ? dark
+                                        ? 'bg-blue-950/35 border-blue-500/45 hover:border-blue-400'
+                                        : 'bg-blue-50/85 border-blue-200 hover:border-blue-400'
+                                    : dark
+                                        ? 'bg-slate-950/75 border-slate-800 hover:border-blue-500/50'
+                                        : 'bg-slate-50 border-slate-200/80 hover:border-blue-300'
+                            }`}
+                        >
+                            <div className="flex items-center justify-between gap-1">
+                                <span className="w-6 h-6 rounded-lg bg-blue-600/15 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                                    <i className="fas fa-bell-concierge text-[10px]"></i>
+                                </span>
+                                {pendingOrdersCount > 0 && (
+                                    <span className="relative flex h-2 w-2 shrink-0" aria-hidden="true">
+                                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
+                                        <span className="relative inline-flex rounded-full h-2 w-2 bg-blue-500"></span>
+                                    </span>
+                                )}
+                            </div>
+                            <div className="min-w-0">
+                                <div className="text-[10px] sm:text-[11px] font-bold opacity-70 truncate">Active Queue</div>
+                                <div className="text-base sm:text-xl font-black text-blue-600 dark:text-blue-400 tabular-nums leading-tight mt-0.5">
+                                    {pendingOrdersCount}
+                                </div>
+                            </div>
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={() => onLaunchApp && onLaunchApp('reports', '')}
+                            className={`min-h-[76px] p-2.5 sm:p-3.5 rounded-2xl border text-left flex flex-col justify-between gap-1.5 touch-manipulation transition active:scale-[0.97] ${
+                                dark
+                                    ? 'bg-slate-950/75 border-slate-800 hover:border-emerald-500/50'
+                                    : 'bg-slate-50 border-slate-200/80 hover:border-emerald-300'
+                            }`}
+                        >
+                            <div className="flex items-center justify-between gap-1">
+                                <span className="w-6 h-6 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                                    <i className="fas fa-file-invoice-dollar text-[10px]"></i>
+                                </span>
+                                {syncedOrdersCount > 0 && (
+                                    <span className="text-[9.5px] font-black text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0">
+                                        {syncedOrdersCount}
+                                    </span>
+                                )}
+                            </div>
+                            <div className="min-w-0">
+                                <div className="text-[10px] sm:text-[11px] font-bold opacity-70 truncate">Synced Sales</div>
+                                <div className="text-xs sm:text-base font-black text-emerald-600 dark:text-emerald-400 tabular-nums truncate leading-tight mt-1">
+                                    {formatKHR(syncedTotalKHR)}
+                                </div>
+                            </div>
+                        </button>
+
+                        <button
+                            type="button"
+                            onClick={() => onLaunchApp && onLaunchApp('holds', '')}
+                            className={`min-h-[76px] p-2.5 sm:p-3.5 rounded-2xl border text-left flex flex-col justify-between gap-1.5 touch-manipulation transition active:scale-[0.97] ${
+                                expiredReservationsCount > 0
+                                    ? dark
+                                        ? 'bg-amber-950/40 border-amber-500/50 hover:border-amber-400'
+                                        : 'bg-amber-50 border-amber-300 hover:border-amber-400'
+                                    : dark
+                                        ? 'bg-slate-950/75 border-slate-800 hover:border-amber-500/50'
+                                        : 'bg-slate-50 border-slate-200/80 hover:border-amber-300'
+                            }`}
+                        >
+                            <div className="flex items-center justify-between gap-1">
+                                <span className="w-6 h-6 rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                                    <i className="fas fa-lock text-[10px]"></i>
+                                </span>
+                                {expiredReservationsCount > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[8.5px] font-black uppercase leading-none shrink-0">
+                                        {expiredReservationsCount} Exp
+                                    </span>
+                                )}
+                            </div>
+                            <div className="min-w-0">
+                                <div className="text-[10px] sm:text-[11px] font-bold opacity-70 truncate">Stock Holds</div>
+                                <div className="text-base sm:text-xl font-black text-amber-600 dark:text-amber-400 tabular-nums leading-tight mt-0.5">
+                                    {activeReservationsCount}
+                                </div>
+                            </div>
+                        </button>
+                    </div>
+                </div>
+
+                {/* Mobile Launchpad App Grid */}
+                <div className={`p-3.5 sm:p-6 rounded-3xl border shadow-sm space-y-3.5 sm:space-y-4 ${
+                    dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
+                }`}>
+                    <div className="flex items-center justify-between gap-2 px-1">
+                        <span className="text-[11px] font-black uppercase tracking-wider opacity-65 flex items-center gap-1.5">
+                            <i className="fas fa-bolt text-blue-500"></i>
+                            <span>Back Office Apps</span>
+                        </span>
+                        <span className="text-[10.5px] font-bold opacity-55 tabular-nums">
+                            {appTiles.length} Modules
+                        </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5 sm:gap-4">
+                        {appTiles.map(tile => (
+                            <button
+                                key={tile.id}
+                                type="button"
+                                onClick={() => onLaunchApp && onLaunchApp(tile.tab, tile.scrollId)}
+                                className={`group min-h-[106px] sm:min-h-[124px] p-2.5 sm:p-4 rounded-2xl sm:rounded-3xl border flex flex-col items-center justify-center text-center gap-2 touch-manipulation transition-all duration-150 hover:-translate-y-0.5 active:scale-95 ${
+                                    dark
+                                        ? 'bg-slate-950/65 hover:bg-slate-800/80 border-slate-800 hover:border-slate-700'
+                                        : 'bg-slate-50/75 hover:bg-blue-50/55 border-slate-200/80 hover:border-blue-300'
+                                }`}
+                            >
+                                <div className="relative pt-0.5 px-1">
+                                    <div className={`w-14 h-14 sm:w-16 sm:h-16 rounded-[20px] bg-gradient-to-br ${tile.gradient} text-white flex items-center justify-center shadow-lg ${tile.shadow} group-hover:scale-105 transition-transform`}>
+                                        <i className={`fas ${tile.icon} text-xl sm:text-2xl`}></i>
+                                    </div>
+                                    {tile.badge !== null && (
+                                        <span className={`absolute -top-1 -right-1 min-w-[22px] h-[22px] px-1.5 rounded-full text-[10px] font-black tabular-nums flex items-center justify-center shadow-md ring-2 ${
+                                            dark ? 'ring-slate-950' : 'ring-white'
+                                        } ${
+                                            tile.badgeUrgent
+                                                ? 'bg-rose-600 text-white'
+                                                : 'bg-slate-900 text-white dark:bg-blue-600'
+                                        }`}>
+                                            {tile.badge > 99 ? '99+' : tile.badge}
+                                        </span>
+                                    )}
+                                </div>
+                                <div className="min-w-0 w-full space-y-0.5">
+                                    <div className="text-[11px] sm:text-xs font-extrabold leading-tight truncate">
+                                        {tile.label}
+                                    </div>
+                                    <div className="hidden sm:block text-[10px] opacity-60 truncate">
+                                        {tile.subtitle}
+                                    </div>
+                                </div>
+                            </button>
+                        ))}
+                    </div>
+                </div>
+
+                {/* Quick Operations Bar (Phase 2C: Mobile One-Thumb Ergonomics) */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                    <button
+                        type="button"
+                        onClick={onReleaseExpired}
+                        className={`col-span-2 sm:col-span-1 min-h-[48px] px-4 py-2.5 rounded-2xl border text-xs font-extrabold flex items-center justify-center gap-2 touch-manipulation transition active:scale-[0.97] ${
+                            expiredReservationsCount > 0
+                                ? 'bg-amber-500 hover:bg-amber-600 border-amber-500 text-white shadow-md shadow-amber-500/20'
+                                : dark
+                                    ? 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-amber-300'
+                                    : 'bg-white hover:bg-amber-50 border-slate-200 text-amber-700 shadow-2xs'
+                        }`}
+                    >
+                        <i className="fas fa-clock-rotate-left text-xs shrink-0"></i>
+                        <span className="truncate">
+                            {expiredReservationsCount > 0 ? 'Release Expired Holds' : 'Release Expired Holds'}
+                        </span>
+                        {expiredReservationsCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-full bg-white/25 text-white text-[10px] font-black tabular-nums leading-none shrink-0">
+                                {expiredReservationsCount}
+                            </span>
+                        )}
+                    </button>
+                    <button
+                        type="button"
+                        onClick={onReturnToStore}
+                        className={`min-h-[48px] px-3.5 py-2.5 rounded-2xl border text-xs font-extrabold flex items-center justify-center gap-2 touch-manipulation transition active:scale-[0.97] ${
+                            dark
+                                ? 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-blue-300'
+                                : 'bg-white hover:bg-blue-50 border-slate-200 text-blue-700 shadow-2xs'
+                        }`}
+                    >
+                        <i className="fas fa-store text-xs shrink-0"></i>
+                        <span className="truncate">Front Store</span>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={onSignOut}
+                        className={`min-h-[48px] px-3.5 py-2.5 rounded-2xl border text-xs font-extrabold flex items-center justify-center gap-2 touch-manipulation transition active:scale-[0.97] ${
+                            dark
+                                ? 'bg-rose-950/35 hover:bg-rose-950/60 border-rose-500/35 text-rose-300'
+                                : 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700 shadow-2xs'
+                        }`}
+                    >
+                        <i className="fas fa-right-from-bracket text-xs shrink-0"></i>
+                        <span className="truncate">Sign Out</span>
+                    </button>
+                </div>
             </div>
         );
     });
@@ -13554,7 +14144,7 @@
     function SolarisB2CApp() {
         // --- Core UI & Navigation ---
         const [activeView, setActiveView] = useState('store'); // 'store' | 'orders' | 'pos_queue'
-        const [posTab, setPosTab] = useState('queue'); // 'queue' | 'catalog' | 'config' | 'audit'
+        const [posTab, setPosTab] = useState('launchpad'); // 'launchpad' | 'queue' | 'catalog' | 'config' | 'audit'
         const [queueStatusFilter, setQueueStatusFilter] = useState('all'); // 'all' | 'submitted' | 'preparing' | 'ready_or_dispatch' | 'closed'
         const [queueSearch, setQueueSearch] = useState('');
         const [syncedReportSearch, setSyncedReportSearch] = useState('');
@@ -14073,7 +14663,7 @@
                     setEmployeeProfile(profile);
                     setAuthMode('employee');
                     if (!isManagerOrAdminRole(profile)) {
-                        setPosTab(prev => (prev === 'config' ? 'queue' : prev));
+                        setPosTab(prev => (prev === 'config' ? 'launchpad' : prev));
                     }
                 } finally {
                     if (active) setStaffSessionHydrating(false);
@@ -14428,7 +15018,7 @@
         }, [isDbReady, frontStoreAuthKey, syncRetryNonce, isStorefrontStreamPaused]);
 
         // [ANCHOR: BACKOFFICE_TAB_SCOPED_LAZY_SYNC — Phase 2: Eliminate Stream Starvation on Active Queue]
-        const needFullPosShops = isDbReady && isEmployeeMode && Boolean(employeeProfile) && activeView === 'pos_queue' && (posTab === 'config' || posTab === 'catalog');
+        const needFullPosShops = isDbReady && isEmployeeMode && Boolean(employeeProfile) && activeView === 'pos_queue' && (posTab === 'config' || posTab === 'catalog' || posTab === 'shops' || posTab === 'delivery');
         useEffect(() => {
             if (!needFullPosShops) return;
             let cancelled = false;
@@ -14483,7 +15073,7 @@
             };
         }, [needFullPosProducts]);
 
-        const needDeliveryZones = checkoutForm.fulfilmentType === 'delivery' || showCheckoutModal || showShopModal || (activeView === 'pos_queue' && posTab === 'config');
+        const needDeliveryZones = checkoutForm.fulfilmentType === 'delivery' || showCheckoutModal || showShopModal || (activeView === 'pos_queue' && (posTab === 'config' || posTab === 'delivery'));
         useEffect(() => {
             if (!needDeliveryZones || !isDbReady || (!frontStoreReady && !isEmployeeMode)) return;
             const unsub = b2cDb.collection('b2c_delivery_zones').onSnapshot(snap => {
@@ -16722,7 +17312,7 @@
                 setAuthUser(signedUser);
                 setEmployeeProfile(profile);
                 setAuthMode('employee');
-                setPosTab('queue');
+                setPosTab('launchpad');
                 setLoginPassword('');
                 setLoginError('');
                 setShowStaffLoginModal(false);
@@ -16743,7 +17333,7 @@
             setEmployeeProfile(null);
             setStaffSessionHydrating(false);
             setAuthMode(b2cDb ? 'public' : 'none');
-            setPosTab('queue');
+            setPosTab('launchpad');
             setAuditLogs([]);
             setLoginError('');
             setLoginPassword('');
@@ -17276,6 +17866,20 @@
             });
         }, []);
 
+        const handleOpenLaunchpadApp = useCallback((targetTab, scrollTargetId = '') => {
+            setPosTab(targetTab || 'launchpad');
+            if (scrollTargetId) {
+                setTimeout(() => {
+                    try {
+                        const el = document.getElementById(scrollTargetId);
+                        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    } catch (e) {}
+                }, 120);
+            } else {
+                try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) {}
+            }
+        }, []);
+
         // =====================================================================
         // 5.4 RENDER
         // =====================================================================
@@ -17286,12 +17890,19 @@
         const bannerIcon = currentBanner?.icon || 'fa-bolt';
         const isStorefront = activeView === 'store';
         const isPosLoggedIn = activeView === 'pos_queue' && authMode === 'employee' && Boolean(employeeProfile);
-        const posNavTabs = isPosLoggedIn ? [
-            { id: 'queue', label: 'Active Queue', icon: 'fa-list-check', count: orders.length },
-            { id: 'catalog', label: 'Catalog', icon: 'fa-boxes-stacked', count: b2cCatalogCount },
-            ...(isManagerOrAdminRole(employeeProfile) ? [{ id: 'config', label: isAdminRole(employeeProfile) ? 'Banners & Shops' : 'Banners & Zones', icon: 'fa-sliders', count: null }] : []),
-            { id: 'audit', label: 'Audit Logs', icon: 'fa-clock-rotate-left', count: auditLogs.length }
-        ] : [];
+        const posAppTitles = {
+            launchpad: 'Launchpad',
+            queue: 'Active Queue',
+            holds: 'Stock Holds',
+            reports: 'B2C Order Report',
+            catalog: 'Catalog',
+            delivery: 'Delivery Fees',
+            banners: 'Banner Studio',
+            shops: 'Partner Shops',
+            identity: 'App Identity',
+            config: isAdminRole(employeeProfile) ? 'Banners & Shops' : 'Banners & Zones',
+            audit: 'Audit Logs'
+        };
 
         return (
             <div className={`min-h-screen flex flex-col transition-colors ${dark ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
@@ -17300,7 +17911,8 @@
 
                 <ToastStack toasts={toasts} dark={dark} />
 
-                {/* UNIFIED BANNER HEADER (Aligned with Main Content across Mobile, Tablet & Desktop) */}
+                {/* UNIFIED BANNER HEADER (Hidden in POS Back Office once staff sign in) */}
+                {!isPosLoggedIn && (
                 <header className="relative z-40 w-full max-w-[1440px] mx-auto px-3 sm:px-6 pt-safe-header">
                     <div className="relative overflow-visible rounded-2xl sm:rounded-3xl text-white shadow-lg transition-all px-4 py-3.5 sm:px-6 sm:py-4 lg:px-7">
                         {/* Clipped Gradient Background Layer (allows right-hand Partner Cop. dropdown to overflow cleanly) */}
@@ -17308,13 +17920,9 @@
                             aria-hidden="true"
                             className={`pointer-events-none absolute inset-0 rounded-2xl sm:rounded-3xl overflow-hidden bg-gradient-to-br ${currentBanner?.gradient || BANNER_GRADIENT_PRESETS[0].gradient}`}
                         ></div>
-                        <div className={`relative z-20 gap-2.5 sm:gap-3 ${
-                            isPosLoggedIn
-                                ? 'flex flex-col lg:flex-row lg:items-center lg:justify-between lg:gap-5'
-                                : 'grid grid-cols-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] items-center lg:gap-4'
-                        }`}>
-                            {/* Section 1 (Left): Brand Logo (Clickable to return to Front Store when in Back Office / Orders) */}
-                            <div className={`flex items-center justify-start gap-2.5 w-full min-w-0 ${isPosLoggedIn ? 'lg:w-auto lg:shrink-0' : 'order-1'}`}>
+                        <div className="relative z-20 gap-2.5 sm:gap-3 grid grid-cols-[minmax(0,1fr)_auto] lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)] items-center lg:gap-4">
+                            {/* Section 1 (Left): Brand Logo (Clickable to return to Front Store when in Orders / Staff Login) */}
+                            <div className="order-1 flex items-center justify-start gap-2.5 w-full min-w-0">
                                 {!isStorefront ? (
                                     <button
                                         type="button"
@@ -17398,94 +18006,50 @@
                                 )}
                             </div>
 
-                            {/* Section 2 (Middle): POS Tabs OR Centered Badge Text + Banner Headline + Subtitle (Existing) */}
-                            {isPosLoggedIn ? (
-                                <div className="w-full lg:w-auto lg:flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-t border-white/15 pt-2.5 lg:border-t-0 lg:pt-0 lg:pl-5 lg:border-l lg:border-white/15">
-                                    {posNavTabs.map(tab => (
-                                        <button
-                                            key={tab.id}
-                                            type="button"
-                                            onClick={() => setPosTab(tab.id)}
-                                            className={`inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition shrink-0 ${
-                                                posTab === tab.id
-                                                    ? 'bg-white text-slate-900 shadow-sm'
-                                                    : 'bg-white/10 hover:bg-white/20 text-white border border-white/15'
-                                            }`}
-                                        >
-                                            <i className={`fas ${tab.icon} text-[11px]`}></i>
-                                            <span>{tab.label}</span>
-                                            {tab.count !== null && (
-                                                <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
-                                                    posTab === tab.id ? 'bg-blue-600 text-white' : 'bg-white/20 text-white'
-                                                }`}>
-                                                    {tab.count}
-                                                </span>
+                            {/* Section 2 (Middle): Centered Badge Text + Banner Headline + Subtitle */}
+                            <div className="col-span-2 order-3 lg:col-span-1 lg:order-2 w-full min-w-0 border-t border-white/15 pt-2.5 lg:border-t-0 lg:pt-0 lg:px-4 flex flex-col items-center justify-center text-center space-y-1">
+                                {currentBanner ? (
+                                    <>
+                                        {currentBanner.badge && (
+                                            <span
+                                                className="inline-flex items-center justify-center gap-1 px-2.5 py-0.5 rounded-full bg-white/15 backdrop-blur border text-[9.5px] sm:text-[10px] font-black tracking-wider uppercase shrink-0"
+                                                style={{ color: bannerTextColor, borderColor: `${bannerAccentColor}66` }}
+                                            >
+                                                <i className={`fas ${bannerIcon} text-[9px]`} style={{ color: bannerAccentColor }}></i>
+                                                <span>{currentBanner.badge}</span>
+                                            </span>
+                                        )}
+                                        <div className="w-full max-w-2xl mx-auto space-y-0.5 min-w-0">
+                                            <h1 className={`${bannerSizeCfg.titleClass} font-black tracking-tight leading-snug break-words text-center`} style={{ color: bannerTextColor }}>
+                                                {currentBanner.title}
+                                            </h1>
+                                            {currentBanner.subtitle && (
+                                                <p className={`${bannerSizeCfg.subClass} leading-snug sm:leading-relaxed line-clamp-2 opacity-90 text-center`} style={{ color: bannerTextColor }}>
+                                                    {currentBanner.subtitle}
+                                                </p>
                                             )}
-                                        </button>
-                                    ))}
-                                </div>
-                            ) : (
-                                <div className="col-span-2 order-3 lg:col-span-1 lg:order-2 w-full min-w-0 border-t border-white/15 pt-2.5 lg:border-t-0 lg:pt-0 lg:px-4 flex flex-col items-center justify-center text-center space-y-1">
-                                    {currentBanner ? (
-                                        <>
-                                            {currentBanner.badge && (
-                                                <span
-                                                    className="inline-flex items-center justify-center gap-1 px-2.5 py-0.5 rounded-full bg-white/15 backdrop-blur border text-[9.5px] sm:text-[10px] font-black tracking-wider uppercase shrink-0"
-                                                    style={{ color: bannerTextColor, borderColor: `${bannerAccentColor}66` }}
-                                                >
-                                                    <i className={`fas ${bannerIcon} text-[9px]`} style={{ color: bannerAccentColor }}></i>
-                                                    <span>{currentBanner.badge}</span>
-                                                </span>
-                                            )}
-                                            <div className="w-full max-w-2xl mx-auto space-y-0.5 min-w-0">
-                                                <h1 className={`${bannerSizeCfg.titleClass} font-black tracking-tight leading-snug break-words text-center`} style={{ color: bannerTextColor }}>
-                                                    {currentBanner.title}
-                                                </h1>
-                                                {currentBanner.subtitle && (
-                                                    <p className={`${bannerSizeCfg.subClass} leading-snug sm:leading-relaxed line-clamp-2 opacity-90 text-center`} style={{ color: bannerTextColor }}>
-                                                        {currentBanner.subtitle}
-                                                    </p>
-                                                )}
+                                        </div>
+                                        {activeBanners.length > 1 && (
+                                            <div className="flex items-center justify-center gap-1.5 pt-0.5 shrink-0" aria-label="Banner slides">
+                                                {activeBanners.map((b, i) => (
+                                                    <button
+                                                        key={b.id || i}
+                                                        type="button"
+                                                        onClick={() => setBannerIdx(i)}
+                                                        aria-label={`Banner ${i + 1}`}
+                                                        className={`h-1.5 rounded-full transition-all ${
+                                                            i === (bannerIdx % activeBanners.length) ? 'w-5 bg-white' : 'w-1.5 bg-white/40 hover:bg-white/70'
+                                                        }`}
+                                                    />
+                                                ))}
                                             </div>
-                                            {activeBanners.length > 1 && (
-                                                <div className="flex items-center justify-center gap-1.5 pt-0.5 shrink-0" aria-label="Banner slides">
-                                                    {activeBanners.map((b, i) => (
-                                                        <button
-                                                            key={b.id || i}
-                                                            type="button"
-                                                            onClick={() => setBannerIdx(i)}
-                                                            aria-label={`Banner ${i + 1}`}
-                                                            className={`h-1.5 rounded-full transition-all ${
-                                                                i === (bannerIdx % activeBanners.length) ? 'w-5 bg-white' : 'w-1.5 bg-white/40 hover:bg-white/70'
-                                                            }`}
-                                                        />
-                                                    ))}
-                                                </div>
-                                            )}
-                                        </>
-                                    ) : null}
-                                </div>
-                            )}
+                                        )}
+                                    </>
+                                ) : null}
+                            </div>
 
-                            {/* Section 3 (Right): POS Controls, Back-to-Ticket, or Storefront "Partner Cop." Trigger */}
-                            {isPosLoggedIn ? (
-                                <div className="flex items-center justify-end gap-1.5 sm:gap-2 w-full lg:w-auto shrink-0 border-t border-white/15 pt-2.5 lg:border-t-0 lg:pt-0">
-                                    <button type="button" onClick={handleReleaseExpiredReservations} className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-xl bg-amber-400/20 hover:bg-amber-400/30 backdrop-blur border border-amber-300/35 text-amber-100 text-xs font-bold transition" title="Release Expired Reservations">
-                                        <i className="fas fa-clock-rotate-left text-[11px]"></i><span className="hidden xl:inline">Release Expired</span>
-                                    </button>
-                                    <button type="button" onClick={handleStaffLogout} className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-xl bg-rose-500/85 hover:bg-rose-600 text-white text-xs font-bold shadow-sm transition">
-                                        <i className="fas fa-right-from-bracket text-[11px]"></i><span className="hidden sm:inline">Sign Out</span>
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setDark(d => !d)}
-                                        className="w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur border border-white/20 text-white flex items-center justify-center transition"
-                                        aria-label="Toggle Theme"
-                                    >
-                                        <i className={`fas ${dark ? 'fa-sun text-amber-300' : 'fa-moon text-indigo-100'} text-sm`}></i>
-                                    </button>
-                                </div>
-                            ) : !isStorefront ? (
+                            {/* Section 3 (Right): Back-to-Ticket or Storefront "Partner Cop." Trigger */}
+                            {!isStorefront ? (
                                 <div className="order-2 lg:order-3 flex items-center justify-end gap-1.5 shrink-0">
                                     <button type="button" onClick={() => { setActiveView('store'); setMobileStoreTab('cart'); }} className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur border border-white/20 text-white text-xs font-bold transition">
                                         <i className="fas fa-shopping-bag text-[11px]"></i><span>Ticket</span>
@@ -17511,9 +18075,10 @@
                         </div>
                     </div>
                 </header>
+                )}
 
                 {/* MAIN WORKSPACE */}
-                <main className="flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-6 pt-4 sm:pt-5 pb-24 md:pb-10">
+                <main className={`flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-6 ${isPosLoggedIn ? 'pt-safe-header pb-24 md:pb-8' : 'pt-4 sm:pt-5 pb-24 md:pb-10'}`}>
                     {/* VIEW 1: STOREFRONT (LEFT: PRODUCT CATALOG | RIGHT: STATIC TICKET CART ON TABLET/DESKTOP) */}
                     {isStorefront && (
                         <div className="flex flex-col md:flex-row items-start gap-4 lg:gap-5">
@@ -18476,25 +19041,97 @@
                             </section>
                         ) : (
                             <section className="space-y-5 animate-fade-up">
-                                {/* KPI Summary Strip */}
-                                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                                    {[
-                                        { label: 'Active Queue', value: pendingOrdersCount, icon: 'fa-bell-concierge', tone: 'text-blue-600 bg-blue-600/15' },
-                                        { label: 'Active Stock Holds', value: activeReservationsCount, icon: 'fa-lock', tone: 'text-amber-600 bg-amber-500/15' },
-                                        { label: 'Synced to POS', value: syncedOrdersCount, icon: 'fa-circle-check', tone: 'text-emerald-600 bg-emerald-500/15' },
-                                        { label: 'B2C Catalog SKUs', value: b2cCatalogCount, icon: 'fa-boxes-stacked', tone: 'text-indigo-600 bg-indigo-500/15' }
-                                    ].map(kpi => (
-                                        <div key={kpi.label} className={`p-3.5 sm:p-4 rounded-3xl border flex items-center gap-3 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-                                            <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${kpi.tone}`}>
-                                                <i className={`fas ${kpi.icon}`}></i>
+                                {/* POS LAUNCHPAD HOME SCREEN (Phase 2A) */}
+                                {posTab === 'launchpad' && (
+                                    <BackOfficeLaunchpad
+                                        dark={dark}
+                                        appName={appName}
+                                        employeeProfile={employeeProfile}
+                                        activeShop={activeShop}
+                                        statusBadgeMeta={statusBadgeMeta}
+                                        syncWatchdogStatus={syncWatchdogStatus}
+                                        greetingMeta={greetingMeta}
+                                        pendingOrdersCount={pendingOrdersCount}
+                                        activeReservationsCount={activeReservationsCount}
+                                        expiredReservationsCount={expiredReservationsCount}
+                                        syncedOrdersCount={syncedOrdersCount}
+                                        syncedTotalKHR={syncedReportTotals.totalKHR}
+                                        b2cCatalogCount={b2cCatalogCount}
+                                        b2cOnlineShopsCount={b2cPlatformShops.length}
+                                        bannersCount={activeBanners.length}
+                                        auditLogsCount={auditLogs.length}
+                                        onToggleDark={() => setDark(d => !d)}
+                                        onLaunchApp={handleOpenLaunchpadApp}
+                                        onReleaseExpired={handleReleaseExpiredReservations}
+                                        onReturnToStore={() => { setActiveView('store'); setMobileStoreTab('catalog'); }}
+                                        onSignOut={handleStaffLogout}
+                                    />
+                                )}
+
+                                {/* Sub-App Back Bar & KPI Summary Strip (Inside opened Launchpad modules) */}
+                                {posTab !== 'launchpad' && (
+                                    <>
+                                        <div className={`sticky top-2 sm:top-3 z-30 px-3 py-2 sm:px-3.5 sm:py-2.5 rounded-2xl border backdrop-blur-md shadow-sm flex items-center justify-between gap-2 transition-colors ${
+                                            dark ? 'bg-slate-900/90 border-slate-800' : 'bg-white/90 border-slate-200'
+                                        }`}>
+                                            <button
+                                                type="button"
+                                                onClick={() => setPosTab('launchpad')}
+                                                className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 touch-manipulation transition active:scale-95 ${
+                                                    dark
+                                                        ? 'bg-slate-800 hover:bg-slate-700 text-slate-100'
+                                                        : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                                                }`}
+                                            >
+                                                <i className="fas fa-arrow-left text-[10px]"></i>
+                                                <i className="fas fa-table-cells-large text-blue-500 text-xs"></i>
+                                                <span>Launchpad</span>
+                                            </button>
+                                            <div className="min-w-0 flex-1 text-center px-1">
+                                                <div className="text-xs sm:text-sm font-black truncate">
+                                                    {posAppTitles[posTab] || 'Back Office'}
+                                                </div>
+                                                <div className="text-[10px] opacity-60 truncate flex items-center justify-center gap-1.5">
+                                                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusBadgeMeta?.dot || 'bg-emerald-400'}`}></span>
+                                                    <span className="truncate">{employeeProfile?.name || 'Staff'} • {employeeProfile?.role || 'POS'}</span>
+                                                </div>
                                             </div>
-                                            <div className="min-w-0">
-                                                <div className="text-[11px] font-bold opacity-65 truncate">{kpi.label}</div>
-                                                <div className="text-lg sm:text-xl font-black tabular-nums">{kpi.value}</div>
-                                            </div>
+                                            <button
+                                                type="button"
+                                                onClick={() => setDark(d => !d)}
+                                                aria-label={dark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                                                title={dark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                                                className={`min-h-[38px] min-w-[38px] rounded-xl border flex items-center justify-center shrink-0 touch-manipulation transition active:scale-95 ${
+                                                    dark
+                                                        ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-amber-300'
+                                                        : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-indigo-600'
+                                                }`}
+                                            >
+                                                <i className={`fas ${dark ? 'fa-sun' : 'fa-moon'} text-xs sm:text-sm`}></i>
+                                            </button>
                                         </div>
-                                    ))}
-                                </div>
+
+                                        {/* KPI Summary Strip */}
+                                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                                            {[
+                                                { label: 'Active Queue', value: pendingOrdersCount, icon: 'fa-bell-concierge', tone: 'text-blue-600 bg-blue-600/15' },
+                                                { label: 'Active Stock Holds', value: activeReservationsCount, icon: 'fa-lock', tone: 'text-amber-600 bg-amber-500/15' },
+                                                { label: 'Synced to POS', value: syncedOrdersCount, icon: 'fa-circle-check', tone: 'text-emerald-600 bg-emerald-500/15' },
+                                                { label: 'B2C Catalog SKUs', value: b2cCatalogCount, icon: 'fa-boxes-stacked', tone: 'text-indigo-600 bg-indigo-500/15' }
+                                            ].map(kpi => (
+                                                <div key={kpi.label} className={`p-3.5 sm:p-4 rounded-3xl border flex items-center gap-3 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                                                    <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${kpi.tone}`}>
+                                                        <i className={`fas ${kpi.icon}`}></i>
+                                                    </div>
+                                                    <div className="min-w-0">
+                                                        <div className="text-[11px] font-bold opacity-65 truncate">{kpi.label}</div>
+                                                        <div className="text-lg sm:text-xl font-black tabular-nums">{kpi.value}</div>
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </>
+                                )}
 
                                 {/* POS TAB 1: ACTIVE QUEUE & SYNCED POS REPORT */}
                                 {posTab === 'queue' && (
@@ -18636,42 +19273,58 @@
                                                 </div>
                                             )}
                                         </div>
+                                    </div>
+                                )}
 
-                                        {/* Active Reservations Panel */}
-                                        {activeReservationRows.length > 0 && (
-                                            <div className={`p-4 sm:p-5 rounded-3xl border space-y-3 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-                                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                                    <h3 className="font-black text-sm">Active Stock Holds ({activeReservationRows.length})</h3>
-                                                    {expiredReservationsCount > 0 && (
-                                                        <button type="button" onClick={handleReleaseExpiredReservations} className="px-3 py-1.5 rounded-xl bg-amber-500 text-white text-xs font-extrabold">
-                                                            Release {expiredReservationsCount} Expired
-                                                        </button>
-                                                    )}
+                                {/* POS MINI-APP: STOCK HOLDS */}
+                                {posTab === 'holds' && (
+                                    <div id="pos-stock-holds-section" className={`p-4 sm:p-5 rounded-3xl border space-y-3 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <div>
+                                                <h3 className="font-black text-sm">Active Stock Holds ({activeReservationRows.length})</h3>
+                                                <p className="text-[11px] opacity-65">Reserved branch inventory currently locked by unpaid or active B2C orders.</p>
+                                            </div>
+                                            {expiredReservationsCount > 0 && (
+                                                <button type="button" onClick={handleReleaseExpiredReservations} className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-extrabold transition">
+                                                    Release {expiredReservationsCount} Expired
+                                                </button>
+                                            )}
+                                        </div>
+                                        {activeReservationRows.length === 0 ? (
+                                            <div className="py-10 text-center space-y-2 text-xs opacity-65">
+                                                <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
+                                                    <i className="fas fa-lock-open text-base"></i>
                                                 </div>
-                                                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                                                    {activeReservationRows.slice(0, 20).map(r => (
-                                                        <div key={r.id} className={`p-3 rounded-2xl border flex items-center justify-between gap-2 text-xs ${dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                                                            <div className="min-w-0 flex-1">
-                                                                <div className="font-bold truncate">{r.quantity}× {r.productName}</div>
-                                                                <div className="text-[10.5px] opacity-65 truncate">
-                                                                    {r.orderNo} • {r.shopName} • {r.isPaidHold ? 'Paid Hold' : r.isExpired ? 'Expired' : `${r.minsLeft}m left`}
-                                                                </div>
+                                                <div className="font-black text-sm">All Stock Clear</div>
+                                                <p>No active or expired stock reservations right now.</p>
+                                            </div>
+                                        ) : (
+                                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                                {activeReservationRows.slice(0, 40).map(r => (
+                                                    <div key={r.id} className={`p-3 rounded-2xl border flex items-center justify-between gap-2 text-xs ${dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
+                                                        <div className="min-w-0 flex-1">
+                                                            <div className="font-bold truncate">{r.quantity}× {r.productName}</div>
+                                                            <div className="text-[10.5px] opacity-65 truncate">
+                                                                {r.orderNo} • {r.shopName} • {r.isPaidHold ? 'Paid Hold' : r.isExpired ? 'Expired' : `${r.minsLeft}m left`}
                                                             </div>
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => handleReleaseSingleReservation(r)}
-                                                                className="px-2.5 py-1 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-400 text-[10.5px] font-extrabold shrink-0 transition"
-                                                            >
-                                                                Release
-                                                            </button>
                                                         </div>
-                                                    ))}
-                                                </div>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleReleaseSingleReservation(r)}
+                                                            className="px-2.5 py-1 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-600 dark:text-amber-400 text-[10.5px] font-extrabold shrink-0 transition"
+                                                        >
+                                                            Release
+                                                        </button>
+                                                    </div>
+                                                ))}
                                             </div>
                                         )}
+                                    </div>
+                                )}
 
-                                        {/* B2C Order Report */}
-                                        <div className={`p-4 sm:p-5 rounded-3xl border space-y-3 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                                {/* POS MINI-APP: B2C ORDER REPORT */}
+                                {posTab === 'reports' && (
+                                    <div id="pos-order-report-section" className={`p-4 sm:p-5 rounded-3xl border space-y-3 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
                                             <div className="flex flex-wrap items-center justify-between gap-2">
                                                 <div>
                                                     <h3 className="font-black text-sm">B2C Order Report ({syncedReportTotals.count})</h3>
@@ -18742,7 +19395,6 @@
                                                 </div>
                                             )}
                                         </div>
-                                    </div>
                                 )}
 
                                 {/* POS TAB 2: B2C CATALOG VISIBILITY & LIVE BRANCH STOCK */}
@@ -18927,31 +19579,37 @@
                                     </div>
                                 )}
 
-                                {/* POS TAB 3: BANNERS, SHOPS & DELIVERY ZONES */}
-                                {posTab === 'config' && isManagerOrAdminRole(employeeProfile) && (
+                                {/* POS TAB 3: CONFIGURATION MINI-APPS (IDENTITY, BANNERS, SHOPS & DELIVERY FEES) */}
+                                {(posTab === 'config' || posTab === 'identity' || posTab === 'banners' || posTab === 'shops' || posTab === 'delivery') && isManagerOrAdminRole(employeeProfile) && (
                                     <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-                                        {isAdminRole(employeeProfile) && (
-                                            <AppIdentityEditorCard
-                                                dark={dark}
-                                                appName={appName}
-                                                onSaveAppName={handleSaveAppName}
-                                            />
+                                        {(posTab === 'identity' || posTab === 'config') && isAdminRole(employeeProfile) && (
+                                            <div id="pos-identity-section" className="xl:col-span-2">
+                                                <AppIdentityEditorCard
+                                                    dark={dark}
+                                                    appName={appName}
+                                                    onSaveAppName={handleSaveAppName}
+                                                />
+                                            </div>
                                         )}
 
-                                        <BannerDesignerSection
-                                            dark={dark}
-                                            appName={appName}
-                                            activeShopName={activeShop?.name || ''}
-                                            greetingMeta={greetingMeta}
-                                            banners={banners}
-                                            onSaveBanner={handleSaveBanner}
-                                            onToggleActive={handleToggleBannerActive}
-                                            onDeleteBanner={handleDeleteBanner}
-                                        />
+                                        {(posTab === 'banners' || posTab === 'config') && (
+                                            <div id="pos-banner-section" className="xl:col-span-2">
+                                                <BannerDesignerSection
+                                                    dark={dark}
+                                                    appName={appName}
+                                                    activeShopName={activeShop?.name || ''}
+                                                    greetingMeta={greetingMeta}
+                                                    banners={banners}
+                                                    onSaveBanner={handleSaveBanner}
+                                                    onToggleActive={handleToggleBannerActive}
+                                                    onDeleteBanner={handleDeleteBanner}
+                                                />
+                                            </div>
+                                        )}
 
                                         {/* Partner Shops & B2C Capabilities (Admin Management) */}
-                                        {isAdminRole(employeeProfile) && (
-                                            <div className={`xl:col-span-2 p-4 sm:p-5 rounded-3xl border space-y-4 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                                        {(posTab === 'shops' || posTab === 'config') && isAdminRole(employeeProfile) && (
+                                            <div id="pos-shops-section" className={`xl:col-span-2 p-4 sm:p-5 rounded-3xl border space-y-4 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
                                                 <div className="flex items-center justify-between gap-2">
                                                     <div>
                                                         <h3 className="font-black text-sm sm:text-base">Partner Shops &amp; B2C Capabilities ({shops.length})</h3>
@@ -19032,15 +19690,19 @@
                                         )}
 
                                         {/* Delivery Zones & Fees */}
-                                        <DeliveryChargeSection
-                                            dark={dark}
-                                            shops={shops}
-                                            employeeProfile={employeeProfile}
-                                            isDbReady={isDbReady}
-                                            onSaveShopDeliveryConfig={handleSaveShopDeliveryConfig}
-                                            onAppendAuditLog={appendAuditLog}
-                                            onShowToast={showToast}
-                                        />
+                                        {(posTab === 'delivery' || posTab === 'config') && (
+                                            <div id="pos-delivery-section" className="xl:col-span-2">
+                                                <DeliveryChargeSection
+                                                    dark={dark}
+                                                    shops={shops}
+                                                    employeeProfile={employeeProfile}
+                                                    isDbReady={isDbReady}
+                                                    onSaveShopDeliveryConfig={handleSaveShopDeliveryConfig}
+                                                    onAppendAuditLog={appendAuditLog}
+                                                    onShowToast={showToast}
+                                                />
+                                            </div>
+                                        )}
                                     </div>
                                 )}
 
@@ -19071,14 +19733,15 @@
                 </main>
 
                 {/* COMPACT FOOTER WITH POS BACK OFFICE ACCESS */}
-                <footer className={`w-full border-t py-4 px-4 sm:px-6 text-xs ${dark ? 'bg-slate-950 border-slate-800/80 text-slate-400' : 'bg-white/70 border-slate-200/80 text-slate-500'} ${isStorefront ? 'pb-20 md:pb-4' : ''}`}>
+                <footer className={`w-full border-t py-4 px-4 sm:px-6 text-xs ${dark ? 'bg-slate-950 border-slate-800/80 text-slate-400' : 'bg-white/70 border-slate-200/80 text-slate-500'} ${(isStorefront || isPosLoggedIn) ? 'pb-20 md:pb-4' : ''}`}>
                     <div className="max-w-[1440px] mx-auto flex items-center justify-center text-center">
                         <p className="text-[11px] sm:text-xs font-medium tracking-wide">
                             Copyright 2027. Developed by{' '}
                             <button
                                 type="button"
                                 onClick={() => {
-                                    if (isPosLoggedIn) {
+                                    if (isEmployeeMode && Boolean(employeeProfile)) {
+                                        setPosTab('launchpad');
                                         setActiveView('pos_queue');
                                     } else {
                                         setLoginError('');
@@ -19140,6 +19803,59 @@
                             )}
                         </div>
                     </div>
+                )}
+
+                {/* MOBILE BACK OFFICE STICKY BOTTOM DOCK (One-Thumb Phone Navigation) */}
+                {isPosLoggedIn && (
+                    <nav
+                        aria-label="Back Office Navigation"
+                        className={`md:hidden fixed bottom-0 inset-x-0 z-50 border-t px-2.5 py-2 pb-safe backdrop-blur-md ${
+                            dark ? 'bg-slate-950/95 border-slate-800' : 'bg-white/95 border-slate-200 shadow-2xl'
+                        }`}
+                    >
+                        <div className="grid grid-cols-4 gap-1.5">
+                            {[
+                                { id: 'launchpad', label: 'Launchpad', icon: 'fa-table-cells-large', badge: null, urgent: false },
+                                { id: 'queue', label: 'Queue', icon: 'fa-bell-concierge', badge: pendingOrdersCount > 0 ? pendingOrdersCount : null, urgent: pendingOrdersCount > 0 },
+                                { id: 'catalog', label: 'Catalog', icon: 'fa-boxes-stacked', badge: null, urgent: false },
+                                { id: 'reports', label: 'Report', icon: 'fa-file-invoice-dollar', badge: syncedOrdersCount > 0 ? syncedOrdersCount : null, urgent: false }
+                            ].map(item => {
+                                const active = posTab === item.id;
+                                return (
+                                    <button
+                                        key={item.id}
+                                        type="button"
+                                        onClick={() => handleOpenLaunchpadApp(item.id, '')}
+                                        className={`relative min-h-[48px] px-1.5 py-1.5 rounded-2xl flex flex-col items-center justify-center gap-0.5 touch-manipulation transition active:scale-95 ${
+                                            active
+                                                ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/25'
+                                                : dark
+                                                    ? 'bg-slate-900/80 text-slate-300 hover:bg-slate-800'
+                                                    : 'bg-slate-100/90 text-slate-700 hover:bg-slate-200/80'
+                                        }`}
+                                    >
+                                        <span className="relative inline-flex items-center justify-center">
+                                            <i className={`fas ${item.icon} text-sm`}></i>
+                                            {item.badge !== null && (
+                                                <span className={`absolute -top-1.5 -right-3 min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-black tabular-nums flex items-center justify-center leading-none ring-2 ${
+                                                    active
+                                                        ? 'bg-white text-blue-700 ring-blue-600'
+                                                        : item.urgent
+                                                            ? `bg-rose-600 text-white ${dark ? 'ring-slate-900' : 'ring-slate-100'}`
+                                                            : `bg-emerald-600 text-white ${dark ? 'ring-slate-900' : 'ring-slate-100'}`
+                                                }`}>
+                                                    {item.badge > 99 ? '99+' : item.badge}
+                                                </span>
+                                            )}
+                                        </span>
+                                        <span className="text-[10px] font-extrabold leading-tight truncate max-w-full">
+                                            {item.label}
+                                        </span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </nav>
                 )}
 
                 {/* Product Quick View Modal */}
