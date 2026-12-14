@@ -18937,8 +18937,9 @@
                                                                 </div>
                                                                 <div className="min-w-0 flex-1 space-y-0.5">
                                                                     <div className="flex items-center gap-1.5 flex-wrap">
-                                                                        <span className="font-black text-xs sm:text-sm truncate">
-                                                                            {order.posReceiptNo || order.orderNo}
+                                                                        <span className="font-black text-xs sm:text-sm truncate inline-flex items-center gap-1.5">
+                                                                            <i className="fas fa-clock text-[11px] opacity-60 shrink-0"></i>
+                                                                            <span>{formatDateTime(order.createdAtMs || order.syncedAtMs || order.rejectedAtMs || order.cancelledAtMs || order.updatedAtMs)}</span>
                                                                         </span>
                                                                         <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase shrink-0 ${
                                                                             isCompleted && isPaid
@@ -18960,9 +18961,8 @@
                                                                         </div>
                                                                     )}
                                                                     <div className="text-[10px] opacity-55 flex items-center gap-2 flex-wrap">
-                                                                        <span>{formatDateTime(order.syncedAtMs || order.rejectedAtMs || order.cancelledAtMs || order.updatedAtMs || order.createdAtMs)}</span>
                                                                         <span className="font-mono uppercase">
-                                                                            • {order.paymentMethod}{order.apvRef ? ` • APV ${order.apvRef}` : ''}
+                                                                            {order.paymentMethod}{order.apvRef ? ` • APV ${order.apvRef}` : ''}
                                                                         </span>
                                                                     </div>
                                                                 </div>
