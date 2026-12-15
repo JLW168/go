@@ -4888,11 +4888,22 @@
                 this._authTokenWarmed = true;
                 await user.getIdToken().catch(() => {});
             }
+            const getServerWithTimeout = (timeoutMs = 15000) => {
+                let tid = null;
+                return Promise.race([
+                    query.get({ source: 'server' }),
+                    new Promise((_, reject) => {
+                        tid = setTimeout(() => reject(new Error('Firestore server fetch timeout')), timeoutMs);
+                    })
+                ]).finally(() => {
+                    if (tid !== null) clearTimeout(tid);
+                });
+            };
             const backoffDelays = [600, 1500, 3000];
             let lastErr = null;
             for (let attempt = 0; attempt <= retries; attempt++) {
                 try {
-                    return await query.get({ source: 'server' });
+                    return await getServerWithTimeout(15000);
                 } catch (err) {
                     lastErr = err;
                     const code = String(err?.code || '').toLowerCase();
@@ -5497,7 +5508,8 @@
                         };
                     }
 
-                    const PAGE_SIZE = window.__SOLARIS_LOW_RAM__ ? 500 : 1000;
+                    // Optimal 500 products per Firestore page: faster parsing & prevents mobile/long-polling stalls
+                    const PAGE_SIZE = 500;
                     const docIdField = (firebase?.firestore?.FieldPath && typeof firebase.firestore.FieldPath.documentId === 'function')
                         ? firebase.firestore.FieldPath.documentId()
                         : '__name__';
@@ -8026,6 +8038,131 @@
                                             {isShiftOpen ? 'OPEN' : 'CLOSED'}
                                         </span>
                                     </button>
+
+                                    {/* 1. Sale & Void Audit */}
+                                    <button
+                                        type="button"
+                                        onClick={() => { setShowUserMenu(false); typeof onOpenHistoryModal === 'function' && onOpenHistoryModal(); }}
+                                        className="w-full px-3 py-2 rounded-xl hover:bg-slate-800 text-slate-200 text-xs font-bold flex items-center gap-2.5 transition text-left"
+                                    >
+                                        <i className="fas fa-receipt text-sky-400 w-4 text-center"></i>
+                                        <span className="truncate">Sale &amp; Void Audit</span>
+                                    </button>
+
+                                    {/* 2. Today's Sales Summary (Admin, Shop Manager, Shop Supervisor only) */}
+                                    {canViewDailySalesSummary && (
+                                        <button
+                                            type="button"
+                                            onClick={() => { setShowUserMenu(false); typeof onOpenDailyReportModal === 'function' && onOpenDailyReportModal(); }}
+                                            className="w-full px-3 py-2 rounded-xl hover:bg-slate-800 text-slate-200 text-xs font-bold flex items-center gap-2.5 transition text-left"
+                                        >
+                                            <i className="fas fa-chart-pie text-emerald-400 w-4 text-center"></i>
+                                            <span className="truncate">Today&apos;s Sales Summary</span>
+                                        </button>
+                                    )}
+
+                                    {/* 3. Bank AutoSum (Active Shift Owner or Admin/Manager/Supervisor Review Mode) */}
+                                    {(() => {
+                                        const canOpenBankAutoSum = isShiftOpen || canReviewBankAutoSum;
+                                        return (
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setShowUserMenu(false);
+                                                    if (canOpenBankAutoSum) {
+                                                        typeof onOpenBankAutoSumModal === 'function' && onOpenBankAutoSumModal();
+                                                    } else {
+                                                        typeof onOpenShiftModal === 'function' && onOpenShiftModal();
+                                                    }
+                                                }}
+                                                className={`w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between gap-2 transition text-left ${
+                                                    canOpenBankAutoSum
+                                                        ? 'hover:bg-slate-800 text-slate-200'
+                                                        : 'hover:bg-slate-800/70 text-slate-400'
+                                                }`}
+                                                title={
+                                                    isShiftOpen
+                                                        ? 'View live ABA Bank AutoSum for your active shift'
+                                                        : canReviewBankAutoSum
+                                                            ? 'Review ABA Bank AutoSum by date range'
+                                                            : 'Open your shift first to view Bank AutoSum'
+                                                }
+                                            >
+                                                <span className="flex items-center gap-2.5 min-w-0">
+                                                    <i className={`fas fa-university ${canOpenBankAutoSum ? 'text-emerald-400' : 'text-amber-400'} w-4 text-center`}></i>
+                                                    <span className="truncate">Bank AutoSum</span>
+                                                </span>
+                                                <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase shrink-0 border ${
+                                                    isShiftOpen
+                                                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
+                                                        : canReviewBankAutoSum
+                                                            ? 'bg-sky-500/15 text-sky-300 border-sky-500/35'
+                                                            : 'bg-amber-500/15 text-amber-300 border-amber-500/35'
+                                                }`}>
+                                                    {isShiftOpen ? 'LIVE' : (canReviewBankAutoSum ? 'REVIEW' : 'SHIFT REQ')}
+                                                </span>
+                                            </button>
+                                        );
+                                    })()}
+
+                                    {/* 4. Live Dynamic KHQR Simulator (6-Digit Shop PIN Protected) */}
+                                    <button
+                                        type="button"
+                                        onClick={() => { setShowUserMenu(false); typeof onOpenKhqrSimulatorModal === 'function' && onOpenKhqrSimulatorModal(); }}
+                                        className="w-full px-3 py-2 rounded-xl hover:bg-slate-800 text-slate-200 text-xs font-bold flex items-center justify-between gap-2 transition text-left"
+                                        title="Open PIN-Protected Live Dynamic KHQR Simulator"
+                                    >
+                                        <span className="flex items-center gap-2.5 min-w-0">
+                                            <i className="fas fa-qrcode text-rose-400 w-4 text-center"></i>
+                                            <span className="truncate">Live Dynamic KHQR</span>
+                                        </span>
+                                        <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase shrink-0 bg-rose-500/15 text-rose-300 border border-rose-500/35 flex items-center gap-1">
+                                            <i className="fas fa-lock text-[8px]"></i>
+                                            <span>PIN</span>
+                                        </span>
+                                    </button>
+
+                                    {/* 5. Customer Display (External Link) */}
+                                    <a
+                                        href={customerDisplayUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        onClick={handleOpenCustomerDisplay}
+                                        className="w-full px-3 py-2 rounded-xl hover:bg-slate-800 text-slate-200 text-xs font-bold flex items-center justify-between gap-2 transition text-left"
+                                        title="Open Customer-Facing Display (POS-KHRQ.html) in a new window"
+                                    >
+                                        <span className="flex items-center gap-2.5 min-w-0">
+                                            <i className="fas fa-tv text-indigo-400 w-4 text-center"></i>
+                                            <span className="truncate">Customer Display</span>
+                                        </span>
+                                        <i className="fas fa-external-link-alt text-[10px] text-slate-400 shrink-0"></i>
+                                    </a>
+
+                                    <div className="border-t border-slate-800 my-1"></div>
+
+                                    {/* Fast Checkout: Skip Receipt Popup (SKIP Rec) Toggle */}
+                                    <button
+                                        type="button"
+                                        role="switch"
+                                        aria-checked={Boolean(skipReceiptModal)}
+                                        onClick={() => typeof onToggleSkipReceipt === 'function' && onToggleSkipReceipt()}
+                                        className="w-full px-3 py-2 rounded-xl hover:bg-slate-800 text-slate-200 text-xs font-bold flex items-center justify-between gap-2 transition text-left"
+                                        title={skipReceiptModal ? 'SKIP Rec is ON: Skips receipt popup after checkout for instant next sale' : 'SKIP Rec is OFF: Shows receipt popup after every checkout'}
+                                    >
+                                        <span className="flex items-center gap-2.5 min-w-0">
+                                            <i className={`fas fa-bolt ${skipReceiptModal ? 'text-amber-400' : 'text-slate-500'} w-4 text-center`}></i>
+                                            <span className="truncate">SKIP Rec</span>
+                                        </span>
+                                        <span className={`px-2.5 py-0.5 rounded-md text-[10px] font-black border shrink-0 transition ${
+                                            skipReceiptModal
+                                                ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/40'
+                                                : 'bg-slate-800 text-slate-400 border-slate-700'
+                                        }`}>
+                                            {skipReceiptModal ? 'ON' : 'OFF'}
+                                        </span>
+                                    </button>
+
+                                    <div className="border-t border-slate-800 my-1"></div>
 
                                     {/* KHQR Payment Voice Announcement Controls (On/Off, Khmer / English / Both, Speed Slider & Presets, Live Test) */}
                                     <div className="px-2 py-1.5 space-y-2">
@@ -16407,6 +16544,41 @@
     // ========================================================================
     // 9.5 BUILT-IN POS TOUCH KEYBOARD (AUTO-FALLBACK FOR TABLET + HID SCANNER)
     // ========================================================================
+    const POS_KB_LANG_STORAGE_KEY = 'solaris_pos_touch_kb_lang_v1';
+
+    const POS_KB_EN_ROWS = {
+        row1: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'],
+        row2: ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'],
+        row3: ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'],
+        row4: ['z', 'x', 'c', 'v', 'b', 'n', 'm', '-']
+    };
+
+    // Khmer Unicode (NiDA) Layout — Row 1 keeps Arabic digits 1–0 in normal mode for fast SKU/qty search
+    const POS_KB_KM_ROWS = {
+        row1: [
+            { n: '1', s: '\u17C0' }, { n: '2', s: '\u17BF' }, { n: '3', s: '\u17CB' }, { n: '4', s: '\u17C9' }, { n: '5', s: '\u17CA' },
+            { n: '6', s: '\u17D0' }, { n: '7', s: '\u17CD' }, { n: '8', s: '\u17CF' }, { n: '9', s: '\u17D7' }, { n: '0', s: '\u17C8' }
+        ],
+        row2: [
+            { n: 'ឆ', s: 'ឈ' }, { n: '\u17B9', s: '\u17BA' }, { n: '\u17C1', s: '\u17C2' }, { n: 'រ', s: 'ឬ' }, { n: 'ត', s: 'ទ' },
+            { n: 'យ', s: '\u17BD' }, { n: '\u17BB', s: '\u17BC' }, { n: '\u17B7', s: '\u17B8' }, { n: '\u17C4', s: '\u17C5' }, { n: 'ផ', s: 'ភ' }
+        ],
+        row3: [
+            { n: '\u17B6', s: '\u17B6\u17C6' }, { n: 'ស', s: '\u17C3' }, { n: 'ដ', s: 'ឌ' }, { n: 'ថ', s: 'ធ' }, { n: 'ង', s: 'អ' },
+            { n: 'ហ', s: '\u17C7' }, { n: '\u17D2', s: 'ញ' }, { n: 'ក', s: 'គ' }, { n: 'ល', s: 'ឡ' }, { n: '\u17BE', s: '\u17C4\u17C7' }
+        ],
+        row4: [
+            { n: 'ឋ', s: 'ឍ' }, { n: 'ខ', s: 'ឃ' }, { n: 'ច', s: 'ជ' }, { n: 'វ', s: '\u17C1\u17C7' },
+            { n: 'ប', s: 'ព' }, { n: 'ន', s: 'ណ' }, { n: 'ម', s: '\u17C6' }, { n: '\u17CB', s: '\u17C0' }
+        ]
+    };
+
+    // Prefix Khmer combining vowels/signs/Coeng with a dotted circle (◌) on keycaps only; raw Unicode is inserted on tap
+    const formatKhmerKeycap = (ch) => {
+        if (!ch) return '';
+        return /^[\u17B6-\u17D3]/.test(ch) ? `\u25CC${ch}` : ch;
+    };
+
     const POSTouchKeyboard = memo(({
         visible = false,
         value = '',
@@ -16417,13 +16589,31 @@
         onClose
     }) => {
         const [isUpper, setIsUpper] = useState(false);
+        const [kbLang, setKbLang] = useState(() => {
+            try {
+                const saved = localStorage.getItem(POS_KB_LANG_STORAGE_KEY);
+                return saved === 'km' ? 'km' : 'en';
+            } catch (e) {
+                return 'en';
+            }
+        });
 
         if (!visible) return null;
 
-        const row1 = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
-        const row2 = ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'];
-        const row3 = ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'];
-        const row4 = ['z', 'x', 'c', 'v', 'b', 'n', 'm', '-'];
+        const isKhmer = kbLang === 'km';
+        const row1 = POS_KB_EN_ROWS.row1;
+        const row2 = POS_KB_EN_ROWS.row2;
+        const row3 = POS_KB_EN_ROWS.row3;
+        const row4 = POS_KB_EN_ROWS.row4;
+
+        const toggleLanguage = () => {
+            const nextLang = isKhmer ? 'en' : 'km';
+            setKbLang(nextLang);
+            setIsUpper(false);
+            try {
+                localStorage.setItem(POS_KB_LANG_STORAGE_KEY, nextLang);
+            } catch (e) {}
+        };
 
         const emitKey = (ch) => {
             if (typeof onInsert === 'function') {
@@ -16431,10 +16621,40 @@
             }
         };
 
+        // Phase 3B: One-shot Khmer Shift emitter & dual-layer keycap renderer (activated on Rows 1–4 in Phase 3C)
+        const emitKmKey = (keyObj) => {
+            if (!keyObj || typeof onInsert !== 'function') return;
+            const outChar = isUpper ? keyObj.s : keyObj.n;
+            if (outChar) onInsert(outChar);
+            if (isUpper) setIsUpper(false);
+        };
+
         const keyBtnClass =
             'flex-1 h-10 sm:h-11 rounded-xl bg-slate-800 hover:bg-slate-700 active:bg-blue-600 active:text-white ' +
             'text-white font-bold text-sm sm:text-base border border-slate-700/90 shadow-sm ' +
             'flex items-center justify-center transition active:scale-95 select-none touch-manipulation';
+
+        const renderKmButton = (keyObj, idx) => {
+            const primary = isUpper ? keyObj.s : keyObj.n;
+            const hint = isUpper ? keyObj.n : keyObj.s;
+            return (
+                <button
+                    key={`km_${idx}_${keyObj.n}`}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => emitKmKey(keyObj)}
+                    style={{ fontFamily: "'Noto Sans Khmer', system-ui, sans-serif" }}
+                    className={`${keyBtnClass} relative`}
+                >
+                    <span className="leading-none">{formatKhmerKeycap(primary)}</span>
+                    {hint && hint !== primary && (
+                        <span className="hidden sm:inline absolute top-0.5 right-1 text-[9px] font-normal text-slate-400/75 leading-none pointer-events-none">
+                            {formatKhmerKeycap(hint)}
+                        </span>
+                    )}
+                </button>
+            );
+        };
 
         return (
             <div
@@ -16450,8 +16670,21 @@
                                 <i className="fas fa-keyboard text-[10px]"></i>
                                 <span>POS Touch Keyboard</span>
                             </span>
+                            <span
+                                style={isKhmer ? { fontFamily: "'Noto Sans Khmer', system-ui, sans-serif" } : undefined}
+                                className={`px-1.5 py-0.5 rounded-md border text-[10px] font-black shrink-0 ${
+                                    isKhmer
+                                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                        : 'bg-slate-800 border-slate-700 text-slate-300'
+                                }`}
+                            >
+                                {isKhmer ? 'ខ្មែរ (NiDA)' : 'EN'}
+                            </span>
                             {value ? (
-                                <span className="font-mono text-slate-300 truncate">
+                                <span
+                                    style={isKhmer ? { fontFamily: "'Noto Sans Khmer', system-ui, sans-serif" } : undefined}
+                                    className="font-mono text-slate-300 truncate"
+                                >
                                     "{value}"
                                 </span>
                             ) : (
@@ -16464,27 +16697,29 @@
                             type="button"
                             onMouseDown={(e) => e.preventDefault()}
                             onClick={() => typeof onClose === 'function' && onClose()}
-                            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 font-bold text-[11px] flex items-center gap-1 shrink-0 transition"
-                            title="Hide Touch Keyboard & Return to Barcode Scanner Mode"
+                            className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 font-bold flex items-center gap-1 shrink-0 transition"
+                            title="Hide POS Touch Keyboard"
                         >
                             <i className="fas fa-chevron-down text-[10px]"></i>
                             <span>Hide</span>
                         </button>
                     </div>
 
-                    {/* Row 1: Numbers + Backspace */}
+                    {/* Row 1: Numbers (EN / KM Normal) + Shifted Khmer Signs + Backspace */}
                     <div className="flex items-center gap-1 sm:gap-1.5">
-                        {row1.map((k) => (
-                            <button
-                                key={k}
-                                type="button"
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={() => typeof onInsert === 'function' && onInsert(k)}
-                                className={keyBtnClass}
-                            >
-                                {k}
-                            </button>
-                        ))}
+                        {isKhmer
+                            ? POS_KB_KM_ROWS.row1.map(renderKmButton)
+                            : row1.map((k) => (
+                                <button
+                                    key={k}
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => typeof onInsert === 'function' && onInsert(k)}
+                                    className={keyBtnClass}
+                                >
+                                    {k}
+                                </button>
+                            ))}
                         <button
                             type="button"
                             onMouseDown={(e) => e.preventDefault()}
@@ -16497,46 +16732,50 @@
                         </button>
                     </div>
 
-                    {/* Row 2: Q - P */}
+                    {/* Row 2: Q - P (EN) / Khmer NiDA Top Row */}
                     <div className="flex items-center gap-1 sm:gap-1.5">
-                        {row2.map((k) => (
-                            <button
-                                key={k}
-                                type="button"
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={() => emitKey(k)}
-                                className={keyBtnClass}
-                            >
-                                {isUpper ? k.toUpperCase() : k}
-                            </button>
-                        ))}
+                        {isKhmer
+                            ? POS_KB_KM_ROWS.row2.map(renderKmButton)
+                            : row2.map((k) => (
+                                <button
+                                    key={k}
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => emitKey(k)}
+                                    className={keyBtnClass}
+                                >
+                                    {isUpper ? k.toUpperCase() : k}
+                                </button>
+                            ))}
                     </div>
 
-                    {/* Row 3: A - L + Clear */}
+                    {/* Row 3: A - L (EN) / Khmer NiDA Middle Row + Clear */}
                     <div className="flex items-center gap-1 sm:gap-1.5">
-                        {row3.map((k) => (
-                            <button
-                                key={k}
-                                type="button"
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={() => emitKey(k)}
-                                className={keyBtnClass}
-                            >
-                                {isUpper ? k.toUpperCase() : k}
-                            </button>
-                        ))}
+                        {isKhmer
+                            ? POS_KB_KM_ROWS.row3.map(renderKmButton)
+                            : row3.map((k) => (
+                                <button
+                                    key={k}
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => emitKey(k)}
+                                    className={keyBtnClass}
+                                >
+                                    {isUpper ? k.toUpperCase() : k}
+                                </button>
+                            ))}
                         <button
                             type="button"
                             onMouseDown={(e) => e.preventDefault()}
                             onClick={() => typeof onClear === 'function' && onClear()}
-                            className="w-14 sm:w-20 h-10 sm:h-11 rounded-xl bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 font-black text-xs sm:text-sm flex items-center justify-center shrink-0 transition active:scale-95 touch-manipulation"
+                            className={`${isKhmer ? 'w-12 sm:w-16' : 'w-14 sm:w-20'} h-10 sm:h-11 rounded-xl bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 font-black text-[11px] sm:text-xs flex items-center justify-center shrink-0 transition active:scale-95 touch-manipulation`}
                             title="Clear Search"
                         >
                             Clear
                         </button>
                     </div>
 
-                    {/* Row 4: Shift + Z - M + Hyphen */}
+                    {/* Row 4: Shift + Z - M (EN) / Khmer NiDA Bottom Row */}
                     <div className="flex items-center gap-1 sm:gap-1.5">
                         <button
                             type="button"
@@ -16547,53 +16786,74 @@
                                     ? 'bg-blue-600 text-white border-blue-400 shadow'
                                     : 'bg-slate-700 hover:bg-slate-600 text-slate-200 border-slate-600'
                             }`}
-                            title="Toggle Uppercase / Lowercase"
-                            aria-pressed={isUpper}
+                            title={isUpper ? 'Disable Shift' : 'Enable Shift'}
+                            aria-label="Shift"
                         >
-                            <i className="fas fa-arrow-up text-[11px]"></i>
+                            <i className="fas fa-arrow-up text-xs"></i>
                             <span className="hidden sm:inline">Shift</span>
                         </button>
-                        {row4.map((k) => (
-                            <button
-                                key={k}
-                                type="button"
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={() => emitKey(k)}
-                                className={keyBtnClass}
-                            >
-                                {isUpper && k !== '-' ? k.toUpperCase() : k}
-                            </button>
-                        ))}
+                        {isKhmer
+                            ? POS_KB_KM_ROWS.row4.map(renderKmButton)
+                            : row4.map((k) => (
+                                <button
+                                    key={k}
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => emitKey(k)}
+                                    className={keyBtnClass}
+                                >
+                                    {isUpper ? k.toUpperCase() : k}
+                                </button>
+                            ))}
                     </div>
 
-                    {/* Row 5: Scanner Mode (Hide) + Space + Search */}
-                    <div className="flex items-center gap-1.5">
+                    {/* Row 5: Scanner Mode (Hide) + EN/ខ្មែរ Toggle + Space + Search */}
+                    <div className="flex items-center gap-1 sm:gap-1.5">
                         <button
                             type="button"
                             onMouseDown={(e) => e.preventDefault()}
                             onClick={() => typeof onClose === 'function' && onClose()}
-                            className="w-24 sm:w-32 h-10 sm:h-11 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/35 font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 shrink-0 transition active:scale-95 touch-manipulation"
+                            className="w-20 sm:w-28 h-10 sm:h-11 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/35 font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 shrink-0 transition active:scale-95 touch-manipulation"
                             title="Hide Keyboard & Return to Barcode Scanner Mode"
                         >
                             <i className="fas fa-barcode text-xs"></i>
-                            <span>Scanner</span>
+                            <span className="hidden sm:inline">Scanner</span>
+                            <span className="sm:hidden">Scan</span>
+                        </button>
+                        <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={toggleLanguage}
+                            style={{ fontFamily: "'Noto Sans Khmer', system-ui, sans-serif" }}
+                            className={`w-16 sm:w-24 h-10 sm:h-11 rounded-xl border font-black text-xs sm:text-sm flex items-center justify-center gap-1 shrink-0 transition active:scale-95 touch-manipulation ${
+                                isKhmer
+                                    ? 'bg-emerald-600/25 hover:bg-emerald-600/35 text-emerald-300 border-emerald-500/50 shadow-sm'
+                                    : 'bg-slate-800 hover:bg-slate-700 text-sky-300 border-sky-500/35'
+                            }`}
+                            title={isKhmer ? 'Switch to English Keyboard (EN)' : 'Switch to Khmer NiDA Keyboard (ខ្មែរ)'}
+                            aria-label="Toggle Keyboard Language"
+                        >
+                            <i className="fas fa-globe text-[11px]"></i>
+                            <span>{isKhmer ? 'ខ្មែរ' : 'EN'}</span>
                         </button>
                         <button
                             type="button"
                             onMouseDown={(e) => e.preventDefault()}
                             onClick={() => typeof onInsert === 'function' && onInsert(' ')}
-                            className="flex-1 h-10 sm:h-11 rounded-xl bg-slate-800 hover:bg-slate-700 active:bg-blue-600 text-slate-300 hover:text-white border border-slate-700 font-bold text-xs sm:text-sm flex items-center justify-center transition active:scale-95 touch-manipulation"
+                            style={isKhmer ? { fontFamily: "'Noto Sans Khmer', system-ui, sans-serif" } : undefined}
+                            className="flex-1 min-w-[64px] h-10 sm:h-11 rounded-xl bg-slate-800 hover:bg-slate-700 active:bg-blue-600 text-slate-300 hover:text-white border border-slate-700 font-bold text-xs sm:text-sm flex items-center justify-center transition active:scale-95 touch-manipulation"
                         >
-                            Space
+                            {isKhmer ? 'ដកឃ្លា' : 'Space'}
                         </button>
                         <button
                             type="button"
                             onMouseDown={(e) => e.preventDefault()}
                             onClick={() => typeof onSearch === 'function' && onSearch()}
-                            className="w-28 sm:w-36 h-10 sm:h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-400/50 font-black text-xs sm:text-sm shadow-md shadow-emerald-950/40 flex items-center justify-center gap-1.5 shrink-0 transition active:scale-95 touch-manipulation"
+                            style={isKhmer ? { fontFamily: "'Noto Sans Khmer', system-ui, sans-serif" } : undefined}
+                            className="w-24 sm:w-32 h-10 sm:h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-400/50 font-black text-xs sm:text-sm shadow-md shadow-emerald-950/40 flex items-center justify-center gap-1.5 shrink-0 transition active:scale-95 touch-manipulation"
                         >
                             <i className="fas fa-search text-xs"></i>
-                            <span>Search</span>
+                            <span>{isKhmer ? 'ស្វែងរក' : 'Search'}</span>
                         </button>
                     </div>
                 </div>
@@ -16607,7 +16867,6 @@
     const POSTerminal = ({ userProfile, profileReady = true, activeShopId, setActiveShopId, activeShift, setActiveShift, otherOpenShifts = [], onPeerShiftClosed, isVirtualKeyboardEnabled, setIsVirtualKeyboardEnabled, showShiftModal, setShowShiftModal, showHistoryModal, setShowHistoryModal, showDailyReportModal, setShowDailyReportModal, showBankAutoSumModal, setShowBankAutoSumModal, showKhqrSimulatorModal, setShowKhqrSimulatorModal, showSyncModal = false, showB2CModal = false, skipReceiptModal = true, b2cCounts = null, onOpenB2CModal = null }) => {
         const { products, catalogStatus, vendors, shops, devices, customers, loyaltyRules, systemConfig, currentDeviceId, forceLiveSync, authUid } = useData();
         const [searchTerm, setSearchTerm] = useState('');
-        const [selectedCategory, setSelectedCategory] = useState('All');
         const [selectedVendor, setSelectedVendor] = useState('All');
         const [quickGroups, setQuickGroups] = useState([]);
         const [selectedQuickGroupId, setSelectedQuickGroupId] = useState('');
@@ -16646,6 +16905,7 @@
         const [completedReceipt, setCompletedReceipt] = useState(null);
         const [thankYouModalData, setThankYouModalData] = useState(null);
         const [modalMsg, setModalMsg] = useState({ show: false, title: '', message: '', isError: false });
+        const [notFoundScanCode, setNotFoundScanCode] = useState('');
         const [scanFeedback, setScanFeedback] = useState(null);
         const scanFeedbackTimerRef = useRef(null);
         const [todaySales, setTodaySales] = useState([]);
@@ -16766,6 +17026,7 @@
             pendingRestoreTicket ||
             editingCartItem ||
             modalMsg.show ||
+            Boolean(notFoundScanCode) ||
             completedReceipt ||
             thankYouModalData ||
             showShiftModal ||
@@ -16821,6 +17082,14 @@
                 }, 40);
             }
         }, [cancelPendingRefocus]);
+
+        const closeNotFoundScanModal = useCallback(() => {
+            setNotFoundScanCode('');
+            scannerBufferRef.current = '';
+            syncVirtualKeyboardState(false);
+            isAnyModalOpenRef.current = false;
+            refocusSearchInput(true);
+        }, [syncVirtualKeyboardState, refocusSearchInput]);
 
         // Strict 1-click ON / 1-click OFF toggle for On-Screen Keyboard (Tablet & Android Fullscreen IME-hardened)
         const handleToggleVirtualKeyboard = useCallback((e) => {
@@ -17279,8 +17548,7 @@
         }, [activeShop?.id, authUid]);
 
         // Single-pass pre-indexed catalog for zero-allocation search & filtering across 9,000+ SKUs
-        const { catalogSearchIndex, categoriesList, vendorOptions, vendorCounts } = useMemo(() => {
-            const catSet = new Set(['All']);
+        const { catalogSearchIndex, vendorOptions, vendorCounts } = useMemo(() => {
             const vCounts = new Map();
             vendorNameById.forEach(label => {
                 if (!vCounts.has(label)) vCounts.set(label, 0);
@@ -17289,9 +17557,6 @@
             const index = new Array(products.length);
             for (let i = 0; i < products.length; i++) {
                 const p = products[i];
-                const cat = String(p?.category || p?.categoryName || '').trim();
-                if (cat) catSet.add(cat);
-
                 const vendorLabel = getProductVendorLabel(p, vendorNameById);
                 if (vendorLabel) vCounts.set(vendorLabel, (vCounts.get(vendorLabel) || 0) + 1);
 
@@ -17303,7 +17568,6 @@
                 index[i] = {
                     product: p,
                     id: p?.id || '',
-                    category: cat,
                     vendor: vendorLabel,
                     searchHaystack
                 };
@@ -17312,7 +17576,6 @@
             const sortedVendors = Array.from(vCounts.keys()).sort((a, b) => a.localeCompare(b));
             return {
                 catalogSearchIndex: index,
-                categoriesList: Array.from(catSet),
                 vendorOptions: ['All', ...sortedVendors],
                 vendorCounts: vCounts
             };
@@ -17331,7 +17594,7 @@
         // Reset visible pagination window whenever search or catalog filters change
         useEffect(() => {
             setVisibleLimit(CATALOG_PAGE_STEP);
-        }, [effectiveSearch, selectedVendor, selectedCategory, selectedQuickGroupId, CATALOG_PAGE_STEP]);
+        }, [effectiveSearch, selectedVendor, selectedQuickGroupId, CATALOG_PAGE_STEP]);
 
         const { filteredProducts, totalMatchedProducts } = useMemo(() => {
             const q = effectiveSearch.trim().toLowerCase();
@@ -17341,7 +17604,6 @@
                 const entry = catalogSearchIndex[i];
                 if (activeQuickGroupIdSet && !activeQuickGroupIdSet.has(entry.id)) continue;
                 if (selectedVendor !== 'All' && entry.vendor !== selectedVendor) continue;
-                if (selectedCategory !== 'All' && entry.category !== selectedCategory) continue;
                 if (q && entry.searchHaystack.indexOf(q) === -1) continue;
                 totalMatched += 1;
                 if (out.length < visibleLimit) {
@@ -17349,7 +17611,7 @@
                 }
             }
             return { filteredProducts: out, totalMatchedProducts: totalMatched };
-        }, [catalogSearchIndex, activeQuickGroupIdSet, selectedVendor, selectedCategory, effectiveSearch, visibleLimit]);
+        }, [catalogSearchIndex, activeQuickGroupIdSet, selectedVendor, effectiveSearch, visibleLimit]);
 
         const remainingCatalogCount = Math.max(0, totalMatchedProducts - filteredProducts.length);
 
@@ -17702,7 +17964,7 @@
             if (isKeyboardSearch) {
                 let filteredMatchCount = 0;
                 let allCatalogMatchCount = 0;
-                const hasActiveFilter = Boolean(activeQuickGroupIdSet || selectedVendor !== 'All' || selectedCategory !== 'All');
+                const hasActiveFilter = Boolean(activeQuickGroupIdSet || selectedVendor !== 'All');
 
                 for (let i = 0; i < catalogSearchIndex.length; i++) {
                     const entry = catalogSearchIndex[i];
@@ -17710,7 +17972,6 @@
                     allCatalogMatchCount += 1;
                     if (activeQuickGroupIdSet && !activeQuickGroupIdSet.has(entry.id)) continue;
                     if (selectedVendor !== 'All' && entry.vendor !== selectedVendor) continue;
-                    if (selectedCategory !== 'All' && entry.category !== selectedCategory) continue;
                     filteredMatchCount += 1;
                 }
 
@@ -17722,7 +17983,6 @@
 
                 if (hasActiveFilter && allCatalogMatchCount > 0) {
                     setSelectedVendor('All');
-                    setSelectedCategory('All');
                     setSelectedQuickGroupId('');
                     scannerBufferRef.current = '';
                     syncVirtualKeyboardState(false);
@@ -17756,7 +18016,7 @@
                 return true;
             }
 
-            showScanToast(`Product not found for "${rawVal}"`, 'error');
+            setNotFoundScanCode(rawVal);
             scannerBufferRef.current = '';
             setSearchTerm('');
             flushSearchNow('');
@@ -17768,7 +18028,6 @@
             catalogSearchIndex,
             activeQuickGroupIdSet,
             selectedVendor,
-            selectedCategory,
             filteredProducts,
             addToCart,
             showScanToast,
@@ -18255,6 +18514,45 @@
                         refocusSearchInput(true);
                     }}
                 />
+                {Boolean(notFoundScanCode) && (
+                    <Modal
+                        show={true}
+                        onClose={closeNotFoundScanModal}
+                        maxWidth="max-w-sm"
+                        zIndexClass="z-[240]"
+                    >
+                        <ModalHeader title="Product Not Found" onClose={closeNotFoundScanModal} />
+                        <ModalBody>
+                            <div className="text-center space-y-3 py-1">
+                                <div className="w-14 h-14 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-400 flex items-center justify-center mx-auto shadow-inner">
+                                    <i className="fas fa-barcode text-2xl"></i>
+                                </div>
+                                <div className="space-y-1">
+                                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                                        Scanned Barcode / Code
+                                    </div>
+                                    <div className="inline-block px-3.5 py-1.5 rounded-xl bg-slate-900 border border-slate-700 font-mono font-black text-sm sm:text-base text-amber-300 break-all">
+                                        {notFoundScanCode}
+                                    </div>
+                                </div>
+                                <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
+                                    This scanned item is not found in the POS catalog. Please immediately inform or contact your <strong className="text-amber-300">Shop Manager</strong> or <strong className="text-amber-300">Supervisor</strong> to fix this issue.
+                                </p>
+                            </div>
+                        </ModalBody>
+                        <ModalFooter>
+                            <button
+                                type="button"
+                                autoFocus
+                                onClick={closeNotFoundScanModal}
+                                className="w-full py-2.5 px-5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-amber-950/30 transition active:scale-95"
+                            >
+                                <i className="fas fa-check-circle"></i>
+                                <span>OK, Got It</span>
+                            </button>
+                        </ModalFooter>
+                    </Modal>
+                )}
                 <ConfirmationModal
                     show={showClearConfirm}
                     title="Clear Cart?"
@@ -18643,9 +18941,9 @@
                             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-1 min-w-0 py-0.5">
                                 {/* Merged Master Filter: All Products (Count) + Vendors */}
                                 {(() => {
-                                    const isAllMasterActive = selectedVendor === 'All' && !selectedQuickGroupId && selectedCategory === 'All';
+                                    const isAllMasterActive = selectedVendor === 'All' && !selectedQuickGroupId;
                                     const isVendorActive = selectedVendor !== 'All';
-                                    const masterFilterValue = (selectedQuickGroupId || (selectedVendor === 'All' && selectedCategory !== 'All'))
+                                    const masterFilterValue = selectedQuickGroupId
                                         ? '__FILTERED__'
                                         : selectedVendor;
                                     return (
@@ -18660,7 +18958,6 @@
                                                     if (val === 'All') {
                                                         setSelectedVendor('All');
                                                         setSelectedQuickGroupId('');
-                                                        setSelectedCategory('All');
                                                     } else {
                                                         setSelectedVendor(val);
                                                         setSelectedQuickGroupId('');
@@ -18716,7 +19013,6 @@
                                                     } else {
                                                         setSelectedQuickGroupId(group.id);
                                                         setSelectedVendor('All');
-                                                        setSelectedCategory('All');
                                                     }
                                                     refocusSearchInput(true);
                                                 }}
@@ -18787,30 +19083,6 @@
                                 </button>
                             </div>
                         </div>
-
-                        {/* Secondary Category Filter Pills (shown only if catalog has categories) */}
-                        {categoriesList.length > 1 && (
-                            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0 pb-0.5">
-                                {categoriesList.filter(cat => cat !== 'All').map(cat => (
-                                    <button
-                                        key={cat}
-                                        type="button"
-                                        onClick={() => {
-                                            setSelectedCategory(prev => prev === cat ? 'All' : cat);
-                                            setSelectedQuickGroupId('');
-                                            refocusSearchInput(true);
-                                        }}
-                                        className={`px-3 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap border transition ${
-                                            selectedCategory === cat && !selectedQuickGroupId
-                                                ? 'bg-blue-600 text-white border-blue-400'
-                                                : 'bg-slate-900/80 text-slate-400 border-slate-800 hover:text-white'
-                                        }`}
-                                    >
-                                        {cat}
-                                    </button>
-                                ))}
-                            </div>
-                        )}
 
                         {scanFeedback && (
                             <div className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 shrink-0 animate-fade-in-up ${
@@ -18889,14 +19161,13 @@
                                     <div className="h-full flex flex-col items-center justify-center text-slate-500 py-12 space-y-2.5">
                                         <i className="fas fa-search text-3xl opacity-40"></i>
                                         <p className="text-sm font-semibold text-slate-300">No products match your current filter</p>
-                                        {(searchTerm || selectedCategory !== 'All' || selectedVendor !== 'All' || selectedQuickGroupId) && (
+                                        {(searchTerm || selectedVendor !== 'All' || selectedQuickGroupId) && (
                                             <button
                                                 type="button"
                                                 onClick={() => {
                                                     scannerBufferRef.current = '';
                                                     setSearchTerm('');
                                                     flushSearchNow('');
-                                                    setSelectedCategory('All');
                                                     setSelectedVendor('All');
                                                     setSelectedQuickGroupId('');
                                                 }}
