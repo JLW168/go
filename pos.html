@@ -427,12 +427,18 @@
         window.SolarisVoiceAnnouncer = {
             STORAGE_KEY: 'solaris_pos_voice_announcer_v1',
             VALID_LANGS: ['km', 'en', 'both'],
+            MIN_RATE: 0.6,
+            MAX_RATE: 1.8,
+            RATE_STEP: 0.1,
+            DEFAULT_RATE: 1.0,
             SILENT_WAV_DATA_URI: 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA',
             enabled: true,
             lang: 'km',
-            rate: 0.94,
+            rate: 1.0,
             pitch: 1.06,
             volume: 1.0,
+            updatedAt: 0,
+            profileSyncStatus: 'local', // 'local' | 'syncing' | 'synced'
             isSpeaking: false,
             voicesLoaded: false,
             hasKhmerVoice: false,
@@ -441,6 +447,8 @@
             lastError: '',
             _voices: [],
             _listeners: new Set(),
+            _profileSyncHandler: null,
+            _profileSyncTimer: null,
             _lastAnnouncedKey: '',
             _lastAnnouncedAt: 0,
             _speakTimer: null,
@@ -467,10 +475,23 @@
                     typeof window.SpeechSynthesisUtterance !== 'undefined';
             },
 
+            clampRate(val) {
+                const n = Number(val);
+                if (!isFinite(n)) return this.DEFAULT_RATE;
+                const rounded = Math.round(n * 10) / 10;
+                return Math.max(this.MIN_RATE, Math.min(this.MAX_RATE, rounded));
+            },
+
             getState() {
                 return {
                     enabled: this.enabled,
                     lang: this.lang,
+                    rate: this.rate,
+                    minRate: this.MIN_RATE,
+                    maxRate: this.MAX_RATE,
+                    rateStep: this.RATE_STEP,
+                    updatedAt: this.updatedAt,
+                    profileSyncStatus: this.profileSyncStatus,
                     supported: this.isSupported(),
                     isSpeaking: this.isSpeaking,
                     voicesLoaded: this.voicesLoaded,
@@ -493,13 +514,95 @@
                 this._listeners.forEach(fn => { try { fn(st); } catch (e) {} });
             },
 
-            savePreferences() {
+            setProfileSyncHandler(fn) {
+                this._profileSyncHandler = typeof fn === 'function' ? fn : null;
+                if (!this._profileSyncHandler && this._profileSyncTimer) {
+                    clearTimeout(this._profileSyncTimer);
+                    this._profileSyncTimer = null;
+                }
+            },
+
+            scheduleProfileSync() {
+                if (typeof this._profileSyncHandler !== 'function') return;
+                if (this._profileSyncTimer) clearTimeout(this._profileSyncTimer);
+                this.profileSyncStatus = 'syncing';
+                this.notify();
+                const payload = {
+                    enabled: this.enabled,
+                    lang: this.lang,
+                    rate: this.rate,
+                    updatedAt: this.updatedAt || Date.now()
+                };
+                this._profileSyncTimer = setTimeout(() => {
+                    this._profileSyncTimer = null;
+                    const handler = this._profileSyncHandler;
+                    if (typeof handler !== 'function') return;
+                    Promise.resolve(handler(payload))
+                        .then((ok) => {
+                            this.profileSyncStatus = ok === false ? 'local' : 'synced';
+                            this.notify();
+                        })
+                        .catch(() => {
+                            this.profileSyncStatus = 'local';
+                            this.notify();
+                        });
+                }, 450);
+            },
+
+            applyFromUserProfile(settings) {
+                if (!settings || typeof settings !== 'object') return false;
+                const remoteTs = Number(settings.updatedAt) || 0;
+                // Only adopt profile settings when newer than local edits (or when local has not been edited yet)
+                if (this.updatedAt > 0 && remoteTs > 0 && remoteTs <= this.updatedAt) {
+                    if (this.profileSyncStatus !== 'synced' && remoteTs === this.updatedAt) {
+                        this.profileSyncStatus = 'synced';
+                        this.notify();
+                    }
+                    return false;
+                }
+                let changed = false;
+                if (typeof settings.enabled === 'boolean' && settings.enabled !== this.enabled) {
+                    this.enabled = settings.enabled;
+                    if (!this.enabled) this.stop();
+                    changed = true;
+                }
+                if (this.VALID_LANGS.includes(settings.lang) && settings.lang !== this.lang) {
+                    this.lang = settings.lang;
+                    changed = true;
+                }
+                if (settings.rate !== undefined && settings.rate !== null) {
+                    const clamped = this.clampRate(settings.rate);
+                    if (clamped !== this.rate) {
+                        this.rate = clamped;
+                        changed = true;
+                    }
+                }
+                if (remoteTs > this.updatedAt) {
+                    this.updatedAt = remoteTs;
+                }
+                this.profileSyncStatus = 'synced';
+                if (changed || remoteTs > 0) {
+                    this.savePreferences(false);
+                }
+                this.notify();
+                return changed;
+            },
+
+            savePreferences(syncCloud = true) {
+                if (syncCloud) {
+                    this.updatedAt = Date.now();
+                }
                 try {
                     localStorage.setItem(this.STORAGE_KEY, JSON.stringify({
                         enabled: this.enabled,
-                        lang: this.lang
+                        lang: this.lang,
+                        rate: this.rate,
+                        updatedAt: this.updatedAt
                     }));
                 } catch (e) {}
+                if (syncCloud) {
+                    this.scheduleProfileSync();
+                }
             },
 
             loadPreferences() {
@@ -508,13 +611,19 @@
                     if (raw && typeof raw === 'object') {
                         if (typeof raw.enabled === 'boolean') this.enabled = raw.enabled;
                         if (this.VALID_LANGS.includes(raw.lang)) this.lang = raw.lang;
+                        if (raw.rate !== undefined && raw.rate !== null) {
+                            this.rate = this.clampRate(raw.rate);
+                        }
+                        if (Number(raw.updatedAt) > 0) {
+                            this.updatedAt = Number(raw.updatedAt);
+                        }
                     }
                 } catch (e) {}
             },
 
             setEnabled(flag) {
                 this.enabled = Boolean(flag);
-                this.savePreferences();
+                this.savePreferences(true);
                 if (!this.enabled) this.stop();
                 this.notify();
             },
@@ -527,8 +636,28 @@
             setLanguage(nextLang) {
                 const normalized = this.VALID_LANGS.includes(nextLang) ? nextLang : 'km';
                 this.lang = normalized;
-                this.savePreferences();
+                this.savePreferences(true);
                 this.notify();
+            },
+
+            setRate(nextRate) {
+                const clamped = this.clampRate(nextRate);
+                if (clamped === this.rate) return;
+                this.rate = clamped;
+                this.savePreferences(true);
+                this.notify();
+            },
+
+            increaseRate() {
+                this.setRate(this.rate + this.RATE_STEP);
+            },
+
+            decreaseRate() {
+                this.setRate(this.rate - this.RATE_STEP);
+            },
+
+            resetRate() {
+                this.setRate(this.DEFAULT_RATE);
             },
 
             // Unlock AudioContext + single reusable <audio> element during a user gesture (required by Chrome v157 Android & Huawei MatePad)
@@ -946,17 +1075,15 @@
 
                         const ep = endpoints[idx++];
                         try {
-                            if (!this._sharedAudio) {
-                                this._sharedAudio = new Audio();
-                                this._sharedAudio.preload = 'auto';
-                                this._sharedAudio.setAttribute('playsinline', '');
-                                this._sharedAudio.setAttribute('webkit-playsinline', '');
-                            }
-                            const audio = this._sharedAudio;
+                            const audio = this._sharedAudio || new Audio();
+                            this._sharedAudio = audio;
                             this._activeAudio = audio;
+                            audio.preload = 'auto';
+                            audio.setAttribute('playsinline', '');
+                            audio.setAttribute('webkit-playsinline', '');
+
                             let settled = false;
                             let started = false;
-
                             const done = (ok, reason = '') => {
                                 if (settled) return;
                                 settled = true;
@@ -970,14 +1097,21 @@
                                 else tryNextEndpoint();
                             };
 
+                            const speedMultiplier = this.clampRate(this.rate);
+                            const computedPlaybackRate = Math.max(0.5, Math.min(2.0, Number((ep.rate * speedMultiplier).toFixed(3))));
                             audio.muted = false;
                             audio.volume = this.volume;
-                            audio.playbackRate = ep.rate;
+                            if ('preservesPitch' in audio) audio.preservesPitch = true;
+                            if ('webkitPreservesPitch' in audio) audio.webkitPreservesPitch = true;
                             // Do NOT call audio.load() before audio.play() — it resets Chrome Android's unlocked gesture state
                             audio.src = ep.url;
+                            audio.defaultPlaybackRate = computedPlaybackRate;
+                            audio.playbackRate = computedPlaybackRate;
 
                             audio.onplay = () => {
                                 started = true;
+                                // Re-apply speed on play because some Android Chrome/WebKit builds reset playbackRate when src changes
+                                try { audio.playbackRate = computedPlaybackRate; } catch (e) {}
                                 this._clearWatchdog();
                                 // Safety max duration guard in case onended never fires on mobile WebView
                                 this._watchdogTimer = setTimeout(() => done(true), 15000);
@@ -1034,9 +1168,11 @@
                             return;
                         }
 
+                        const speedMultiplier = this.clampRate(this.rate);
+                        const baseNativeRate = useLang === 'km' ? 0.94 : 0.96;
                         const utterance = new SpeechSynthesisUtterance(useText);
                         utterance.lang = useLang === 'km' ? 'km-KH' : 'en-US';
-                        utterance.rate = useLang === 'km' ? 0.94 : 0.96;
+                        utterance.rate = Math.max(0.5, Math.min(2.0, Number((baseNativeRate * speedMultiplier).toFixed(3))));
                         utterance.pitch = useLang === 'km' ? 1.08 : 1.06;
                         utterance.volume = this.volume;
                         if (bestVoice) utterance.voice = bestVoice;
@@ -1121,13 +1257,14 @@
                     if (mode === 'en') {
                         this._speakSingle(enText, 'en', token, markFinished, enText);
                     } else if (mode === 'both') {
+                        const scaledGapMs = Math.max(180, Math.min(650, Math.round((Number(gapMs) || 420) / this.clampRate(this.rate))));
                         this._speakSingle(kmText, 'km', token, () => {
                             if (token !== this._playbackToken) return;
                             this._sequenceTimer = setTimeout(() => {
                                 this._sequenceTimer = null;
                                 if (token !== this._playbackToken) return;
                                 this._speakSingle(enText, 'en', token, markFinished, enText);
-                            }, Math.max(150, Number(gapMs) || 420));
+                            }, scaledGapMs);
                         }, enText);
                     } else {
                         // Default: Khmer Female Voice ('km') with automatic EN/Youdao/Baidu fallback on China/Huawei devices
@@ -7361,6 +7498,11 @@
             window.SolarisVoiceAnnouncer?.getState() || {
                 enabled: true,
                 lang: 'km',
+                rate: 1.0,
+                minRate: 0.6,
+                maxRate: 1.8,
+                rateStep: 0.1,
+                profileSyncStatus: 'local',
                 supported: false,
                 isSpeaking: false,
                 voicesLoaded: false,
@@ -7718,148 +7860,48 @@
                                         </span>
                                     </button>
 
-                                    {/* Sale & Voided Audit */}
-                                    <button
-                                        type="button"
-                                        onClick={() => { setShowUserMenu(false); onOpenHistoryModal(); }}
-                                        className="w-full px-3 py-2 rounded-xl hover:bg-slate-800 text-slate-200 text-xs font-semibold flex items-center gap-2.5 transition text-left"
-                                    >
-                                        <i className="fas fa-receipt text-amber-400 w-4 text-center"></i>
-                                        <span className="truncate">Sale &amp; Voided Audit</span>
-                                    </button>
-
-                                    {/* Today's Sales Summary (Admin, Shop Manager, Shop Supervisor only) */}
-                                    {canViewDailySalesSummary && (
-                                        <button
-                                            type="button"
-                                            onClick={() => { setShowUserMenu(false); onOpenDailyReportModal(); }}
-                                            className="w-full px-3 py-2 rounded-xl hover:bg-slate-800 text-slate-200 text-xs font-semibold flex items-center gap-2.5 transition text-left"
-                                        >
-                                            <i className="fas fa-chart-pie text-sky-400 w-4 text-center"></i>
-                                            <span className="truncate">Today's Sales Summary</span>
-                                        </button>
-                                    )}
-
-                                    {/* Bank AutoSum */}
-                                    <button
-                                        type="button"
-                                        onClick={() => { setShowUserMenu(false); onOpenBankAutoSumModal(); }}
-                                        className="w-full px-3 py-2 rounded-xl hover:bg-slate-800 text-slate-200 text-xs font-semibold flex items-center justify-between gap-2 transition text-left"
-                                    >
-                                        <span className="flex items-center gap-2.5 min-w-0">
-                                            <i className="fas fa-building-columns text-emerald-400 w-4 text-center"></i>
-                                            <span className="truncate">Bank AutoSum</span>
-                                        </span>
-                                        {!isShiftOpen && canReviewBankAutoSum && (
-                                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[9px] font-black uppercase shrink-0">
-                                                Review
-                                            </span>
-                                        )}
-                                    </button>
-
-                                    {/* PIN Required — Live Dynamic KHQR Simulator */}
-                                    <button
-                                        type="button"
-                                        onClick={() => { setShowUserMenu(false); onOpenKhqrSimulatorModal(); }}
-                                        className="w-full px-3 py-2 rounded-xl hover:bg-slate-800 text-slate-200 text-xs font-semibold flex items-center gap-2.5 transition text-left"
-                                    >
-                                        <i className="fas fa-qrcode text-rose-400 w-4 text-center"></i>
-                                        <span className="truncate">Live Dynamic KHQR Simulator (PIN)</span>
-                                    </button>
-
-                                    {/* Customer Display (External Link) */}
-                                    <a
-                                        href={customerDisplayUrl}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        onClick={handleOpenCustomerDisplay}
-                                        className="w-full px-3 py-2 rounded-xl hover:bg-slate-800 text-slate-200 text-xs font-semibold flex items-center justify-between gap-2 transition text-left"
-                                        title="Open Customer Display (https://jlw168.github.io/POS/POS-KHRQ.html)"
-                                    >
-                                        <span className="flex items-center gap-2.5 min-w-0">
-                                            <i className="fas fa-tv text-cyan-400 w-4 text-center"></i>
-                                            <span className="truncate">Customer Display</span>
-                                        </span>
-                                        <i className="fas fa-external-link-alt text-[10px] text-slate-400 shrink-0"></i>
-                                    </a>
-
-                                    {/* Install App / Add to Home Screen (Chrome Desktop & Android) */}
-                                    {!pwaState.isInstalled && (
-                                        <button
-                                            type="button"
-                                            onClick={() => { setShowUserMenu(false); onOpenInstallModal && onOpenInstallModal(); }}
-                                            className={`w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between gap-2 transition text-left ${
-                                                pwaState.canInstallPrompt
-                                                    ? 'bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/40'
-                                                    : 'hover:bg-slate-800 text-slate-200'
-                                            }`}
-                                            title="Install POS Terminal to Home Screen or Desktop"
-                                        >
-                                            <span className="flex items-center gap-2.5 min-w-0">
-                                                <i className="fas fa-download text-blue-400 w-4 text-center"></i>
-                                                <span className="truncate">Install App / Home Screen</span>
-                                            </span>
-                                            {pwaState.canInstallPrompt && (
-                                                <span className="px-1.5 py-0.5 rounded bg-blue-500 text-white text-[9px] font-black uppercase shrink-0">
-                                                    Ready
-                                                </span>
-                                            )}
-                                        </button>
-                                    )}
-
-                                    <div className="border-t border-slate-800 my-1"></div>
-
-                                    {/* Skip Receipt Popup Toggle (Skip Rec) */}
-                                    <div className="px-2 py-1.5">
-                                        <div className="flex items-center justify-between gap-2">
-                                            <div className="min-w-0">
-                                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                                                    <i className={`fas fa-receipt ${skipReceiptModal ? 'text-emerald-400' : 'text-slate-500'} text-[11px]`}></i>
-                                                    <span>Skip Rec</span>
-                                                </span>
-                                                <div className="text-[10px] text-slate-500 truncate mt-0.5">
-                                                    {skipReceiptModal ? 'Skip receipt popup after sale' : 'Show receipt popup after sale'}
-                                                </div>
-                                            </div>
-                                            <button
-                                                type="button"
-                                                role="switch"
-                                                aria-checked={Boolean(skipReceiptModal)}
-                                                onClick={() => typeof onToggleSkipReceipt === 'function' && onToggleSkipReceipt()}
-                                                className={`px-2.5 py-1 rounded-md text-[10px] font-black border transition shrink-0 ${
-                                                    skipReceiptModal
-                                                        ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-600 hover:text-white'
-                                                        : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
-                                                }`}
-                                                title={skipReceiptModal ? 'Skip Rec is ON (auto-skip receipt popup after sale)' : 'Skip Rec is OFF (show receipt popup after sale)'}
-                                            >
-                                                {skipReceiptModal ? 'ON' : 'OFF'}
-                                            </button>
-                                        </div>
-                                    </div>
-
-                                    <div className="border-t border-slate-800 my-1"></div>
-
-                                    {/* KHQR Payment Voice Announcement Controls (On/Off, Khmer / English / Both, Live Test) */}
+                                    {/* KHQR Payment Voice Announcement Controls (On/Off, Khmer / English / Both, Speed Slider & Presets, Live Test) */}
                                     <div className="px-2 py-1.5 space-y-2">
                                         <div className="flex items-center justify-between gap-2">
                                             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
                                                 <i className={`fas ${voiceState.enabled ? 'fa-volume-up text-emerald-400' : 'fa-volume-mute text-slate-500'} text-[11px]`}></i>
                                                 <span>KHQR Voice Alert</span>
                                             </span>
-                                            <button
-                                                type="button"
-                                                disabled={!voiceState.supported}
-                                                onClick={() => window.SolarisVoiceAnnouncer?.toggleEnabled()}
-                                                className={`px-2.5 py-0.5 rounded-md text-[10px] font-black border transition disabled:opacity-40 ${
-                                                    voiceState.enabled
-                                                        ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-600 hover:text-white'
-                                                        : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
-                                                }`}
-                                                title={voiceState.enabled ? 'KHQR Voice Alert is ON' : 'KHQR Voice Alert is OFF'}
-                                            >
-                                                {voiceState.enabled ? 'ON' : 'OFF'}
-                                            </button>
+                                            <div className="flex items-center gap-1.5">
+                                                <button
+                                                    type="button"
+                                                    disabled={!voiceState.supported}
+                                                    onClick={() => {
+                                                        if (voiceState.isSpeaking) {
+                                                            window.SolarisVoiceAnnouncer?.stop();
+                                                        } else {
+                                                            window.SolarisVoiceAnnouncer?.testVoice();
+                                                        }
+                                                    }}
+                                                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition disabled:opacity-40 flex items-center gap-1 ${
+                                                        voiceState.isSpeaking
+                                                            ? 'bg-rose-600/20 text-rose-300 border-rose-500/40 hover:bg-rose-600 hover:text-white'
+                                                            : 'bg-blue-600/20 text-blue-300 border-blue-500/40 hover:bg-blue-600 hover:text-white'
+                                                    }`}
+                                                    title={voiceState.isSpeaking ? 'Stop voice preview' : 'Play sample voice at current speed'}
+                                                >
+                                                    <i className={`fas ${voiceState.isSpeaking ? 'fa-stop' : 'fa-play'} text-[8px]`}></i>
+                                                    <span>{voiceState.isSpeaking ? 'Stop' : 'Test'}</span>
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={!voiceState.supported}
+                                                    onClick={() => window.SolarisVoiceAnnouncer?.toggleEnabled()}
+                                                    className={`px-2.5 py-0.5 rounded-md text-[10px] font-black border transition disabled:opacity-40 ${
+                                                        voiceState.enabled
+                                                            ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-600 hover:text-white'
+                                                            : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
+                                                    }`}
+                                                    title={voiceState.enabled ? 'KHQR Voice Alert is ON' : 'KHQR Voice Alert is OFF'}
+                                                >
+                                                    {voiceState.enabled ? 'ON' : 'OFF'}
+                                                </button>
+                                            </div>
                                         </div>
 
                                         <div className={`grid grid-cols-3 gap-1 bg-slate-800 p-1 rounded-xl border border-slate-700 transition-opacity ${voiceState.enabled ? 'opacity-100' : 'opacity-50'}`}>
@@ -7884,46 +7926,173 @@
                                             ))}
                                         </div>
 
-                                        <div className="flex items-center justify-between gap-2">
-                                            <span className="text-[10px] text-slate-400 truncate" title={`Voice Engine: ${voiceState.activeEngine || 'Ready'}${voiceState.lastError ? ` (${voiceState.lastError})` : ''}`}>
-                                                {!voiceState.supported
-                                                    ? 'Audio not supported on this device'
-                                                    : voiceState.isSpeaking
-                                                        ? `Speaking (${voiceState.activeEngine || 'Voice'})...`
-                                                        : voiceState.activeEngine === 'Chime Fallback' && voiceState.lastError
-                                                            ? `Fallback (${voiceState.lastError})`
-                                                            : `Engine: ${voiceState.activeEngine || 'Ready'}${voiceState.audioUnlocked ? ' • Audio Ready' : ''}`}
+                                        {/* Manual Voice Announcement Speed Control (Slider + Stepper + Presets + Profile Sync) */}
+                                        {(() => {
+                                            const currentRate = Number(voiceState.rate) || 1.0;
+                                            const minRate = Number(voiceState.minRate) || 0.6;
+                                            const maxRate = Number(voiceState.maxRate) || 1.8;
+                                            const rateStep = Number(voiceState.rateStep) || 0.1;
+                                            const rateLabel = currentRate <= 0.75
+                                                ? 'Very Slow'
+                                                : currentRate < 0.95
+                                                    ? 'Slower'
+                                                    : currentRate > 1.35
+                                                        ? 'Turbo'
+                                                        : currentRate > 1.05
+                                                            ? 'Faster'
+                                                            : 'Normal';
+                                            return (
+                                                <div className={`space-y-1.5 pt-0.5 transition-opacity ${voiceState.enabled ? 'opacity-100' : 'opacity-50'}`}>
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                                                            <i className="fas fa-gauge-high text-sky-400 text-[10px]"></i>
+                                                            <span>Voice Speed</span>
+                                                        </span>
+                                                        <div className="flex items-center gap-1.5">
+                                                            {Math.abs(currentRate - 1.0) >= 0.05 && (
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={!voiceState.supported}
+                                                                    onClick={() => window.SolarisVoiceAnnouncer?.resetRate()}
+                                                                    className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-800 hover:bg-blue-600 text-amber-300 hover:text-white border border-slate-700 transition disabled:opacity-40"
+                                                                    title="Reset voice speed to 1.0x Normal"
+                                                                >
+                                                                    Reset
+                                                                </button>
+                                                            )}
+                                                            <span className="text-[10px] font-mono font-black text-sky-400">
+                                                                {currentRate.toFixed(1)}x · {rateLabel}
+                                                            </span>
+                                                        </div>
+                                                    </div>
+
+                                                    {/* Smooth Tactile Speed Slider (0.6x – 1.8x) */}
+                                                    <div className="px-1.5 pt-0.5">
+                                                        <input
+                                                            type="range"
+                                                            min={minRate}
+                                                            max={maxRate}
+                                                            step={rateStep}
+                                                            disabled={!voiceState.supported}
+                                                            value={currentRate}
+                                                            onChange={(e) => window.SolarisVoiceAnnouncer?.setRate(parseFloat(e.target.value))}
+                                                            className="w-full h-1.5 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-sky-400 disabled:opacity-40"
+                                                            aria-label="Voice announcement speed slider"
+                                                        />
+                                                        <div className="flex justify-between text-[9px] font-mono text-slate-500 mt-0.5">
+                                                            <span>{minRate.toFixed(1)}x Slow</span>
+                                                            <span>1.0x</span>
+                                                            <span>{maxRate.toFixed(1)}x Fast</span>
+                                                        </div>
+                                                    </div>
+
+                                                    {/* Stepper Row */}
+                                                    <div className="flex items-center gap-1.5 bg-slate-800 p-1 rounded-xl border border-slate-700">
+                                                        <button
+                                                            type="button"
+                                                            disabled={!voiceState.supported || currentRate <= minRate + 0.001}
+                                                            onClick={() => window.SolarisVoiceAnnouncer?.decreaseRate()}
+                                                            className="flex-1 h-7 rounded-lg bg-slate-900 hover:bg-blue-600 text-slate-200 hover:text-white border border-slate-700 disabled:opacity-35 disabled:cursor-not-allowed font-black text-[11px] flex items-center justify-center gap-1 transition active:scale-95"
+                                                            title="Slower voice speed (-0.1x)"
+                                                            aria-label="Decrease voice announcement speed"
+                                                        >
+                                                            <i className="fas fa-minus text-[9px]"></i>
+                                                            <span>Slow</span>
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            disabled={!voiceState.supported}
+                                                            onClick={() => window.SolarisVoiceAnnouncer?.resetRate()}
+                                                            className="px-2.5 h-7 rounded-lg bg-slate-950/70 hover:bg-slate-700 text-white border border-slate-700/80 font-mono text-[11px] font-black min-w-[52px] transition disabled:opacity-40"
+                                                            title="Tap to reset voice speed to 1.0x"
+                                                        >
+                                                            {currentRate.toFixed(1)}x
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            disabled={!voiceState.supported || currentRate >= maxRate - 0.001}
+                                                            onClick={() => window.SolarisVoiceAnnouncer?.increaseRate()}
+                                                            className="flex-1 h-7 rounded-lg bg-slate-900 hover:bg-blue-600 text-slate-200 hover:text-white border border-slate-700 disabled:opacity-35 disabled:cursor-not-allowed font-black text-[11px] flex items-center justify-center gap-1 transition active:scale-95"
+                                                            title="Faster voice speed (+0.1x)"
+                                                            aria-label="Increase voice announcement speed"
+                                                        >
+                                                            <i className="fas fa-plus text-[9px]"></i>
+                                                            <span>Fast</span>
+                                                        </button>
+                                                    </div>
+
+                                                    {/* 4 Quick Speed Presets */}
+                                                    <div className="grid grid-cols-4 gap-1">
+                                                        {[
+                                                            { val: 0.8, label: '0.8x' },
+                                                            { val: 1.0, label: '1.0x' },
+                                                            { val: 1.2, label: '1.2x' },
+                                                            { val: 1.5, label: '1.5x' }
+                                                        ].map(preset => {
+                                                            const isActive = Math.abs(currentRate - preset.val) < 0.05;
+                                                            return (
+                                                                <button
+                                                                    key={preset.val}
+                                                                    type="button"
+                                                                    disabled={!voiceState.supported}
+                                                                    onClick={() => window.SolarisVoiceAnnouncer?.setRate(preset.val)}
+                                                                    className={`py-1 rounded-lg text-[10px] font-mono font-bold border transition disabled:opacity-40 ${
+                                                                        isActive
+                                                                            ? 'bg-blue-600 text-white border-blue-400 shadow'
+                                                                            : 'bg-slate-800/80 text-slate-400 border-slate-700 hover:text-white hover:bg-slate-700'
+                                                                    }`}
+                                                                    title={`Set voice speed to ${preset.val.toFixed(1)}x`}
+                                                                >
+                                                                    {preset.label}
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })()}
+
+                                        {/* Voice Engine & Profile Cloud Sync Indicator */}
+                                        <div className="flex items-center justify-between gap-2 text-[10px] text-slate-500 pt-0.5">
+                                            <span className="truncate">
+                                                <i className={`fas ${voiceState.isSpeaking ? 'fa-wave-square text-emerald-400 animate-pulse' : 'fa-microchip text-slate-500'} mr-1`}></i>
+                                                {voiceState.activeEngine || 'Ready'}
                                             </span>
-                                            <button
-                                                type="button"
-                                                disabled={!voiceState.supported}
-                                                onClick={() => {
-                                                    if (voiceState.isSpeaking) {
-                                                        window.SolarisVoiceAnnouncer?.stop();
-                                                    } else {
-                                                        window.SolarisVoiceAnnouncer?.testVoice();
-                                                    }
-                                                }}
-                                                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition shrink-0 flex items-center gap-1 disabled:opacity-40 ${
-                                                    voiceState.isSpeaking
-                                                        ? 'bg-rose-600/20 text-rose-300 border-rose-500/40 hover:bg-rose-600 hover:text-white'
-                                                        : 'bg-slate-800 hover:bg-blue-600 text-sky-300 hover:text-white border-slate-700'
-                                                }`}
-                                                title={voiceState.isSpeaking ? 'Stop voice playback' : 'Play a sample KHQR voice announcement'}
-                                            >
-                                                <i className={`fas ${voiceState.isSpeaking ? 'fa-stop' : 'fa-play'} text-[9px]`}></i>
-                                                <span>{voiceState.isSpeaking ? 'Stop' : 'Test'}</span>
-                                            </button>
+                                            <span className={`shrink-0 font-bold flex items-center gap-1 ${
+                                                voiceState.profileSyncStatus === 'synced'
+                                                    ? 'text-emerald-400'
+                                                    : voiceState.profileSyncStatus === 'syncing'
+                                                        ? 'text-sky-400'
+                                                        : 'text-slate-500'
+                                            }`}>
+                                                <i className={`fas ${
+                                                    voiceState.profileSyncStatus === 'synced'
+                                                        ? 'fa-cloud-check'
+                                                        : voiceState.profileSyncStatus === 'syncing'
+                                                            ? 'fa-spinner fa-spin'
+                                                            : 'fa-save'
+                                                } text-[9px]`}></i>
+                                                <span>
+                                                    {voiceState.profileSyncStatus === 'synced'
+                                                        ? 'Saved to Profile'
+                                                        : voiceState.profileSyncStatus === 'syncing'
+                                                            ? 'Saving...'
+                                                            : 'Saved Locally'}
+                                                </span>
+                                            </span>
                                         </div>
                                     </div>
 
                                     <div className="border-t border-slate-800 my-1"></div>
 
-                                    {/* Appearance Mode Selector (System / Daylight / Current) */}
-                                    <div className="px-2 py-1.5">
-                                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5 flex items-center justify-between">
-                                            <span>Appearance Mode</span>
-                                            <span className="text-blue-400">{themeMeta.label}</span>
+                                    {/* Appearance Theme Mode Switcher (System / Daylight / Current) */}
+                                    <div className="px-2 py-1.5 space-y-1.5">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                                                <i className={`fas ${themeMeta.icon} ${themeMeta.accent} text-[11px]`}></i>
+                                                <span>Appearance</span>
+                                            </span>
+                                            <span className="text-[10px] font-bold text-slate-400">{themeMeta.label}</span>
                                         </div>
                                         <div className="grid grid-cols-3 gap-1 bg-slate-800 p-1 rounded-xl border border-slate-700">
                                             {[
@@ -7935,13 +8104,13 @@
                                                     key={opt.id}
                                                     type="button"
                                                     onClick={() => window.SolarisThemeManager?.apply(opt.id, true)}
-                                                    className={`py-1.5 px-1 rounded-lg text-[10px] font-bold flex flex-col items-center justify-center gap-0.5 transition ${
+                                                    className={`py-1.5 px-1 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 transition ${
                                                         themeState.mode === opt.id
                                                             ? 'bg-blue-600 text-white shadow'
                                                             : 'text-slate-400 hover:text-white hover:bg-slate-700'
                                                     }`}
                                                 >
-                                                    <i className={`fas ${opt.icon} text-[11px]`}></i>
+                                                    <i className={`fas ${opt.icon} text-[9px]`}></i>
                                                     <span>{opt.label}</span>
                                                 </button>
                                             ))}
@@ -7950,7 +8119,7 @@
 
                                     <div className="border-t border-slate-800 my-1"></div>
 
-                                    {/* UI Font Size Adjuster (+/- for Product Name, Code, Barcode, Qty & Interface) */}
+                                    {/* UI Font Size Stepper & Presets */}
                                     <div className="px-2 py-1.5 space-y-2">
                                         <div className="flex items-center justify-between gap-2">
                                             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
@@ -21579,6 +21748,39 @@
         useEffect(() => {
             window.SolarisKeepAwakeManager?.start?.();
         }, []);
+
+        // Phase 3: Sync Cashier Voice Announcement Preferences (Speed / Language / On-Off) with User Profile in Cloud
+        useEffect(() => {
+            if (!window.SolarisVoiceAnnouncer) return;
+            if (userProfile?.voiceSettings) {
+                window.SolarisVoiceAnnouncer.applyFromUserProfile(userProfile.voiceSettings);
+            }
+        }, [userProfile?.uid, userProfile?.voiceSettings]);
+
+        useEffect(() => {
+            const announcer = window.SolarisVoiceAnnouncer;
+            if (!announcer || typeof announcer.setProfileSyncHandler !== 'function') return;
+            if (!authUid || !userProfile?.uid) {
+                announcer.setProfileSyncHandler(null);
+                return;
+            }
+            const uid = userProfile.uid;
+            announcer.setProfileSyncHandler(async (voiceSettings) => {
+                try {
+                    await db.collection('users').doc(uid).set({ voiceSettings }, { merge: true });
+                    try {
+                        const cached = JSON.parse(localStorage.getItem('solaris_pos_standalone_profile_v1') || 'null');
+                        if (cached && cached.uid === uid) {
+                            localStorage.setItem('solaris_pos_standalone_profile_v1', JSON.stringify({ ...cached, voiceSettings }));
+                        }
+                    } catch (e) {}
+                    return true;
+                } catch (err) {
+                    return false;
+                }
+            });
+            return () => announcer.setProfileSyncHandler(null);
+        }, [authUid, userProfile?.uid]);
 
         // Subscribe to Invoice Counter & Recover Active Open Shift (User-Scoped Cache + Concurrent Multi-Cashier Sync)
         useEffect(() => {
