@@ -9832,30 +9832,42 @@
                         customTs
                     });
                 },
-                renderInstantQRDataURL: (payloadText, _size = 480, _quietZone = 4, ec = 'Q') =>
-                    SolarisB2CKHQR.renderSvgDataUrl(payloadText, ec || 'Q'),
-                inspectKHQRPayload: (payload, ec = 'Q') =>
-                    SolarisB2CKHQR.inspectPayload(payload, ec || 'Q'),
-
-                // Phase 2: Hybrid Render HTTP (/recent) + Firestore aba_payments Fallback Fetcher
-                async fetchRecentAbaPaymentsFromFirestore(chatId = '', shopId = '', forceFirestore = false, triggerScan = false, preferRender = true) {
+                renderInstantQRDataURL: (payload, _size = 480, _margin = 4, ec = 'Q') => SolarisB2CKHQR.renderSvgDataUrl(payload, ec),
+                inspectKHQRPayload: (payload, ec = 'Q') => SolarisB2CKHQR.inspectPayload(payload, ec),
+                // Phase 2B & 2C: Hybrid Render HTTP (/recent?sinceMs=) + Strict bypassFirebaseDb Guard
+                async fetchRecentAbaPaymentsFromFirestore(chatId = '', shopId = '', forceFirestore = false, triggerScan = false, preferRender = true, opts = {}) {
                     const t0 = performance.now();
                     const cleanChatId = String(chatId || '').trim();
+                    const cleanSinceMs = Math.max(0, Math.floor(Number(opts?.sinceMs) || 0));
+                    const cleanLimit = Number(opts?.limit) > 0
+                        ? Number(opts.limit)
+                        : (cleanSinceMs > 0 ? 30 : 60);
+                    const externalSignal = opts?.signal || null;
+                    if (externalSignal?.aborted) {
+                        return { ok: false, aborted: true, source: 'Aborted', latencyMs: 0, shopId, serverTs: 0, messages: [], allAbaMessages: [] };
+                    }
                     const verifier = window.SolarisPayWayVerifier;
                     const bridge = window.SolarisRenderBridge;
                     const collectedMap = new Map();
                     let activeSource = 'Memory Cache';
+                    let serverTs = 0;
 
-                    // 1. Primary path: Render Listener HTTP /recent (0 Firebase reads)
+                    // 1. Primary path: Render Listener HTTP /recent with O(1) delta cursor (0 Firebase reads)
                     if (preferRender && bridge) {
                         try {
                             const renderRes = await bridge.fetchRecent({
                                 chatId: cleanChatId,
                                 shopId,
                                 scan: Boolean(triggerScan),
-                                limit: 150
+                                limit: cleanLimit,
+                                sinceMs: cleanSinceMs,
+                                signal: externalSignal
                             });
+                            if (renderRes.aborted || externalSignal?.aborted) {
+                                return { ok: false, aborted: true, source: activeSource, latencyMs: Math.round(performance.now() - t0), shopId, serverTs, messages: [], allAbaMessages: [] };
+                            }
                             if (renderRes.ok) {
+                                if (renderRes.ts > 0) serverTs = renderRes.ts;
                                 activeSource = bridge.isConnected ? 'Render Live SSE' : 'Render HTTP';
                                 (renderRes.payments || []).forEach((item) => {
                                     const norm = verifier ? verifier.ingestPayment(item, activeSource, false) : normalizeIncomingPaymentRecord(item, activeSource);
@@ -9865,9 +9877,9 @@
                         } catch (e) {}
                     }
 
-                    // 2. Fallback / Non-Bypass path: Firestore aba_payments (only if Bypass DB is OFF, forced, or Render returned nothing)
+                    // 2. Strict bypassFirebaseDb Guard: never stall the poll loop on a 40-doc Firestore query when bypassFirebaseDb is true
                     const bypassDb = this.shouldBypassFirebaseDb(cleanChatId);
-                    const needFirestore = Boolean(b2cDb) && (forceFirestore || !bypassDb || (collectedMap.size === 0 && !bridge?.isConnected));
+                    const needFirestore = Boolean(b2cDb) && (forceFirestore || !bypassDb);
                     if (needFirestore) {
                         try {
                             let snap = null;
@@ -9901,61 +9913,64 @@
                     const allAbaMessages = Array.from(collectedMap.values())
                         .sort((a, b) => (Number(b.date) || 0) - (Number(a.date) || 0));
                     const messages = allAbaMessages.filter(
-                        (m) => !m.claimedByOrderId && !verifier?.processedTrxIdsMemory?.has(String(m.trxId).trim())
+                        (m) => !m.claimedByOrderId && !verifier?.processedTrxIdsMemory?.has(m.trxId)
                     );
                     const latencyMs = Math.round(performance.now() - t0);
-
                     if (verifier) {
-                        verifier.lastPollTelemetry = {
-                            source: activeSource,
-                            latencyMs,
-                            checkedAt: Date.now()
-                        };
+                        verifier.lastPollTelemetry = { source: activeSource, latencyMs, checkedAt: Date.now() };
                     }
-
-                    return {
-                        ok: true,
-                        source: activeSource,
-                        latencyMs,
-                        shopId,
-                        messages,
-                        allAbaMessages
-                    };
+                    return { ok: true, source: activeSource, latencyMs, shopId, serverTs, messages, allAbaMessages };
                 }
             };
 
             window.SolarisKHQREngine = engine;
 
-            // Phase 2A: Live Render Listener SSE & HTTP Bridge (Configured dynamically via Firestore payway_secrets.renderListenerUrl)
+            // Phase 2A & 3: Render Listener Live SSE & HTTP Delta Bridge (0 Firebase Reads)
             const renderBridge = {
                 baseUrl: DEFAULT_RENDER_LISTENER_URL,
                 isConnected: false,
                 _eventSource: null,
                 _activeChatId: '',
-                _pendingConnect: false,
                 _reconnectTimer: null,
                 _reconnectAttempt: 0,
                 _lastFetchAt: 0,
+                _lastEventAt: 0,
+                _pendingConnect: false,
 
-                setBaseUrl(url, reconnect = true) {
+                isConnectionStale(maxIdleMs = 15000) {
+                    if (!this._eventSource || this._eventSource.readyState !== 1 || !this.isConnected) return true;
+                    if (this._lastEventAt > 0 && (Date.now() - this._lastEventAt) > Math.max(3000, Number(maxIdleMs) || 15000)) {
+                        return true;
+                    }
+                    return false;
+                },
+
+                setBaseUrl(url, reconnectNow = false) {
                     const clean = String(url || '').trim().replace(/\/+$/, '');
                     if (!clean || !/^https?:\/\//i.test(clean)) return;
-                    const changed = clean !== this.baseUrl;
+                    const changed = this.baseUrl !== clean;
                     this.baseUrl = clean;
-                    if (this._pendingConnect && window.SolarisPayWayVerifier?._subscribers?.size > 0) {
-                        this._pendingConnect = false;
-                        this.connect(this._activeChatId);
-                        return;
-                    }
-                    if (changed && reconnect && this._eventSource) {
-                        this.disconnect();
-                        this.connect(this._activeChatId);
+                    if (
+                        (changed || this._pendingConnect || reconnectNow) &&
+                        (this._pendingConnect || window.SolarisPayWayVerifier?._subscribers?.size > 0 || this._activeChatId)
+                    ) {
+                        this.connect(this._activeChatId, { forceReconnect: changed || reconnectNow });
                     }
                 },
 
-                connect(chatId = '') {
+                connect(chatId = '', opts = {}) {
                     const cleanChat = String(chatId || '').trim();
-                    if (this._eventSource && this._activeChatId === cleanChat) return;
+                    const forceReconnect = typeof opts === 'boolean' ? opts : Boolean(opts?.forceReconnect);
+                    const snapshotLimit = Math.max(1, Math.min(30, Number(opts?.snapshotLimit) || 10));
+
+                    if (
+                        !forceReconnect &&
+                        this._eventSource &&
+                        this._activeChatId === cleanChat &&
+                        this._eventSource.readyState !== 2
+                    ) {
+                        return;
+                    }
                     this.disconnect();
                     this._activeChatId = cleanChat;
                     if (typeof window.EventSource !== 'function') return;
@@ -9966,18 +9981,24 @@
                     }
                     this._pendingConnect = false;
 
-                    const qs = cleanChat ? `?chatId=${encodeURIComponent(cleanChat)}` : '';
-                    const sseUrl = `${this.baseUrl}/events${qs}`;
+                    const params = new URLSearchParams();
+                    if (cleanChat) params.set('chatId', cleanChat);
+                    params.set('snapshotLimit', String(snapshotLimit));
+                    const sseUrl = `${this.baseUrl}/events?${params.toString()}`;
                     try {
                         const es = new EventSource(sseUrl);
                         this._eventSource = es;
 
                         es.onopen = () => {
+                            if (this._eventSource !== es) return;
                             this.isConnected = true;
                             this._reconnectAttempt = 0;
+                            this._lastEventAt = Date.now();
                         };
 
                         es.onmessage = (evt) => {
+                            if (this._eventSource !== es) return;
+                            this._lastEventAt = Date.now();
                             if (!evt?.data) return;
                             try {
                                 const payload = JSON.parse(evt.data);
@@ -9999,15 +10020,16 @@
                         };
 
                         es.onerror = () => {
+                            if (this._eventSource !== es) return;
                             this.isConnected = false;
                             try { es.close(); } catch (e) {}
-                            if (this._eventSource === es) this._eventSource = null;
+                            this._eventSource = null;
                             if (window.SolarisPayWayVerifier?._subscribers?.size > 0) {
                                 const delayMs = Math.min(15000, 1500 * Math.pow(1.6, this._reconnectAttempt++));
                                 clearTimeout(this._reconnectTimer);
                                 this._reconnectTimer = setTimeout(() => {
                                     if (window.SolarisPayWayVerifier?._subscribers?.size > 0) {
-                                        this.connect(this._activeChatId);
+                                        this.connect(this._activeChatId, { forceReconnect: true });
                                     }
                                 }, delayMs);
                             }
@@ -10022,25 +10044,42 @@
                     this._reconnectTimer = null;
                     this._pendingConnect = false;
                     if (this._eventSource) {
-                        try { this._eventSource.close(); } catch (e) {}
+                        const oldEs = this._eventSource;
                         this._eventSource = null;
+                        oldEs.onopen = null;
+                        oldEs.onmessage = null;
+                        oldEs.onerror = null;
+                        try { oldEs.close(); } catch (e) {}
                     }
                     this.isConnected = false;
+                    this._lastEventAt = 0;
                 },
 
-                async fetchRecent({ chatId = '', shopId = '', scan = false, limit = 120 } = {}) {
+                async fetchRecent({ chatId = '', shopId = '', scan = false, limit = 0, sinceMs = 0, signal = null } = {}) {
+                    if (signal?.aborted) return { ok: false, aborted: true, payments: [], ts: 0 };
                     if (!this.baseUrl || !/^https?:\/\//i.test(this.baseUrl)) {
                         await engine.resolveRenderListenerUrl?.(shopId);
                     }
+                    if (signal?.aborted) return { ok: false, aborted: true, payments: [], ts: 0 };
                     if (!this.baseUrl || !/^https?:\/\//i.test(this.baseUrl)) {
-                        return { ok: false, payments: [] };
+                        return { ok: false, payments: [], ts: 0 };
                     }
+                    const cleanSinceMs = Math.max(0, Math.floor(Number(sinceMs) || 0));
+                    const defaultLimit = cleanSinceMs > 0 ? 30 : 60;
+                    const resolvedLimit = Math.min(500, Math.max(10, Number(limit) || defaultLimit));
                     const params = new URLSearchParams();
                     if (chatId) params.set('chatId', String(chatId).trim());
                     if (scan) params.set('scan', '1');
-                    params.set('limit', String(Math.min(500, Math.max(30, Number(limit) || 120))));
+                    if (cleanSinceMs > 0) params.set('sinceMs', String(cleanSinceMs));
+                    params.set('limit', String(resolvedLimit));
 
                     const controller = typeof AbortController === 'function' ? new AbortController() : null;
+                    const onExternalAbort = () => {
+                        try { controller?.abort(); } catch (e) {}
+                    };
+                    if (signal && controller) {
+                        signal.addEventListener('abort', onExternalAbort, { once: true });
+                    }
                     const timeoutId = controller ? setTimeout(() => controller.abort(), 7500) : null;
                     try {
                         const res = await fetch(`${this.baseUrl}/recent?${params.toString()}`, {
@@ -10048,9 +10087,13 @@
                             cache: 'no-store',
                             signal: controller ? controller.signal : undefined
                         });
-                        if (!res.ok) return { ok: false, payments: [] };
+                        if (!res.ok) return { ok: false, payments: [], ts: 0 };
                         const data = await res.json();
                         this._lastFetchAt = Date.now();
+                        const serverTs = Number(data?.ts) || 0;
+                        if (serverTs > 0) {
+                            engine.syncClockFromServerTimestamp(serverTs);
+                        }
                         if (data && data.bypassFirebaseDbMap && typeof data.bypassFirebaseDbMap === 'object') {
                             Object.entries(data.bypassFirebaseDbMap).forEach(([normChat, bypassVal]) => {
                                 engine.allowChatId(normChat, bypassVal !== false);
@@ -10059,12 +10102,16 @@
                         return {
                             ok: Boolean(data?.ok !== false),
                             payments: Array.isArray(data?.payments) ? data.payments : [],
-                            cachedPayments: Number(data?.cachedPayments) || 0
+                            cachedPayments: Number(data?.cachedPayments) || 0,
+                            ts: serverTs
                         };
                     } catch (err) {
-                        return { ok: false, payments: [] };
+                        return { ok: false, aborted: Boolean(signal?.aborted || err?.name === 'AbortError'), payments: [], ts: 0 };
                     } finally {
                         if (timeoutId) clearTimeout(timeoutId);
+                        if (signal && controller) {
+                            try { signal.removeEventListener('abort', onExternalAbort); } catch (e) {}
+                        }
                     }
                 },
 
@@ -10284,6 +10331,60 @@
                             }, 8000);
                         }
                     };
+                },
+
+                // Phase 1 (0ms Fast-Path): Synchronous local claim + non-blocking background Render & Cloud audit lock
+                claimTrxOptimistically(trxId, claimMeta = {}) {
+                    const cleanTrx = String(trxId || '').trim();
+                    if (!cleanTrx) return { ok: false, reason: 'missing_trx_id' };
+
+                    const memEntry = this.inMemoryAbaPayments.get(cleanTrx);
+                    if (
+                        this.processedTrxIdsMemory.has(cleanTrx) ||
+                        this._claimingTrxIds.has(cleanTrx) ||
+                        memEntry?.claimedByOrderId
+                    ) {
+                        return { ok: false, reason: 'already_claimed_local' };
+                    }
+
+                    const orderNo = String(claimMeta.orderNo || 'CLAIMED').trim();
+                    // 1. Synchronous 0ms lock across memory & localStorage tabs
+                    this.processedTrxIdsMemory.add(cleanTrx);
+                    persistClaimedTrxId(cleanTrx);
+                    if (memEntry) {
+                        memEntry.claimedByOrderId = orderNo;
+                        memEntry.claimedByInvoiceNo = orderNo;
+                    }
+
+                    // 2. Non-blocking Render listener /claim notification (0ms UI impact)
+                    renderBridge.claimPayment(cleanTrx, orderNo, orderNo);
+
+                    // 3. Non-blocking background Firestore audit lock (never stalls payment modal)
+                    if (b2cDb) {
+                        const nowMs = Date.now();
+                        b2cDb.collection('aba_claimed_trx').doc(cleanTrx).set({
+                            trxId: cleanTrx,
+                            orderNo,
+                            shopId: String(claimMeta.shopId || '').trim(),
+                            sessionId: String(claimMeta.sessionId || '').trim() || null,
+                            amount: Number(claimMeta.amount) || 0,
+                            currency: String(claimMeta.currency || 'KHR').toUpperCase(),
+                            apv: String(claimMeta.apv || '').trim() || null,
+                            payerName: String(claimMeta.payerName || '').trim() || null,
+                            claimedAtMs: nowMs,
+                            claimedAt: firebase.firestore.FieldValue.serverTimestamp()
+                        }, { merge: true }).catch(() => {});
+
+                        if (!engine.shouldBypassFirebaseDb(memEntry?.chatId || '')) {
+                            b2cDb.collection('aba_payments').doc(cleanTrx).set({
+                                claimedByOrderId: orderNo,
+                                claimedByInvoiceNo: orderNo,
+                                claimedAtMs: nowMs
+                            }, { merge: true }).catch(() => {});
+                        }
+                    }
+
+                    return { ok: true, source: 'optimistic_0ms' };
                 },
 
                 async tryClaimTrxAtomically(trxId, claimMeta = {}) {
@@ -10801,6 +10902,8 @@
                     return {
                         sseConnected: Boolean(renderBridge.isConnected),
                         renderUrl: renderBridge.baseUrl,
+                        lastEventAt: Number(renderBridge._lastEventAt) || 0,
+                        sseStale: Boolean(renderBridge.isConnectionStale?.()),
                         inMemoryCount: this.inMemoryAbaPayments.size,
                         claimedCount: this.processedTrxIdsMemory.size,
                         activeIntents: this.activeKhqrIntents.size,
@@ -10980,6 +11083,29 @@
         }
     }
 
+    // Phase 4B: Isolated 1-second KHQR countdown text (keeps PaymentModal free of per-second re-renders)
+    const KhqrCountdownClock = memo(({ expiresAt = 0, isExpired = false, expiredLabel = 'Expired', fallbackSec = 0 }) => {
+        const computeSec = useCallback(() => {
+            if (isExpired) return 0;
+            if (!expiresAt) return Math.max(0, Math.round(Number(fallbackSec) || 0));
+            const nowMs = window.SolarisKHQREngine?.getServerNowMs?.() || Date.now();
+            return Math.max(0, Math.ceil((expiresAt - nowMs) / 1000));
+        }, [expiresAt, isExpired, fallbackSec]);
+
+        const [sec, setSec] = useState(computeSec);
+
+        useEffect(() => {
+            setSec(computeSec());
+            if (isExpired || !expiresAt) return;
+            return SolarisSharedSecondTicker.subscribe(() => {
+                setSec(computeSec());
+            });
+        }, [computeSec, isExpired, expiresAt]);
+
+        if (isExpired || sec <= 0) return expiredLabel;
+        return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+    });
+
     const PaymentModal = ({ total, cart = [], products = [], loyaltyRule = null, customer, shop, systemConfig, todaySales = [], activeShift = null, userProfile = null, defaultMethod = 'KHQR', dark = false, b2cMode = false, fulfilmentType = 'pickup', onFulfilmentTypeChange = null, pickupMinutes = 20, onPickupMinutesChange = null, deliveryZoneEta = '25–40 mins', deliveryFeeKHR = 0, deliveryChargeEval = null, deliveryFeeMeta = null, customerAreaLabel = '', deliveryAddress = '', onDeliveryAddressChange = null, deliveryNote = '', onDeliveryNoteChange = null, onConfirm, onCancel, isProcessing }) => {
         const hasOwnOpenShift = isShiftOwnedByUser(activeShift, userProfile);
         const [method, setMethod] = useState(() => (b2cMode ? 'KHQR' : (defaultMethod || 'KHQR')));
@@ -11025,6 +11151,12 @@
         const isClaimingTrxRef = useRef(false);
         const isPollingInFlightRef = useRef(false);
         const pollCounterRef = useRef(0);
+        const lastDeltaCursorMsRef = useRef(0);
+        const pollAbortControllerRef = useRef(null);
+        const pollReqSeqRef = useRef(0);
+        const lastResumeAtRef = useRef(0);
+        const lastUnmatchedSigRef = useRef('');
+        const lastDiagSigRef = useRef('');
         useEffect(() => {
             isMountedRef.current = true;
             return () => {
@@ -11032,6 +11164,10 @@
                 if (toastTimerRef.current) {
                     clearTimeout(toastTimerRef.current);
                     toastTimerRef.current = null;
+                }
+                if (pollAbortControllerRef.current) {
+                    try { pollAbortControllerRef.current.abort(); } catch (e) {}
+                    pollAbortControllerRef.current = null;
                 }
             };
         }, []);
@@ -11567,6 +11703,7 @@
                 });
             }
             preExistingTrxIdsRef.current = existingIds;
+            lastDeltaCursorMsRef.current = 0;
             activeCloudIntentRef.current = { shopId: targetShopId, billRef: targetBillRef };
             setQrVersion(1);
             setSavedQrMeta(null);
@@ -11606,16 +11743,37 @@
             };
         }, [isKhqrLiveActive, activeKhqrSessionKey, validDurationSec, billRef, baseKhqrDueKhr, effectiveShop?.id, b2cMode, isSplitMethod, validRate, releaseActiveCloudIntent]);
 
-        // Tick KHQR countdown timer every second
+        // Phase 4B: Threshold-only KHQR timer scheduler (fires only at 45s, 24s, 20s, and 0s instead of every 1s)
         useEffect(() => {
             if (!isKhqrTimerReady || !khqrExpiresAt || verifiedAbaPayload) return;
-            const updateRemaining = () => {
+            const THRESHOLDS = [45, 24, 20, 0];
+            let timeoutId = null;
+            let active = true;
+
+            const scheduleNextThreshold = () => {
+                if (!active) return;
                 const nowMs = window.SolarisKHQREngine?.getServerNowMs?.() || Date.now();
-                setRemainingValidSec(Math.max(0, Math.ceil((khqrExpiresAt - nowMs) / 1000)));
+                const sec = Math.max(0, Math.ceil((khqrExpiresAt - nowMs) / 1000));
+                setRemainingValidSec(prev => (prev === sec ? prev : sec));
+                if (sec <= 0) return;
+
+                const nextThreshold = THRESHOLDS.find(t => t < sec);
+                const targetSec = nextThreshold !== undefined ? nextThreshold : 0;
+                const delayMs = Math.max(50, (khqrExpiresAt - targetSec * 1000) - nowMs + 40);
+                clearTimeout(timeoutId);
+                timeoutId = setTimeout(scheduleNextThreshold, delayMs);
             };
-            updateRemaining();
-            const timerId = setInterval(updateRemaining, 1000);
-            return () => clearInterval(timerId);
+
+            scheduleNextThreshold();
+            const unsubClock = window.SolarisKHQREngine?.subscribeClockOffset?.(() => {
+                scheduleNextThreshold();
+            }) || (() => {});
+
+            return () => {
+                active = false;
+                clearTimeout(timeoutId);
+                unsubClock();
+            };
         }, [isKhqrTimerReady, khqrExpiresAt, verifiedAbaPayload]);
 
         const handleExtendValidTimer = useCallback(() => {
@@ -11629,6 +11787,7 @@
                 });
             }
             preExistingTrxIdsRef.current = snapshotIds;
+            lastDeltaCursorMsRef.current = 0;
 
             const targetShopId = String(effectiveShop?.id || '').trim();
             const targetBillRef = String(billRef || '').trim();
@@ -12008,11 +12167,10 @@
             const receivedTrxId = String(parsedAba?.trxId || parsedAba?.apv || billRef || '').trim();
             const resolvedApv = String(parsedAba?.apv || apvRefInput || '').trim();
 
-            // Phase 1 Concurrent Safety Guard: Atomically claim aba_claimed_trx/{trxId} before confirming order
-            if (receivedTrxId && typeof window.SolarisPayWayVerifier?.tryClaimTrxAtomically === 'function') {
-                isClaimingTrxRef.current = true;
-                try {
-                    const claimRes = await window.SolarisPayWayVerifier.tryClaimTrxAtomically(receivedTrxId, {
+            // Phase 1 (0ms Fast-Path): Optimistic synchronous claim — zero awaiting before Verified UI & Auto-Submit
+            if (receivedTrxId) {
+                const claimRes = typeof window.SolarisPayWayVerifier?.claimTrxOptimistically === 'function'
+                    ? window.SolarisPayWayVerifier.claimTrxOptimistically(receivedTrxId, {
                         orderNo: billRef,
                         shopId: effectiveShop?.id || '',
                         sessionId: `${billRef}_${khqrInitiatedAt}`,
@@ -12020,26 +12178,19 @@
                         currency: receivedCurrency,
                         apv: resolvedApv,
                         payerName: parsedAba?.payerName || ''
-                    });
-                    if (!isMountedRef.current || hasAutoConfirmedRef.current) return;
-                    if (claimRes && !claimRes.ok) {
-                        preExistingTrxIdsRef.current.add(receivedTrxId);
-                        setCollisionCandidateAba(prev => (prev?.trxId === receivedTrxId ? null : prev));
-                        if (forceConfirm) {
-                            triggerToast('This bank transaction was already claimed by another order.');
-                        } else {
-                            setTimeout(() => checkLiveNowRef.current?.(false), 120);
-                        }
-                        return;
-                    }
-                } finally {
-                    isClaimingTrxRef.current = false;
-                }
-            }
+                    })
+                    : { ok: true };
 
-            // Lock transaction locally & on Render listener so no parallel poll or tab can double-claim it
-            if (receivedTrxId) {
-                window.SolarisPayWayVerifier?.markTrxProcessed?.(receivedTrxId, billRef, billRef);
+                if (!claimRes.ok) {
+                    preExistingTrxIdsRef.current.add(receivedTrxId);
+                    setCollisionCandidateAba(prev => (prev?.trxId === receivedTrxId ? null : prev));
+                    if (forceConfirm) {
+                        triggerToast('This bank transaction was already claimed by another order.');
+                    } else {
+                        setTimeout(() => checkLiveNowRef.current?.(false), 60);
+                    }
+                    return;
+                }
             }
             releaseActiveCloudIntent();
 
@@ -12153,8 +12304,11 @@
         };
 
         const checkLivePaymentNow = async (opts = false) => {
-            const isManualScan = typeof opts === 'object' ? Boolean(opts?.triggerScan) : Boolean(opts);
+            const isResumeWake = typeof opts === 'object' && Boolean(opts?.isResume);
+            const triggerScan = typeof opts === 'object' ? Boolean(opts?.triggerScan || opts?.isResume) : Boolean(opts);
+            const isManualScan = typeof opts === 'object' ? (Boolean(opts?.triggerScan) && !isResumeWake) : Boolean(opts);
             const shouldReadClipboard = typeof opts === 'object' ? Boolean(opts?.includeClipboard) : Boolean(opts);
+            const forcePreempt = isManualScan || isResumeWake;
             if (!hasOwnOpenShift && !isPaywayAutoVerifyEnabled) return;
             if (verifiedAbaPayload || !isKhqrLiveActive || hasAutoConfirmedRef.current || isProcessing || !isMountedRef.current) return;
             if (!isVerificationWindowOpen) {
@@ -12163,7 +12317,15 @@
                 }
                 return;
             }
-            if (isPollingInFlightRef.current && !isManualScan) return;
+            if (isPollingInFlightRef.current && !forcePreempt) return;
+            // Phase 3: Abort any stale/hanging pre-background fetch so mobile app-switch resume executes at 0ms
+            if (forcePreempt && pollAbortControllerRef.current) {
+                try { pollAbortControllerRef.current.abort(); } catch (e) {}
+                pollAbortControllerRef.current = null;
+            }
+            const reqSeq = ++pollReqSeqRef.current;
+            const reqController = typeof AbortController === 'function' ? new AbortController() : null;
+            pollAbortControllerRef.current = reqController;
             isPollingInFlightRef.current = true;
             if (isManualScan) setIsCheckingLiveAba(true);
             const checkStartMs = performance.now();
@@ -12183,7 +12345,7 @@
                 if (shouldReadClipboard && navigator.clipboard && navigator.clipboard.readText) {
                     try {
                         const clipText = await navigator.clipboard.readText();
-                        if (!isMountedRef.current) return;
+                        if (!isMountedRef.current || pollReqSeqRef.current !== reqSeq) return;
                         if (clipText && clipText.trim().length > 15) {
                             const parsedClip = window.SolarisKHQREngine.parseABAPayWayMessage(clipText);
                             if (parsedClip?.isValid && parsedClip.trxId) {
@@ -12204,14 +12366,30 @@
                 }
 
                 const chatId = (cfg?.paywayChatId || '').trim();
+                const windowFloorMs = khqrInitiatedAt > 0 ? Math.max(0, khqrInitiatedAt - 60000) : 0;
+                const deltaSinceMs = (!isManualScan && lastDeltaCursorMsRef.current > windowFloorMs)
+                    ? (isResumeWake ? Math.max(windowFloorMs, lastDeltaCursorMsRef.current - 15000) : lastDeltaCursorMsRef.current)
+                    : windowFloorMs;
                 const updatesRes = await window.SolarisKHQREngine.fetchRecentAbaPaymentsFromFirestore(
                     chatId,
                     effectiveShop?.id,
                     false,
-                    isManualScan,
-                    true
+                    triggerScan,
+                    true,
+                    {
+                        sinceMs: deltaSinceMs,
+                        limit: isManualScan ? 40 : (isResumeWake ? 30 : 25),
+                        signal: reqController ? reqController.signal : null
+                    }
                 );
-                if (!isMountedRef.current || hasAutoConfirmedRef.current) return;
+                if (!isMountedRef.current || hasAutoConfirmedRef.current || updatesRes?.aborted || pollReqSeqRef.current !== reqSeq) return;
+
+                if (updatesRes.ok) {
+                    const cursorRefTs = updatesRes.serverTs || window.SolarisKHQREngine?.getServerNowMs?.() || Date.now();
+                    if (cursorRefTs > 0) {
+                        lastDeltaCursorMsRef.current = Math.max(windowFloorMs, cursorRefTs - 5000);
+                    }
+                }
 
                 pollCounterRef.current += 1;
                 const elapsedMs = Math.round(performance.now() - checkStartMs);
@@ -12224,51 +12402,65 @@
                         return;
                     }
 
-                    const targetChatId = (cfg?.paywayChatId || '').trim();
-                    const allowedIds = targetChatId
-                        ? targetChatId.split(',').map(s => s.trim().replace(/^-100/, '').replace(/^-/, '')).filter(Boolean)
-                        : [];
-                    const maxAgeMs = Math.max(1, Number(cfg?.autoVerifyWindowMinutes) || 5) * 60 * 1000;
-                    const khqrEng = window.SolarisKHQREngine;
-                    const nowServer = khqrEng?.getServerNowMs?.() || Date.now();
+                    // Phase 4A: Skip unused POS telemetry/list updates in B2C mode and diff-gate in POS mode (0 idle re-renders)
+                    if (!b2cMode || isSplitMethod) {
+                        const targetChatId = (cfg?.paywayChatId || '').trim();
+                        const allowedIds = targetChatId
+                            ? targetChatId.split(',').map(s => s.trim().replace(/^-100/, '').replace(/^-/, '')).filter(Boolean)
+                            : [];
+                        const maxAgeMs = Math.max(1, Number(cfg?.autoVerifyWindowMinutes) || 5) * 60 * 1000;
+                        const khqrEng = window.SolarisKHQREngine;
+                        const nowServer = khqrEng?.getServerNowMs?.() || Date.now();
 
-                    const recentUnclaimedAfterQr = (updatesRes.allAbaMessages || candidates)
-                        .filter(m => {
-                            if (!m.parsedAba?.isValid) return false;
-                            const trxId = String(m.parsedAba.trxId).trim();
-                            if (window.SolarisPayWayVerifier.processedTrxIdsMemory.has(trxId)) return false;
-                            if (allowedIds.length > 0 && m.chatId) {
-                                const strippedMsgId = String(m.chatId).replace(/^-100/, '').replace(/^-/, '').trim();
-                                if (!allowedIds.includes(strippedMsgId)) {
-                                    const cfgMerch = String(cfg?.accountName || '').trim().toUpperCase();
-                                    const msgMerch = String(m.parsedAba?.merchantName || '').trim().toUpperCase();
-                                    if (!cfgMerch || !msgMerch || (!msgMerch.includes(cfgMerch) && !cfgMerch.includes(msgMerch))) return false;
+                        const recentUnclaimedAfterQr = (updatesRes.allAbaMessages || candidates)
+                            .filter(m => {
+                                if (!m.parsedAba?.isValid) return false;
+                                const trxId = String(m.parsedAba.trxId).trim();
+                                if (window.SolarisPayWayVerifier.processedTrxIdsMemory.has(trxId)) return false;
+                                if (allowedIds.length > 0 && m.chatId) {
+                                    const strippedMsgId = String(m.chatId).replace(/^-100/, '').replace(/^-/, '').trim();
+                                    if (!allowedIds.includes(strippedMsgId)) {
+                                        const cfgMerch = String(cfg?.accountName || '').trim().toUpperCase();
+                                        const msgMerch = String(m.parsedAba?.merchantName || '').trim().toUpperCase();
+                                        if (!cfgMerch || !msgMerch || (!msgMerch.includes(cfgMerch) && !cfgMerch.includes(msgMerch))) return false;
+                                    }
                                 }
-                            }
-                            const recMs = khqrEng?.normalizeEpochMs?.(m.parsedAba.receivedAt || m.date) || 0;
-                            const paidEndMs = khqrEng?.normalizeEpochMs?.(m.parsedAba.paidTimeRangeEnd || m.parsedAba.paidTimestamp) || 0;
-                            if (recMs <= 0 && paidEndMs <= 0) return false;
-                            if (paidEndMs > 0 && (nowServer - paidEndMs) > maxAgeMs) return false;
-                            if (recMs > 0 && (nowServer - recMs) > maxAgeMs) return false;
-                            return true;
-                        })
-                        .slice(0, 5);
-                    setUnmatchedLiveAbaList(recentUnclaimedAfterQr);
+                                const recMs = khqrEng?.normalizeEpochMs?.(m.parsedAba.receivedAt || m.date) || 0;
+                                const paidEndMs = khqrEng?.normalizeEpochMs?.(m.parsedAba.paidTimeRangeEnd || m.parsedAba.paidTimestamp) || 0;
+                                if (recMs <= 0 && paidEndMs <= 0) return false;
+                                if (paidEndMs > 0 && (nowServer - paidEndMs) > maxAgeMs) return false;
+                                if (recMs > 0 && (nowServer - recMs) > maxAgeMs) return false;
+                                return true;
+                            })
+                            .slice(0, 5);
 
-                    const latestSeen = candidates[0]?.parsedAba || null;
-                    const activeTransport = window.SolarisBrowserMTProto?.isConnected
-                        ? 'MTProto Direct'
-                        : (window.SolarisRenderBridge?.isConnected
-                            ? 'Render Live SSE'
-                            : (window.SolarisPayWayVerifier?.lastPollTelemetry?.source || 'Bot+Cloud Stream'));
+                        const nextUnmatchedSig = recentUnclaimedAfterQr.map(m => String(m.parsedAba.trxId || '')).join('|');
+                        if (nextUnmatchedSig !== lastUnmatchedSigRef.current) {
+                            lastUnmatchedSigRef.current = nextUnmatchedSig;
+                            setUnmatchedLiveAbaList(recentUnclaimedAfterQr);
+                        }
 
-                    setLiveDiagTelemetry({
-                        pollCount: pollCounterRef.current,
-                        lastLatencyMs: window.SolarisPayWayVerifier?.lastPollTelemetry?.latencyMs || elapsedMs,
-                        source: activeTransport,
-                        lastCheckedTime: window.SolarisKHQREngine?.formatCambodiaTime?.(window.SolarisKHQREngine.getServerNowMs(), true) || '',
-                        lastSeenTrx: latestSeen ? `${latestSeen.amount} ${latestSeen.currency} (APV:${latestSeen.apv})` : null
-                    });
+                        const latestSeen = candidates[0]?.parsedAba || null;
+                        const activeTransport = window.SolarisBrowserMTProto?.isConnected
+                            ? 'MTProto Direct'
+                            : (window.SolarisRenderBridge?.isConnected
+                                ? 'Render Live SSE'
+                                : (window.SolarisPayWayVerifier?.lastPollTelemetry?.source || 'Bot+Cloud Stream'));
+                        const nextLatencyMs = window.SolarisPayWayVerifier?.lastPollTelemetry?.latencyMs || elapsedMs;
+                        const nextSeenTrx = latestSeen ? `${latestSeen.amount} ${latestSeen.currency} (APV:${latestSeen.apv})` : null;
+                        const nextDiagSig = `${activeTransport}|${nextSeenTrx || ''}|${isManualScan ? pollCounterRef.current : Math.floor(nextLatencyMs / 50)}`;
+
+                        if (nextDiagSig !== lastDiagSigRef.current) {
+                            lastDiagSigRef.current = nextDiagSig;
+                            setLiveDiagTelemetry({
+                                pollCount: pollCounterRef.current,
+                                lastLatencyMs: nextLatencyMs,
+                                source: activeTransport,
+                                lastCheckedTime: window.SolarisKHQREngine?.formatCambodiaTime?.(window.SolarisKHQREngine.getServerNowMs(), true) || '',
+                                lastSeenTrx: nextSeenTrx
+                            });
+                        }
+                    }
                 }
 
                 if (isManualScan) {
@@ -12278,9 +12470,16 @@
                     triggerToast(`No matching payment (${Number(khqrDueKhr || 0).toLocaleString()} KHR) inside active window since ${startLabel}.`);
                 }
             } catch (err) {
-                console.warn('Live ABA check warning:', err);
+                if (err?.name !== 'AbortError') {
+                    console.warn('Live ABA check warning:', err);
+                }
             } finally {
-                isPollingInFlightRef.current = false;
+                if (pollReqSeqRef.current === reqSeq) {
+                    isPollingInFlightRef.current = false;
+                    if (pollAbortControllerRef.current === reqController) {
+                        pollAbortControllerRef.current = null;
+                    }
+                }
                 if (isManualScan && isMountedRef.current) setIsCheckingLiveAba(false);
             }
         };
@@ -12332,25 +12531,28 @@
                         return;
                     }
                 }
-                const entries = Array.from(window.SolarisPayWayVerifier.inMemoryAbaPayments.values())
-                    .filter(e => !e.claimedByOrderId && e.parsedAba?.isValid)
-                    .sort((a, b) => (Number(b.date) || 0) - (Number(a.date) || 0));
-                for (const entry of entries) {
-                    if (checkMatchRef.current(entry.parsedAba)) {
-                        handleMatchRef.current(entry.parsedAba);
-                        return;
-                    }
-                }
             }, cfg?.paywayChatId || '');
 
-            // Phase 6: Mobile App-Switch Resume — immediately re-check when returning from ABA Mobile
+            // Phase 3: Mobile ABA App-Switch Instant Resume (0ms Wake-Up)
             const handleAppResume = () => {
                 if (document.visibilityState === 'hidden' || hasAutoConfirmedRef.current) return;
-                window.SolarisRenderBridge?.connect?.(cfg?.paywayChatId || '');
-                checkLiveNowRef.current(false);
+                const nowMs = Date.now();
+                if ((nowMs - lastResumeAtRef.current) < 350) return;
+                lastResumeAtRef.current = nowMs;
+
+                const chatId = cfg?.paywayChatId || '';
+                const bridge = window.SolarisRenderBridge;
+                if (bridge) {
+                    const isStale = typeof bridge.isConnectionStale === 'function'
+                        ? bridge.isConnectionStale(12000)
+                        : !bridge.isConnected;
+                    bridge.connect(chatId, { forceReconnect: isStale, snapshotLimit: 10 });
+                }
+                checkLiveNowRef.current?.({ isResume: true, triggerScan: true, includeClipboard: false });
             };
             document.addEventListener('visibilitychange', handleAppResume);
             window.addEventListener('focus', handleAppResume);
+            window.addEventListener('pageshow', handleAppResume);
 
             return () => {
                 active = false;
@@ -12358,6 +12560,7 @@
                 unsubShared();
                 document.removeEventListener('visibilitychange', handleAppResume);
                 window.removeEventListener('focus', handleAppResume);
+                window.removeEventListener('pageshow', handleAppResume);
             };
         }, [isPaymentVerified, hasOwnOpenShift, isVerificationWindowOpen, isPaywayAutoVerifyEnabled, effectiveShop?.id, cfg?.paywayChatId]);
 
@@ -13255,9 +13458,7 @@
                                                         {isKhqrTimerExpired ? 'Expired Window:' : 'Valid Window:'} <strong>{khqrWindowIntervalLabel}</strong>
                                                     </span>
                                                     <span className="font-black shrink-0">
-                                                        {isKhqrTimerExpired
-                                                            ? '0:00'
-                                                            : `${Math.floor(remainingValidSec / 60)}:${String(remainingValidSec % 60).padStart(2, '0')}`}
+                                                        <KhqrCountdownClock expiresAt={khqrExpiresAt} isExpired={isKhqrTimerExpired} expiredLabel="0:00" fallbackSec={remainingValidSec} />
                                                     </span>
                                                 </div>
                                             )}
@@ -13465,9 +13666,7 @@
                                                         : dark ? 'bg-slate-900 text-emerald-300 border-slate-700' : 'bg-white text-emerald-700 border-slate-200'
                                             }`}>
                                                 <i className={`fas ${isKhqrTimerExpired ? 'fa-hourglass-end' : 'fa-clock'} mr-1`}></i>
-                                                {isKhqrTimerExpired
-                                                    ? 'Expired'
-                                                    : `${Math.floor(remainingValidSec / 60)}:${String(remainingValidSec % 60).padStart(2, '0')}`}
+                                                <KhqrCountdownClock expiresAt={khqrExpiresAt} isExpired={isKhqrTimerExpired} expiredLabel="Expired" fallbackSec={remainingValidSec} />
                                             </span>
                                             {(isKhqrTimerExpired || remainingValidSec <= 45) && !verifiedAbaPayload && (
                                                 <button
@@ -14000,7 +14199,7 @@
                                                                 <span>Ready to scan • Auto-verifies instantly</span>
                                                             </span>
                                                             <span className="font-mono font-black text-slate-700 shrink-0">
-                                                                {Math.floor(remainingValidSec / 60)}:{String(remainingValidSec % 60).padStart(2, '0')}
+                                                                <KhqrCountdownClock expiresAt={khqrExpiresAt} isExpired={isKhqrTimerExpired} expiredLabel="0:00" fallbackSec={remainingValidSec} />
                                                             </span>
                                                         </>
                                                     )}
@@ -14107,9 +14306,7 @@
                                                         {isKhqrTimerExpired ? 'Expired:' : 'Valid:'} <strong>{khqrWindowIntervalLabel}</strong>
                                                     </span>
                                                     <span className="font-black shrink-0">
-                                                        {isKhqrTimerExpired
-                                                            ? '0:00'
-                                                            : `${Math.floor(remainingValidSec / 60)}:${String(remainingValidSec % 60).padStart(2, '0')}`}
+                                                        <KhqrCountdownClock expiresAt={khqrExpiresAt} isExpired={isKhqrTimerExpired} expiredLabel="0:00" fallbackSec={remainingValidSec} />
                                                     </span>
                                                 </div>
                                             )}
@@ -15669,30 +15866,37 @@
                     : '';
 
                 if (liveQty <= 0) {
-                    showToast(
-                        isSwitchingBranch
-                            ? `Attached ${resolvedShop.name} — ${prod.name} just went out of stock.${cartAdjustedNote}`
-                            : `${prod.name} just went out of stock at ${resolvedShop.name}.`,
-                        'info'
-                    );
+                    showToast(`${prod.name} is currently out of stock at ${resolvedShop.name}.${cartAdjustedNote}`, 'info');
                 } else if (isSwitchingBranch) {
-                    showToast(`Attached ${resolvedShop.name} (${liveQty} in stock) — showing ${prod.name}.${cartAdjustedNote}`, 'success');
-                } else {
-                    showToast(`Showing ${prod.name} (${liveQty} in stock) at ${resolvedShop.name}.`, 'info');
+                    showToast(`Attached ${resolvedShop.name} (${liveQty} in stock) • ${prod.name}${cartAdjustedNote}`, 'success');
                 }
             }
-        }, [activeShop, activeReservationMap, handleSelectBranch, showToast]);
+        }, [activeShop, handleSelectBranch, activeReservationMap, showToast]);
 
+        // Phase 2C: Early SSE Pre-Warming as soon as active branch payway_secrets resolves (0ms hot pipe on Checkout)
         useEffect(() => {
-            if (cart.length === 0) return;
-            const chatId = String(activePaywaySecret?.khqrConfigBackup?.paywayChatId || activeShop?.khqrConfig?.paywayChatId || '').trim();
-            const listenerUrl = String(activePaywaySecret?.khqrConfigBackup?.renderListenerUrl || activeShop?.khqrConfig?.renderListenerUrl || '').trim();
-            if (listenerUrl) window.SolarisRenderBridge?.setBaseUrl?.(listenerUrl, false);
-            if (chatId) {
-                window.SolarisKHQREngine?.allowChatId?.(chatId, activePaywaySecret?.khqrConfigBackup?.bypassFirebaseDb !== false);
-                window.SolarisRenderBridge?.connect?.(chatId);
+            if (activeView !== 'store' && !showCheckoutModal) return;
+            const backup = activePaywaySecret?.khqrConfigBackup || {};
+            const shopCfg = activeShop?.khqrConfig || {};
+            const verifyEnabled = backup.paywayVerifyEnabled !== false && shopCfg.paywayVerifyEnabled !== false;
+            if (!verifyEnabled) return;
+
+            const chatId = String(backup.paywayChatId || shopCfg.paywayChatId || '').trim();
+            const listenerUrl = String(backup.renderListenerUrl || shopCfg.renderListenerUrl || '').trim();
+            const bypassDb = backup.bypassFirebaseDb !== undefined
+                ? Boolean(backup.bypassFirebaseDb)
+                : (shopCfg.bypassFirebaseDb !== false);
+
+            if (listenerUrl) {
+                window.SolarisRenderBridge?.setBaseUrl?.(listenerUrl, false);
             }
-        }, [cart.length > 0, activePaywaySecret, activeShop]);
+            if (chatId) {
+                window.SolarisKHQREngine?.allowChatId?.(chatId, bypassDb);
+                if (listenerUrl || window.SolarisRenderBridge?.baseUrl) {
+                    window.SolarisRenderBridge?.connect?.(chatId, { snapshotLimit: 10 });
+                }
+            }
+        }, [activeView, showCheckoutModal, activePaywaySecret, activeShop]);
 
         const exchangeRate = Number(activePaywaySecret?.khqrConfigBackup?.exchangeRate || activeShop?.khqrConfig?.exchangeRate) || 4000;
 
