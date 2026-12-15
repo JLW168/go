@@ -16170,12 +16170,12 @@
 
 
     // --- NEW: Daily Profit Chart Component ---
-    const DailyProfitChart = memo(({ salesData }) => {
+    const DailyProfitChart = memo(({ salesData, computeSaleFinancials }) => {
         const { resolvedTheme } = useTheme();
         const canvasRef = useRef(null);
         const chartRef = useRef(null);
 
-        // Aggregate Data
+        // Aggregate Data (Excludes delivery fees from Product Gross Profit)
         const chartData = useMemo(() => {
             const dailyStats = {};
             
@@ -16195,8 +16195,13 @@
                 if (!dailyStats[dateKey]) {
                     dailyStats[dateKey] = { profit: 0, revenue: 0 };
                 }
-                dailyStats[dateKey].revenue += sale.grandTotal;
-                dailyStats[dateKey].profit += (sale.grandTotal - (sale.totalCost || 0));
+                const fin = typeof computeSaleFinancials === 'function' ? computeSaleFinancials(sale) : null;
+                const deliveryFee = Math.max(0, Number(sale.deliveryFee) || 0);
+                const productNetRev = fin ? fin.productNetRevenueVal : Math.max(0, (Number(sale.grandTotal) || 0) - deliveryFee);
+                const profitVal = fin ? fin.profitVal : (productNetRev - (Number(sale.totalCost) || 0));
+
+                dailyStats[dateKey].revenue += (Number(sale.grandTotal) || 0);
+                dailyStats[dateKey].profit += profitVal;
             });
 
             return {
@@ -16204,10 +16209,10 @@
                 profit: Object.values(dailyStats).map(d => Math.ceil(Number((d.profit || 0).toFixed(6)))),
                 revenue: Object.values(dailyStats).map(d => d.revenue)
             };
-        }, [salesData]);
+        }, [salesData, computeSaleFinancials]);
 
         useEffect(() => {
-            if (!canvasRef.current || !chartData) return;
+            if (!chartData || !canvasRef.current) return;
             let cancelled = false;
 
             window.SolarisBackgroundLibs.ensure('chartjs')
@@ -16375,6 +16380,7 @@
         
         // Filters
         const [selectedShopId, setSelectedShopId] = useState('');
+        const [bizTypeFilter, setBizTypeFilter] = useState('ALL'); // 'ALL' | 'Local' | 'B2C'
         const [dateRangePreset, setDateRangePreset] = useState('today');
         const [startDate, setStartDate] = useState(() => getLocalDateString());
         const [endDate, setEndDate] = useState(() => getLocalDateString());
@@ -16390,7 +16396,7 @@
 
         useEffect(() => {
             setProductCurrentPage(1);
-        }, [productReportMode, debouncedProductSearchTerm, productTierFilter, productSortBy, selectedShopId, startDate, endDate]);
+        }, [productReportMode, debouncedProductSearchTerm, productTierFilter, productSortBy, selectedShopId, bizTypeFilter, startDate, endDate]);
         
         const [monthFilter, setMonthFilter] = useState(() => String(new Date().getMonth()));
         const [yearFilter, setYearFilter] = useState(() => String(new Date().getFullYear()));
@@ -16595,12 +16601,33 @@
             };
         }, [startDate, endDate, needsSalesData]);
 
-        // 0ms Shop-Filtered & Local-Merged Sales View (Local POS + B2C Orders; switching Shops never re-queries Firestore)
-        const salesData = useMemo(() => {
+        // 0ms Shop-Filtered & Local-Merged Sales View (Local POS + B2C Orders; switching Shops or Biz Type never re-queries Firestore)
+        const allChannelSalesData = useMemo(() => {
             const start = parseLocalDateInput(startDate, false);
             const end = parseLocalDateInput(endDate, true);
             return filterAndMergeSalesForReport(rawCloudSales, rawCloudB2cOrders, start, end);
         }, [rawCloudSales, rawCloudB2cOrders, localSalesVersion, startDate, endDate, filterAndMergeSalesForReport]);
+
+        // Live Global Local vs B2C counts across the selected shop & date range
+        const bizTypeCounts = useMemo(() => {
+            let local = 0;
+            let b2c = 0;
+            (allChannelSalesData || []).forEach(s => {
+                if (!s) return;
+                if (s.bizType === 'B2C') b2c += 1;
+                else local += 1;
+            });
+            return { all: local + b2c, local, b2c };
+        }, [allChannelSalesData]);
+
+        // Globally channel-sliced salesData (0 extra Firestore reads)
+        const salesData = useMemo(() => {
+            if (bizTypeFilter === 'ALL') return allChannelSalesData;
+            return allChannelSalesData.filter(s => {
+                const saleBizType = s?.bizType === 'B2C' ? 'B2C' : 'Local';
+                return saleBizType === bizTypeFilter;
+            });
+        }, [allChannelSalesData, bizTypeFilter]);
 
         // --- NEW: Fetch Shifts Data (Lifted from ShiftReportList) ---
         const applyLocalShiftOverrides = useCallback((rawShifts = [], start, end) => {
@@ -16871,8 +16898,8 @@
                 }
             };
 
-            // 1. Index all active sales in the current Sale Detail Report date range
-            (salesData || []).forEach(registerSaleRecord);
+            // 1. Index all active sales across all channels in the current date range
+            (allChannelSalesData || []).forEach(registerSaleRecord);
 
             // 2. Also index all locally cached POS sales so cross-tab/recent sales are always VLOOKUP-able
             if (window.SolarisLocalSalesStore) {
@@ -16880,7 +16907,7 @@
             }
 
             return { byTrxId, byApv, byOrderId, byReceiptNo };
-        }, [salesData]);
+        }, [allChannelSalesData]);
 
         // VLOOKUPs a Bank Statement item against the Sale Detail Report Reference: APV/Trx column
         const vlookupBankVerification = useCallback((bankItem) => {
@@ -17409,7 +17436,7 @@
         // Phase 5.2.1: Auto-reset Bank Statement pagination when search/filter/range changes
         useEffect(() => {
             setBankStateCurrentPage(1);
-        }, [debouncedBankStateSearchTerm, bankStateStatusFilter, selectedShopId, startDate, endDate]);
+        }, [debouncedBankStateSearchTerm, bankStateStatusFilter, selectedShopId, bizTypeFilter, startDate, endDate]);
 
         // Reactive Shop Filter + Search Filter for Bank State (Telegram Feed)
         const shopFilteredBankStateData = useMemo(() => {
@@ -17463,13 +17490,13 @@
             if (activeTab !== 'bank-state') return [];
             const q = debouncedBankStateSearchTerm.toLowerCase().trim();
             return enrichedBankStateRows.filter(row => {
+                if (bizTypeFilter !== 'ALL' && row.bizTypeStr !== bizTypeFilter) return false;
                 if (bankStateStatusFilter === 'VERIFIED' && !row.vlookup.isVerified) return false;
                 if (bankStateStatusFilter === 'UNVERIFIED' && row.vlookup.isVerified) return false;
                 if (!q) return true;
                 return row.searchHaystack.includes(q);
             });
-        }, [activeTab, enrichedBankStateRows, bankStateStatusFilter, debouncedBankStateSearchTerm]);
-
+        }, [activeTab, enrichedBankStateRows, bizTypeFilter, bankStateStatusFilter, debouncedBankStateSearchTerm]);
         const filteredBankStateData = useMemo(() => {
             return filteredBankStateRows.map(row => row.item);
         }, [filteredBankStateRows]);
@@ -18079,11 +18106,13 @@
             }
         };
 
-        // --- Unified Sale Financial Helper (Eliminates duplicate discount/cost/profit/margin math across views & exports) ---
+        // --- Unified Sale Financial Helper (Separates Delivery Fees from Product Gross Profit & Margin) ---
         const computeSaleFinancials = useCallback((sale) => {
             const discountVal = Number(sale?.discount) || (Number(sale?.manualDiscount || 0) + Number(sale?.redemptionAmount || 0));
+            const deliveryFeeVal = Math.max(0, Number(sale?.deliveryFee) || 0);
             const revenueVal = Number(sale?.grandTotal) || 0;
-            const subtotalVal = Number(sale?.subtotal) || (revenueVal + discountVal);
+            const productNetRevenueVal = Math.max(0, revenueVal - deliveryFeeVal);
+            const subtotalVal = Number(sale?.subtotal) || (productNetRevenueVal + discountVal);
             const fallbackItemsCost = (sale?.items || []).reduce((sum, i) => {
                 const q = Number(i.quantity) || 0;
                 const c = i.cost !== undefined && i.cost !== null
@@ -18094,9 +18123,9 @@
             const costVal = sale?.totalCost !== undefined && sale?.totalCost !== null
                 ? (Number(sale.totalCost) || 0)
                 : fallbackItemsCost;
-            const profitVal = revenueVal - costVal;
-            const marginPct = revenueVal > 0 ? ((profitVal / revenueVal) * 100) : 0;
-            return { discountVal, subtotalVal, revenueVal, costVal, profitVal, marginPct };
+            const profitVal = productNetRevenueVal - costVal;
+            const marginPct = productNetRevenueVal > 0 ? ((profitVal / productNetRevenueVal) * 100) : 0;
+            return { discountVal, subtotalVal, deliveryFeeVal, productNetRevenueVal, revenueVal, costVal, profitVal, marginPct };
         }, [productMap]);
 
         // Memoized Receipt Search List for Manual Link Payment Modal (Strictly "Unverified" Status Only)
@@ -18121,47 +18150,100 @@
                 });
         }, [salesData, linkPaymentData, linkReceiptSearch, isReceiptUnverifiedStatus, doesPaymentAmountMatchSale]);
 
-        // Detects if the user searched a receipt number that exists but is excluded because it is not "Unverified"
         const blockedSearchReceiptMatch = useMemo(() => {
+            if (!linkPaymentData) return null;
             const q = linkReceiptSearch.trim().toLowerCase();
-            if (!linkPaymentData || !q) return null;
-            const found = (salesData || []).find(s => (s.receiptNo || '').toLowerCase().includes(q));
-            if (!found || isReceiptUnverifiedStatus(found)) return null;
+            if (!q) return null;
+            const found = salesData.find(s =>
+                s && !isReceiptUnverifiedStatus(s) && (s.receiptNo || '').toLowerCase().includes(q)
+            );
+            if (!found) return null;
             const bankMeta = resolveSaleBankVerifyMeta(found);
             const statusLabel = found.status === 'void'
                 ? 'VOID'
                 : bankMeta.isBank
-                    ? (bankMeta.isVerified ? 'PAID / VERIFIED' : 'UNVERIFIED')
-                    : 'CASH (PAID)';
+                    ? (bankMeta.isVerified ? 'PAID / VERIFIED' : 'PAID / UNVERIFIED')
+                    : 'PAID (CASH)';
             return { receiptNo: found.receiptNo, statusLabel };
         }, [salesData, linkPaymentData, linkReceiptSearch, isReceiptUnverifiedStatus, resolveSaleBankVerifyMeta]);
 
-        // Summary KPI Aggregations (Excludes Voided Sales — Gated to Summary Tab)
+        // Summary KPI Aggregations (Excludes Voided Sales & Separates Delivery Fees from Product Profit — Gated to Summary Tab)
         const summaryStats = useMemo(() => {
             if (activeTab !== 'summary') {
                 return {
                     totalRevenue: 0,
+                    totalProductRevenue: 0,
+                    totalDeliveryFees: 0,
+                    deliveryOrderCount: 0,
                     totalCost: 0,
                     totalProfit: 0,
+                    grossMarginPct: 0,
                     totalTransactions: 0,
                     avgTicket: 0,
                     splitCount: 0,
                     splitTotal: 0,
+                    localRevenue: 0,
+                    localCount: 0,
+                    b2cRevenue: 0,
+                    b2cCount: 0,
+                    b2cPickupCount: 0,
+                    b2cPickupRevenue: 0,
+                    b2cDeliveryCount: 0,
+                    b2cDeliveryRevenue: 0,
+                    b2cSyncedCount: 0,
+                    b2cPendingSyncCount: 0,
                     paymentMethods: {}
                 };
             }
             const validSales = (salesData || []).filter(s => s && s.status !== 'void');
             let totalRevenue = 0;
+            let totalProductRevenue = 0;
+            let totalDeliveryFees = 0;
+            let deliveryOrderCount = 0;
             let totalCost = 0;
             let splitCount = 0;
             let splitTotal = 0;
+            let localRevenue = 0;
+            let localCount = 0;
+            let b2cRevenue = 0;
+            let b2cCount = 0;
+            let b2cPickupCount = 0;
+            let b2cPickupRevenue = 0;
+            let b2cDeliveryCount = 0;
+            let b2cDeliveryRevenue = 0;
+            let b2cSyncedCount = 0;
+            let b2cPendingSyncCount = 0;
             const paymentMethods = {};
 
             validSales.forEach(s => {
                 const fin = computeSaleFinancials(s);
                 const breakdown = getSalePaymentBreakdown(s);
                 totalRevenue += fin.revenueVal;
+                totalProductRevenue += fin.productNetRevenueVal;
+                totalDeliveryFees += fin.deliveryFeeVal;
+                if (fin.deliveryFeeVal > 0) deliveryOrderCount += 1;
                 totalCost += fin.costVal;
+
+                if (s.bizType === 'B2C' || s.isB2cOrder) {
+                    b2cRevenue += fin.revenueVal;
+                    b2cCount += 1;
+                    const isDelivery = String(s.fulfilmentType || '').toLowerCase() === 'delivery';
+                    if (isDelivery) {
+                        b2cDeliveryCount += 1;
+                        b2cDeliveryRevenue += fin.revenueVal;
+                    } else {
+                        b2cPickupCount += 1;
+                        b2cPickupRevenue += fin.revenueVal;
+                    }
+                    if (String(s.posSyncStatus || '').toLowerCase() === 'synced') {
+                        b2cSyncedCount += 1;
+                    } else {
+                        b2cPendingSyncCount += 1;
+                    }
+                } else {
+                    localRevenue += fin.revenueVal;
+                    localCount += 1;
+                }
 
                 if (breakdown.isSplit) {
                     splitCount += 1;
@@ -18179,17 +18261,32 @@
             });
 
             const totalTransactions = validSales.length;
-            const totalProfit = Math.ceil(Number((totalRevenue - totalCost).toFixed(6)));
+            const totalProfit = Math.ceil(Number((totalProductRevenue - totalCost).toFixed(6)));
+            const grossMarginPct = totalProductRevenue > 0 ? ((totalProfit / totalProductRevenue) * 100) : 0;
             const avgTicket = totalTransactions > 0 ? totalRevenue / totalTransactions : 0;
 
             return {
                 totalRevenue,
+                totalProductRevenue,
+                totalDeliveryFees,
+                deliveryOrderCount,
                 totalCost,
                 totalProfit,
+                grossMarginPct,
                 totalTransactions,
                 avgTicket,
                 splitCount,
                 splitTotal,
+                localRevenue,
+                localCount,
+                b2cRevenue,
+                b2cCount,
+                b2cPickupCount,
+                b2cPickupRevenue,
+                b2cDeliveryCount,
+                b2cDeliveryRevenue,
+                b2cSyncedCount,
+                b2cPendingSyncCount,
                 paymentMethods
             };
         }, [activeTab, salesData, computeSaleFinancials]);
@@ -18498,7 +18595,6 @@
 
         // Sale Detail Report View State & Hover Popover
         const [detailViewMode, setDetailViewMode] = useState('receipts'); // 'receipts' | 'items' | 'voided'
-        const [detailBizTypeFilter, setDetailBizTypeFilter] = useState('ALL'); // 'ALL' | 'Local' | 'B2C'
         const [detailSearchTerm, setDetailSearchTerm] = useState('');
         const debouncedDetailSearchTerm = useDebounce(detailSearchTerm, 200);
         const [detailCurrentPage, setDetailCurrentPage] = useState(1);
@@ -18509,20 +18605,7 @@
 
         useEffect(() => {
             setDetailCurrentPage(1);
-        }, [detailViewMode, detailBizTypeFilter, debouncedDetailSearchTerm, selectedShopId, startDate, endDate]);
-
-        // Phase 2.1: Live Local vs B2C counts for the Sale Detail Report Biz Type filter (tab-gated)
-        const detailBizTypeCounts = useMemo(() => {
-            if (activeTab !== 'details') return { all: 0, local: 0, b2c: 0 };
-            let local = 0;
-            let b2c = 0;
-            (salesData || []).forEach(s => {
-                if (!s) return;
-                if (s.bizType === 'B2C') b2c += 1;
-                else local += 1;
-            });
-            return { all: local + b2c, local, b2c };
-        }, [activeTab, salesData]);
+        }, [detailViewMode, bizTypeFilter, debouncedDetailSearchTerm, selectedShopId, startDate, endDate]);
 
         // Phase 2.2: Reusable Biz Type badge (Local POS vs B2C Online with Pickup/Delivery indicator)
         const renderBizTypeBadge = useCallback((bizType, fulfilmentType = '') => {
@@ -18575,7 +18658,6 @@
             return [...salesData]
                 .filter(sale => {
                     const saleBizType = sale.bizType === 'B2C' ? 'B2C' : 'Local';
-                    if (detailBizTypeFilter !== 'ALL' && saleBizType !== detailBizTypeFilter) return false;
                     if (!q) return true;
                     const bankMeta = resolveSaleBankVerifyMeta(sale);
                     const matchBizType = saleBizType.toLowerCase().includes(q) || (sale.fulfilmentType || '').toLowerCase().includes(q);
@@ -18603,7 +18685,7 @@
                     return matchBizType || matchReceipt || matchCashier || matchCustomer || matchShop || matchApvOrTrx || matchItem || matchVoidedMeta;
                 })
                 .sort((a, b) => (safeToDate(b.timestamp || b.createdAt) || 0) - (safeToDate(a.timestamp || a.createdAt) || 0));
-        }, [activeTab, salesData, detailBizTypeFilter, debouncedDetailSearchTerm, resolveSaleBankVerifyMeta]);
+        }, [activeTab, salesData, debouncedDetailSearchTerm, resolveSaleBankVerifyMeta]);
 
         const expandAllReceipts = () => {
             const allMap = {};
@@ -18685,7 +18767,6 @@
             (salesData || []).forEach(sale => {
                 if (!sale) return;
                 const saleBizType = sale.bizType === 'B2C' ? 'B2C' : 'Local';
-                if (detailBizTypeFilter !== 'ALL' && saleBizType !== detailBizTypeFilter) return;
                 const isLinked = !!(sale.voidCreditRedeemed || sale.linkedReplacementReceiptNo);
                 const replacementInv = sale.linkedReplacementReceiptNo || '';
                 const exchangeStatusLabel = isLinked
@@ -18782,7 +18863,7 @@
                 : entries;
 
             return filtered.sort((a, b) => (safeToDate(b.voidDate) || 0) - (safeToDate(a.voidDate) || 0));
-        }, [activeTab, salesData, detailBizTypeFilter, debouncedDetailSearchTerm]);
+        }, [activeTab, salesData, debouncedDetailSearchTerm]);
 
         const totalDetailReceiptPages = Math.max(1, Math.ceil(sortedDetailSales.length / detailItemsPerPage));
         const paginatedDetailSales = useMemo(() => {
@@ -18812,28 +18893,40 @@
             }
             const wb = XLSX.utils.book_new();
             let ws;
-            let filename = `Report_${activeTab}_${startDate}`;
+            const isBizFilteredTab = ['summary', 'details', 'products', 'cashier', 'bank-state'].includes(activeTab);
+            const bizSuffix = isBizFilteredTab && bizTypeFilter !== 'ALL' ? `_${bizTypeFilter}` : '';
+            const bizLabel = bizTypeFilter === 'B2C'
+                ? 'B2C Online'
+                : bizTypeFilter === 'Local'
+                    ? 'Local POS'
+                    : 'All Biz (Local POS + B2C Online)';
+            let filename = `Report_${activeTab}_${startDate}${bizSuffix}`;
 
             if (activeTab === 'summary') {
                 const data = [
                     ['Sale Summary Report'],
                     ['Period:', `${startDate} to ${endDate}`],
                     ['Shop:', selectedShopId ? shopMap.get(selectedShopId)?.name : 'All Shops'],
+                    ['Biz Type:', bizLabel],
                     [],
-                    ['Total Sales', `៛${khrFormatter.format(summaryStats.totalRevenue)}`],
+                    ['Total Sales (Incl. Delivery)', `៛${khrFormatter.format(summaryStats.totalRevenue)}`],
+                    ['Product Net Revenue', `៛${khrFormatter.format(summaryStats.totalProductRevenue)}`],
+                    ['Delivery Fees Collected (Pass-Through)', `៛${khrFormatter.format(summaryStats.totalDeliveryFees)}`],
                     ['Total Transactions', summaryStats.totalTransactions],
                     ['Average Ticket', `៛${khrFormatter.format(summaryStats.avgTicket)}`],
-                    ['Gross Profit', `៛${khrFormatter.format(summaryStats.totalProfit)}`],
+                    ['Product Gross Profit (Excl. Delivery)', `៛${khrFormatter.format(summaryStats.totalProfit)}`],
+                    ['Product Gross Margin (%)', `${summaryStats.grossMarginPct.toFixed(2)}%`],
                     [],
                     ['Payment Method', 'Amount'],
                     ...Object.entries(summaryStats.paymentMethods).map(([k, v]) => [k, v])
                 ];
                 ws = XLSX.utils.aoa_to_sheet(data);
-                ws['!cols'] = [{wch:20}, {wch:20}];
+                ws['!cols'] = [{wch:34}, {wch:22}];
             } 
             else if (activeTab === 'products') {
                 const prodSheetData = filteredProductStats.map((p, i) => ({
                     'Rank': i + 1,
+                    'Biz Type': bizLabel,
                     'Hot Status': p.tier.label,
                     'Hot Score (0-100)': p.hotScore,
                     'Product Name': p.name,
@@ -18849,6 +18942,7 @@
                 }));
                 const vendorSheetData = filteredVendorHotStats.map((v, i) => ({
                     'Rank': i + 1,
+                    'Biz Type': bizLabel,
                     'Hot Status': v.tier.label,
                     'Hot Score (0-100)': v.hotScore,
                     'Vendor Name': v.vendorName,
@@ -18862,12 +18956,12 @@
                     'Sale Margin (%)': parseFloat(v.marginPct.toFixed(2))
                 }));
                 const wsProducts = XLSX.utils.json_to_sheet(prodSheetData);
-                wsProducts['!cols'] = [{wch:8}, {wch:16}, {wch:16}, {wch:30}, {wch:15}, {wch:22}, {wch:20}, {wch:12}, {wch:20}, {wch:16}, {wch:18}, {wch:18}, {wch:14}];
+                wsProducts['!cols'] = [{wch:8}, {wch:18}, {wch:16}, {wch:16}, {wch:30}, {wch:15}, {wch:22}, {wch:20}, {wch:12}, {wch:20}, {wch:16}, {wch:18}, {wch:18}, {wch:14}];
                 const wsVendors = XLSX.utils.json_to_sheet(vendorSheetData);
-                wsVendors['!cols'] = [{wch:8}, {wch:16}, {wch:16}, {wch:24}, {wch:14}, {wch:32}, {wch:14}, {wch:20}, {wch:16}, {wch:18}, {wch:18}, {wch:14}];
+                wsVendors['!cols'] = [{wch:8}, {wch:18}, {wch:16}, {wch:16}, {wch:24}, {wch:14}, {wch:32}, {wch:14}, {wch:20}, {wch:16}, {wch:18}, {wch:18}, {wch:14}];
                 XLSX.utils.book_append_sheet(wb, wsProducts, "Hot Sale Products");
                 XLSX.utils.book_append_sheet(wb, wsVendors, "Hot Sale Vendors");
-                XLSX.writeFile(wb, `Smart_Hot_Sale_Report_${startDate}_to_${endDate}.xlsx`);
+                XLSX.writeFile(wb, `Smart_Hot_Sale_Report_${startDate}_to_${endDate}${bizSuffix}.xlsx`);
                 return;
             } 
             else if (activeTab === 'details') {
@@ -19011,12 +19105,22 @@
                 const wsVoided = XLSX.utils.json_to_sheet(voidedSheetData);
                 wsVoided['!cols'] = [{wch:22}, {wch:18}, {wch:10}, {wch:12}, {wch:14}, {wch:18}, {wch:16}, {wch:28}, {wch:14}, {wch:12}, {wch:16}, {wch:18}, {wch:26}, {wch:22}];
 
-                const bizSuffix = detailBizTypeFilter !== 'ALL' ? `_${detailBizTypeFilter}` : '';
                 XLSX.utils.book_append_sheet(wb, wsReceipts, "Receipts");
                 XLSX.utils.book_append_sheet(wb, ws, "Line Items"); // ws is itemData
                 XLSX.utils.book_append_sheet(wb, wsVoided, "Voided Items");
-                XLSX.writeFile(wb, `${filename}${bizSuffix}.xlsx`);
+                XLSX.writeFile(wb, `${filename}.xlsx`);
                 return; // Return early since we appended 3 sheets
+            }
+            else if (activeTab === 'cashier') {
+                const data = cashierStats.map(c => ({
+                    'Cashier Name': c.name,
+                    'Shop': c.shopName,
+                    'Biz Type': bizLabel,
+                    'Transactions': c.count,
+                    'Total Collected (KHR)': c.revenue
+                }));
+                ws = XLSX.utils.json_to_sheet(data);
+                ws['!cols'] = [{wch:20}, {wch:20}, {wch:20}, {wch:15}, {wch:20}];
             }
             else if (activeTab === 'cashier') {
                 const data = cashierStats.map(c => ({
@@ -19910,8 +20014,8 @@
                             )}
                         </div>
 
-                        {/* 2. Two-Column Grid: Filter by Shop & Report Type */}
-                        <div className="grid grid-cols-2 gap-2.5 sm:gap-4 pt-1">
+                        {/* 2. Three-Column Grid: Filter by Shop, Biz Type & Report Type */}
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-4 pt-1">
                             <div className="min-w-0">
                                 <label className="block text-xs sm:text-sm font-medium text-slate-300 mb-1.5 truncate">
                                     <i className="fas fa-store-alt text-orange-400 mr-1.5"></i>Filter by Shop
@@ -19934,6 +20038,27 @@
 
                             <div className="min-w-0">
                                 <label className="block text-xs sm:text-sm font-medium text-slate-300 mb-1.5 truncate">
+                                    <i className="fas fa-layer-group text-cyan-400 mr-1.5"></i>Biz Type
+                                </label>
+                                <div className="relative">
+                                    <select
+                                        value={bizTypeFilter}
+                                        onChange={e => setBizTypeFilter(e.target.value)}
+                                        className="w-full bg-slate-700 text-slate-100 pl-3 pr-8 py-2.5 text-xs sm:text-sm border border-slate-600 rounded-xl focus:ring-2 focus:ring-cyan-500 outline-none cursor-pointer font-semibold appearance-none truncate h-[42px]"
+                                        title="Filter all Sale Report tabs by Biz Type (Local POS vs B2C Online)"
+                                    >
+                                        <option value="ALL">🌐 All Biz ({bizTypeCounts.all})</option>
+                                        <option value="Local">🏪 Local POS ({bizTypeCounts.local})</option>
+                                        <option value="B2C">🛍️ B2C Online ({bizTypeCounts.b2c})</option>
+                                    </select>
+                                    <div className="absolute inset-y-0 right-0 flex items-center px-2.5 pointer-events-none text-slate-400">
+                                        <i className="fas fa-chevron-down text-xs"></i>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="min-w-0">
+                                <label className="block text-xs sm:text-sm font-medium text-slate-300 mb-1.5 truncate">
                                     <i className="fas fa-chart-pie text-purple-400 mr-1.5"></i>Report Type
                                 </label>
                                 <div className="relative">
@@ -19946,7 +20071,7 @@
                                         <option value="details">🧾 Sale Detail Report</option>
                                         <option value="products">📦 Sale By Product</option>
                                         <option value="cashier">👤 Sale By Cashier</option>
-                                                    <option value="shifts">⏰ Shift Report</option>
+                                        <option value="shifts">⏰ Shift Report</option>
                                         <option value="cash-drop">💰 CDR</option>
                                         <option value="bank-state">🏦 Bank Statement (TG Feed)</option>
                                         <option value="cleared-carts">🗑️ Cleared Carts Log</option>
@@ -19973,6 +20098,11 @@
                                         <div className="min-w-0">
                                             <p className="text-slate-400 text-xs sm:text-sm uppercase font-bold tracking-wider truncate">Total Sales</p>
                                             <h3 className="text-xl sm:text-3xl font-black text-emerald-400 mt-1 sm:mt-2 truncate">៛{khrFormatter.format(summaryStats.totalRevenue)}</h3>
+                                            {summaryStats.totalDeliveryFees > 0 && (
+                                                <p className="text-[10px] sm:text-xs text-slate-400 mt-1 truncate">
+                                                    Products: <span className="text-slate-200 font-semibold">៛{khrFormatter.format(summaryStats.totalProductRevenue)}</span> • Delivery: <span className="text-cyan-300 font-semibold">៛{khrFormatter.format(summaryStats.totalDeliveryFees)}</span>
+                                                </p>
+                                            )}
                                         </div>
                                         <div className="hidden sm:flex w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 items-center justify-center shrink-0 ml-3">
                                             <i className="fas fa-Coins text-xl fa-coins"></i>
@@ -19991,7 +20121,9 @@
                                         <div className="min-w-0">
                                             <p className="text-slate-400 text-xs sm:text-sm uppercase font-bold tracking-wider truncate">Est. Gross Profit</p>
                                             <h3 className="text-xl sm:text-3xl font-black text-yellow-400 mt-1 sm:mt-2 truncate">៛{khrFormatter.format(summaryStats.totalProfit)}</h3>
-                                            <p className="text-[10px] sm:text-xs text-slate-500 mt-1 truncate">Based on product cost</p>
+                                            <p className="text-[10px] sm:text-xs text-slate-400 mt-1 truncate">
+                                                {summaryStats.totalDeliveryFees > 0 ? 'Excl. delivery fees' : 'Based on product cost'} • <span className="text-cyan-400 font-bold">{summaryStats.grossMarginPct.toFixed(1)}%</span> margin
+                                            </p>
                                         </div>
                                         <div className="hidden sm:flex w-12 h-12 rounded-xl bg-yellow-500/10 border border-yellow-500/20 text-yellow-400 items-center justify-center shrink-0 ml-3">
                                             <i className="fas fa-chart-line text-xl"></i>
@@ -20013,7 +20145,7 @@
                                     <h4 className="text-lg font-bold text-slate-200 mb-4 flex items-center gap-2">
                                         <i className="fas fa-chart-bar text-green-500"></i> Gross Profit Trend
                                     </h4>
-                                    <DailyProfitChart salesData={salesData} />
+                                    <DailyProfitChart salesData={salesData} computeSaleFinancials={computeSaleFinancials} />
                                 </Card>
 
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -20042,7 +20174,157 @@
                                                     </div>
                                                 </div>
                                             ))}
+
+                                            {summaryStats.totalDeliveryFees > 0 && (
+                                                <div className="pt-3 mt-3 border-t border-slate-700/80 flex items-center justify-between gap-3">
+                                                    <div className="min-w-0">
+                                                        <div className="text-xs sm:text-sm font-bold text-cyan-300 flex items-center gap-1.5">
+                                                            <i className="fas fa-motorcycle text-cyan-400"></i>
+                                                            <span>Delivery Fees Collected</span>
+                                                        </div>
+                                                        <p className="text-[11px] text-slate-400 mt-0.5">
+                                                            {summaryStats.deliveryOrderCount} delivery order{summaryStats.deliveryOrderCount > 1 ? 's' : ''} • Excluded from Product Gross Profit
+                                                        </p>
+                                                    </div>
+                                                    <span className="text-sm sm:text-base font-black font-mono text-cyan-300 shrink-0">
+                                                        ៛{khrFormatter.format(summaryStats.totalDeliveryFees)}
+                                                    </span>
+                                                </div>
+                                            )}
                                         </div>
+                                    </Card>
+
+                                    {/* Channel & Fulfilment Breakdown Card (Local POS vs. B2C Online) */}
+                                    <Card>
+                                        <div className="flex items-center justify-between gap-2 mb-4">
+                                            <h4 className="text-lg font-bold text-slate-200 flex items-center gap-2">
+                                                <i className="fas fa-layer-group text-cyan-400 text-base"></i>
+                                                <span>Channel Breakdown</span>
+                                            </h4>
+                                            {summaryStats.b2cCount > 0 && (
+                                                summaryStats.b2cPendingSyncCount > 0 ? (
+                                                    <span
+                                                        className="px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[11px] font-bold flex items-center gap-1.5"
+                                                        title="Paid B2C orders waiting to be synced to POS"
+                                                    >
+                                                        <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span>
+                                                        <span>{summaryStats.b2cPendingSyncCount} Pending Sync</span>
+                                                    </span>
+                                                ) : (
+                                                    <span
+                                                        className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 text-[11px] font-bold flex items-center gap-1"
+                                                        title="All B2C orders in this period are synced"
+                                                    >
+                                                        <i className="fas fa-check-circle text-[10px]"></i>
+                                                        <span>B2C Synced</span>
+                                                    </span>
+                                                )
+                                            )}
+                                        </div>
+
+                                        {(() => {
+                                            const localPct = summaryStats.totalRevenue > 0
+                                                ? (summaryStats.localRevenue / summaryStats.totalRevenue) * 100
+                                                : 0;
+                                            const b2cPct = summaryStats.totalRevenue > 0
+                                                ? (summaryStats.b2cRevenue / summaryStats.totalRevenue) * 100
+                                                : 0;
+
+                                            return (
+                                                <div className="space-y-4">
+                                                    {/* Local POS Row */}
+                                                    <div>
+                                                        <div className="flex justify-between items-baseline text-sm mb-1 gap-2">
+                                                            <span className="text-slate-300 font-semibold flex items-center gap-1.5">
+                                                                <i className="fas fa-store text-emerald-400 text-xs"></i>
+                                                                <span>Local POS</span>
+                                                                <span className="text-xs text-slate-400 font-normal">({summaryStats.localCount} tx)</span>
+                                                            </span>
+                                                            <span className="text-slate-200 font-bold font-mono whitespace-nowrap">
+                                                                ៛{khrFormatter.format(summaryStats.localRevenue)}
+                                                                <span className="text-xs text-slate-400 font-normal ml-1.5">({localPct.toFixed(1)}%)</span>
+                                                            </span>
+                                                        </div>
+                                                        <div className="w-full bg-slate-700 rounded-full h-2">
+                                                            <div
+                                                                className="h-2 rounded-full bg-emerald-500 transition-all duration-300"
+                                                                style={{ width: `${localPct}%` }}
+                                                            ></div>
+                                                        </div>
+                                                    </div>
+
+                                                    {/* B2C Online Row */}
+                                                    <div>
+                                                        <div className="flex justify-between items-baseline text-sm mb-1 gap-2">
+                                                            <span className="text-slate-300 font-semibold flex items-center gap-1.5">
+                                                                <i className="fas fa-shopping-bag text-cyan-400 text-xs"></i>
+                                                                <span>B2C Online</span>
+                                                                <span className="text-xs text-slate-400 font-normal">({summaryStats.b2cCount} tx)</span>
+                                                            </span>
+                                                            <span className="text-cyan-300 font-bold font-mono whitespace-nowrap">
+                                                                ៛{khrFormatter.format(summaryStats.b2cRevenue)}
+                                                                <span className="text-xs text-slate-400 font-normal ml-1.5">({b2cPct.toFixed(1)}%)</span>
+                                                            </span>
+                                                        </div>
+                                                        <div className="w-full bg-slate-700 rounded-full h-2">
+                                                            <div
+                                                                className="h-2 rounded-full bg-cyan-500 transition-all duration-300"
+                                                                style={{ width: `${b2cPct}%` }}
+                                                            ></div>
+                                                        </div>
+                                                    </div>
+
+                                                    {/* B2C Fulfilment Split (Pickup vs. Delivery) & Sync Health */}
+                                                    <div className="pt-3 mt-3 border-t border-slate-700/80 space-y-2.5">
+                                                        <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                                                            B2C Fulfilment Split
+                                                        </div>
+                                                        <div className="grid grid-cols-2 gap-2.5">
+                                                            <div className="bg-slate-900/60 p-2.5 rounded-xl border border-slate-700/80">
+                                                                <div className="text-[11px] text-slate-400 font-semibold flex items-center gap-1.5">
+                                                                    <i className="fas fa-shopping-bag text-sky-400 text-[10px]"></i>
+                                                                    <span>Pickup</span>
+                                                                </div>
+                                                                <div className="text-sm font-black text-slate-100 font-mono mt-1">
+                                                                    {summaryStats.b2cPickupCount} <span className="text-[11px] font-normal text-slate-400">orders</span>
+                                                                </div>
+                                                                <div className="text-[11px] font-mono text-sky-300 font-bold">
+                                                                    ៛{khrFormatter.format(summaryStats.b2cPickupRevenue)}
+                                                                </div>
+                                                            </div>
+                                                            <div className="bg-slate-900/60 p-2.5 rounded-xl border border-slate-700/80">
+                                                                <div className="text-[11px] text-slate-400 font-semibold flex items-center gap-1.5">
+                                                                    <i className="fas fa-motorcycle text-cyan-400 text-[10px]"></i>
+                                                                    <span>Delivery</span>
+                                                                </div>
+                                                                <div className="text-sm font-black text-slate-100 font-mono mt-1">
+                                                                    {summaryStats.b2cDeliveryCount} <span className="text-[11px] font-normal text-slate-400">orders</span>
+                                                                </div>
+                                                                <div className="text-[11px] font-mono text-cyan-300 font-bold">
+                                                                    ៛{khrFormatter.format(summaryStats.b2cDeliveryRevenue)}
+                                                                </div>
+                                                            </div>
+                                                        </div>
+
+                                                        {summaryStats.b2cCount > 0 && (
+                                                            <div className="flex items-center justify-between text-[11px] text-slate-400 bg-slate-900/50 px-3 py-1.5 rounded-lg border border-slate-700/60">
+                                                                <span>
+                                                                    <i className="fas fa-sync-alt text-cyan-400 mr-1.5"></i>
+                                                                    B2C POS Sync Health
+                                                                </span>
+                                                                <span className="font-mono font-bold">
+                                                                    <span className="text-emerald-400">{summaryStats.b2cSyncedCount} Synced</span>
+                                                                    <span className="text-slate-600 mx-1.5">•</span>
+                                                                    <span className={summaryStats.b2cPendingSyncCount > 0 ? 'text-amber-300' : 'text-slate-400'}>
+                                                                        {summaryStats.b2cPendingSyncCount} Pending
+                                                                    </span>
+                                                                </span>
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })()}
                                     </Card>
                                 </div>
                             </div>
@@ -20514,8 +20796,8 @@
                                             )}
                                         </div>
 
-                                        {/* Search Box + Biz Type Filter + View Switcher on the Same Line */}
-                                        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-2 flex-1 md:max-w-2xl justify-end min-w-0">
+                                        {/* Search Box + View Switcher on the Same Line */}
+                                        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-2 flex-1 md:max-w-xl justify-end min-w-0">
                                             <div className="relative flex-1 min-w-[160px]">
                                                 <input
                                                     type="text"
@@ -20535,23 +20817,6 @@
                                                         <i className="fas fa-times-circle text-xs"></i>
                                                     </button>
                                                 )}
-                                            </div>
-
-                                            {/* Phase 2.1: Biz Type Filter Dropdown (All / Local / B2C) */}
-                                            <div className="relative shrink-0">
-                                                <select
-                                                    value={detailBizTypeFilter}
-                                                    onChange={e => setDetailBizTypeFilter(e.target.value)}
-                                                    className="bg-slate-900/90 text-slate-100 pl-2.5 pr-7 py-1.5 rounded-xl border border-slate-600 focus:ring-2 focus:ring-cyan-500 outline-none text-xs font-bold cursor-pointer appearance-none h-[38px]"
-                                                    title="Filter Sale Detail Report by Biz Type (Local vs B2C)"
-                                                >
-                                                    <option value="ALL">All Biz ({detailBizTypeCounts.all})</option>
-                                                    <option value="Local">Local ({detailBizTypeCounts.local})</option>
-                                                    <option value="B2C">B2C ({detailBizTypeCounts.b2c})</option>
-                                                </select>
-                                                <div className="absolute inset-y-0 right-0 flex items-center px-2 pointer-events-none text-slate-400">
-                                                    <i className="fas fa-chevron-down text-[10px]"></i>
-                                                </div>
                                             </div>
 
                                             {/* Icon-Only View Switcher: By Receipt vs. All Line Items vs. Voided Items */}
@@ -21235,17 +21500,18 @@
                                                 </tbody>
                                                 {sortedDetailSales.length > 0 && (() => {
                                                     const validSalesList = sortedDetailSales.filter(s => s.status !== 'void');
-                                                    let totalDisc = 0, totalSub = 0, totalRev = 0, totalCost = 0, totalQtySum = 0;
+                                                    let totalDisc = 0, totalSub = 0, totalRev = 0, totalProductNetRev = 0, totalCost = 0, totalQtySum = 0;
                                                     validSalesList.forEach(s => {
                                                         const fin = computeSaleFinancials(s);
                                                         totalDisc += fin.discountVal;
                                                         totalSub += fin.subtotalVal;
                                                         totalRev += fin.revenueVal;
+                                                        totalProductNetRev += fin.productNetRevenueVal;
                                                         totalCost += fin.costVal;
                                                         totalQtySum += (s.items || []).reduce((sum, i) => sum + (Number(i.quantity) || 0), 0);
                                                     });
-                                                    const totalProf = totalRev - totalCost;
-                                                    const overallMarginPct = totalRev > 0 ? ((totalProf / totalRev) * 100) : 0;
+                                                    const totalProf = totalProductNetRev - totalCost;
+                                                    const overallMarginPct = totalProductNetRev > 0 ? ((totalProf / totalProductNetRev) * 100) : 0;
                                                     const overallDiscPct = totalSub > 0 && totalDisc > 0 ? ((totalDisc / totalSub) * 100) : 0;
 
                                                     return (
