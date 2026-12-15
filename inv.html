@@ -7384,6 +7384,159 @@
         };
     };
 
+    // Phase 1.1: B2C Integration Helpers (Pure Functions — Zero Side Effects)
+    // Detects `sales` mirror documents written by the B2C app so they are never double-counted with `b2c_orders`.
+    const isMirroredB2cSaleDoc = (saleDoc) => {
+        if (!saleDoc || typeof saleDoc !== 'object') return false;
+        const origin = String(saleDoc.origin || '').trim().toUpperCase();
+        const idStr = String(saleDoc.id || '').trim();
+        return origin === 'B2C_ONLINE' || Boolean(saleDoc.b2cOrderId) || idStr.startsWith('b2c_sale_');
+    };
+
+    // Normalizes a `b2c_orders` Firestore document into the unified Sale Detail Report record shape (`bizType: 'B2C'`).
+    const normalizeB2cOrderToSaleRecord = (orderDoc) => {
+        if (!orderDoc || typeof orderDoc !== 'object') return null;
+
+        const createdDate = safeToDate(
+            orderDoc.createdAtMs || orderDoc.createdAt || orderDoc.updatedAtMs || orderDoc.updatedAt
+        ) || new Date();
+
+        const b2cOrderStatus = String(orderDoc.orderStatus || 'submitted').trim().toLowerCase();
+        const isVoided = b2cOrderStatus === 'cancelled' || b2cOrderStatus === 'rejected';
+        const rawPaymentMethod = String(orderDoc.paymentMethod || 'KHQR').trim();
+        const lowerMethod = rawPaymentMethod.toLowerCase();
+        const isSplit = Boolean(orderDoc.isSplitPayment === true || lowerMethod.includes('split'));
+        const isBank = !isSplit && (
+            lowerMethod.includes('khqr') ||
+            lowerMethod.includes('aba') ||
+            lowerMethod.includes('bank')
+        );
+        const normalizedPaymentMethod = isSplit
+            ? 'Split (Cash + KHQR)'
+            : isBank
+                ? 'KHQR (ABA)'
+                : 'Cash';
+
+        const verifiedAba = (orderDoc.verifiedAba && typeof orderDoc.verifiedAba === 'object')
+            ? orderDoc.verifiedAba
+            : null;
+        const abaApv = String(orderDoc.apvRef || verifiedAba?.apv || '').trim();
+        const abaTrxId = String(orderDoc.verifiedTrxId || verifiedAba?.trxId || '').trim();
+        const b2cPaymentStatus = String(orderDoc.paymentStatus || '').trim().toLowerCase();
+        const abaVerified = Boolean(
+            b2cPaymentStatus === 'paid' ||
+            verifiedAba ||
+            orderDoc.autoVerified === true ||
+            abaApv ||
+            abaTrxId
+        );
+        const abaPayer = verifiedAba?.payerName
+            ? `${verifiedAba.payerName}${verifiedAba.maskedAccount ? ` (${verifiedAba.maskedAccount})` : ''}`
+            : '';
+        const abaPaymentChannel = String(verifiedAba?.paymentChannel || (abaVerified && isBank ? 'ABA PAY' : '')).trim();
+        const abaSourceBank = String(verifiedAba?.sourceBank || (abaVerified && isBank ? 'ABA Bank' : '')).trim();
+        const abaPaidAmountStr = verifiedAba?.amount
+            ? (String(verifiedAba.currency || 'KHR').toUpperCase() === 'USD'
+                ? `$${Number(verifiedAba.amount).toFixed(2)}`
+                : `៛${khrFormatter.format(verifiedAba.amount)}`)
+            : '';
+        const abaPaidAtStr = String(verifiedAba?.paidAtStr || '').trim();
+
+        const normalizedItems = Array.isArray(orderDoc.items)
+            ? orderDoc.items.map(it => {
+                const qty = Math.max(0, Number(it?.quantity) || 0);
+                const unitPrice = Math.max(0, Number(it?.price ?? it?.unitPrice) || 0);
+                const itemObj = {
+                    productId: it?.productId || '',
+                    name: String(it?.name || 'Unnamed Item').trim(),
+                    code: String(it?.code || '').trim(),
+                    quantity: qty,
+                    price: unitPrice,
+                    unitPrice,
+                    lineTotal: Number(it?.lineTotal) || (qty * unitPrice),
+                    note: String(it?.note || '').trim()
+                };
+                // Preserve explicit cost if present; otherwise omit so computeSaleFinancials() uses productMap lookup
+                if (it?.cost !== undefined && it?.cost !== null && it?.cost !== '') {
+                    itemObj.cost = Number(it.cost) || 0;
+                }
+                return itemObj;
+            })
+            : [];
+
+        const itemsSubtotal = normalizedItems.reduce((sum, i) => sum + (i.price * i.quantity), 0);
+        const subtotal = Number(orderDoc.subtotalKHR ?? orderDoc.subtotal) || itemsSubtotal;
+        const deliveryFee = Math.max(0, Number(orderDoc.deliveryFeeKHR ?? orderDoc.deliveryFee) || 0);
+        const discount = Math.max(0, Number(orderDoc.discountKHR ?? orderDoc.discount) || 0);
+        const rawGrandTotal = orderDoc.totalKHR ?? orderDoc.total ?? orderDoc.grandTotal;
+        const grandTotal = rawGrandTotal !== undefined && rawGrandTotal !== null && rawGrandTotal !== ''
+            ? Math.max(0, Number(rawGrandTotal) || 0)
+            : Math.max(0, subtotal + deliveryFee - discount);
+
+        const posSyncStatus = String(orderDoc.posSyncStatus || 'pending').trim().toLowerCase();
+        const cashierName = String(
+            orderDoc.cashierName ||
+            (posSyncStatus === 'synced' ? 'B2C Synced' : 'B2C Online')
+        ).trim();
+
+        return {
+            id: String(orderDoc.id || orderDoc.orderNo || '').trim(),
+            bizType: 'B2C',
+            isB2cOrder: true,
+            _source: 'b2c_orders',
+            b2cOrderId: String(orderDoc.id || '').trim(),
+            posSaleId: String(orderDoc.posSaleId || '').trim(),
+            receiptNo: String(orderDoc.posReceiptNo || orderDoc.orderNo || orderDoc.id || '').trim(),
+            timestamp: createdDate,
+            createdAt: createdDate.toISOString(),
+            createdAtMs: Number(orderDoc.createdAtMs) || createdDate.getTime(),
+            shopId: String(orderDoc.shopId || '').trim(),
+            shopName: String(orderDoc.shopName || 'Unknown Shop').trim(),
+            cashierId: orderDoc.cashierUid || 'b2c_online',
+            cashierName,
+            customerId: orderDoc.customerAccountId || null,
+            customerName: String(orderDoc.customerName || 'B2C Guest').trim(),
+            customerPhone: String(orderDoc.customerPhone || '').trim(),
+            items: normalizedItems,
+            subtotal,
+            deliveryFee,
+            discount,
+            manualDiscount: discount,
+            khqrUniqueOffsetKHR: Math.max(0, Number(orderDoc.khqrUniqueOffsetKHR) || 0),
+            grandTotal,
+            exchangeRate: Math.max(100, Number(orderDoc.exchangeRate) || 4000),
+            paymentMethod: normalizedPaymentMethod,
+            isSplitPayment: isSplit,
+            splitCashAmount: isSplit ? Math.max(0, Number(orderDoc.splitCashAmount) || 0) : (isBank ? 0 : grandTotal),
+            splitKhqrAmount: isSplit ? Math.max(0, Number(orderDoc.splitKhqrAmount) || 0) : (isBank ? grandTotal : 0),
+            status: isVoided ? 'void' : 'paid',
+            voidReason: isVoided
+                ? String(orderDoc.cancelReason || (b2cOrderStatus === 'rejected' ? 'B2C Rejected' : 'B2C Cancelled')).trim()
+                : '',
+            voidedBy: isVoided ? cashierName : '',
+            voidedAt: isVoided ? (orderDoc.rejectedAtMs || orderDoc.cancelledAtMs || orderDoc.updatedAtMs || createdDate) : null,
+            abaVerified,
+            abaApv,
+            abaTrxId,
+            abaPayer,
+            abaPaymentChannel,
+            abaSourceBank,
+            abaPaidAmountStr,
+            abaPaidAtStr,
+            fulfilmentType: String(orderDoc.fulfilmentType || 'pickup').trim().toLowerCase(),
+            fulfilmentStatus: String(orderDoc.fulfilmentStatus || 'pending').trim().toLowerCase(),
+            b2cOrderStatus,
+            b2cPaymentStatus: b2cPaymentStatus || (abaVerified ? 'paid' : 'unpaid'),
+            posSyncStatus,
+            deliveryAddress: String(orderDoc.deliveryAddress || '').trim(),
+            deliveryDistanceMeters: orderDoc.deliveryDistanceMeters ?? null,
+            deliveryMatchedTierLabel: String(orderDoc.deliveryMatchedTierLabel || '').trim(),
+            deliveryFreeByPromo: Boolean(orderDoc.deliveryFreeByPromo),
+            deliveryFreeByMinOrder: Boolean(orderDoc.deliveryFreeByMinOrder),
+            notes: String(orderDoc.notes || '').trim()
+        };
+    };
+
     // Shared helper to resolve a Shift's Sale Margin (%) from Close Shift modal stats (`statsMargin`),
     // falling back to `statsNet`/`statsCost` or the local sales ledger for open/legacy shifts.
     const resolveShiftSaleMargin = (shift) => {
@@ -8808,9 +8961,13 @@
         const is58mm = tpl.paperSize === '58mm';
         const receiptWidthPx = is58mm ? 245 : 315;
         const breakdown = getSalePaymentBreakdown(saleData);
+        const isB2cReceipt = saleData.bizType === 'B2C' || Boolean(saleData.isB2cOrder);
+        const deliveryFeeAmt = Math.max(0, Number(saleData.deliveryFee) || 0);
         const subtotal = Number(saleData.subtotal) || (saleData.items || []).reduce((sum, i) => sum + ((Number(i.price) || 0) * (Number(i.quantity) || 1)), 0);
         const discountAmt = Number(saleData.discount) || (Number(saleData.manualDiscount || 0) + Number(saleData.redemptionAmount || 0));
-        const grandTotal = Number(saleData.grandTotal) || Math.max(0, subtotal - discountAmt);
+        const grandTotal = saleData.grandTotal !== undefined && saleData.grandTotal !== null
+            ? (Number(saleData.grandTotal) || 0)
+            : Math.max(0, subtotal + deliveryFeeAmt - discountAmt);
         const rate = Math.max(100, Number(saleData.exchangeRate) || Number(shopObj?.khqrConfig?.exchangeRate) || 4000);
         const terminalLabel = saleData.deviceName || deviceObj?.name || 'POS-01';
 
@@ -8880,6 +9037,11 @@
                                         {tpl.shopAddress}
                                     </div>
                                 )}
+                                {isB2cReceipt && (
+                                    <div className="mt-1 inline-block px-2 py-0.5 border border-black text-black font-black text-[10px] uppercase tracking-wider">
+                                        B2C ONLINE • {saleData.fulfilmentType === 'delivery' ? 'DELIVERY' : 'PICKUP'}
+                                    </div>
+                                )}
                                 {saleData.status === 'void' && (
                                     <div className="mt-1.5 inline-block px-2 py-0.5 border-2 border-red-600 text-red-600 font-black text-xs uppercase">
                                         *** VOIDED RECEIPT ***
@@ -8924,17 +9086,23 @@
 
                             {/* Totals */}
                             <div className="space-y-1">
+                                {(discountAmt > 0 || deliveryFeeAmt > 0 || (isB2cReceipt && saleData.fulfilmentType === 'delivery')) && (
+                                    <div className="flex justify-between text-[11px] font-bold text-gray-700">
+                                        <span>Subtotal</span>
+                                        <span>{khrFormatter.format(subtotal)} ៛</span>
+                                    </div>
+                                )}
+                                {(deliveryFeeAmt > 0 || (isB2cReceipt && saleData.fulfilmentType === 'delivery')) && (
+                                    <div className="flex justify-between text-[11px] font-bold text-gray-700">
+                                        <span>Delivery Fee{saleData.deliveryMatchedTierLabel ? ` (${saleData.deliveryMatchedTierLabel})` : ''}</span>
+                                        <span>{deliveryFeeAmt > 0 ? `+${khrFormatter.format(deliveryFeeAmt)} ៛` : 'FREE'}</span>
+                                    </div>
+                                )}
                                 {discountAmt > 0 && (
-                                    <>
-                                        <div className="flex justify-between text-[11px] font-bold text-gray-700">
-                                            <span>Subtotal</span>
-                                            <span>{khrFormatter.format(subtotal)} ៛</span>
-                                        </div>
-                                        <div className="flex justify-between text-[11px] font-bold text-rose-600">
-                                            <span>Discount{saleData.manualDiscountPct > 0 ? ` (${saleData.manualDiscountPct}%)` : ''}</span>
-                                            <span>-{khrFormatter.format(discountAmt)} ៛</span>
-                                        </div>
-                                    </>
+                                    <div className="flex justify-between text-[11px] font-bold text-rose-600">
+                                        <span>Discount{saleData.manualDiscountPct > 0 ? ` (${saleData.manualDiscountPct}%)` : ''}</span>
+                                        <span>-{khrFormatter.format(discountAmt)} ៛</span>
+                                    </div>
                                 )}
                                 <div className="flex justify-between items-baseline font-black text-[15px] text-black pt-0.5">
                                     <span>TOTAL</span>
@@ -9012,6 +9180,22 @@
                                             <div className="flex justify-between">
                                                 <span>Cust:</span>
                                                 <span>{saleData.customerName || 'Walk-in'}</span>
+                                            </div>
+                                        )}
+                                        {tpl.showCustomerDetails && isB2cReceipt && saleData.customerPhone && (
+                                            <div className="flex justify-between">
+                                                <span>Phone:</span>
+                                                <span className="font-mono">{saleData.customerPhone}</span>
+                                            </div>
+                                        )}
+                                        {isB2cReceipt && saleData.fulfilmentType === 'delivery' && saleData.deliveryAddress && (
+                                            <div className="text-[10px] text-gray-700 pt-0.5 break-words">
+                                                <span className="font-bold">Addr:</span> {saleData.deliveryAddress}
+                                            </div>
+                                        )}
+                                        {isB2cReceipt && saleData.notes && (
+                                            <div className="text-[10px] italic text-gray-700 break-words">
+                                                <span className="font-bold not-italic">Note:</span> {saleData.notes}
                                             </div>
                                         )}
                                         {tpl.showDateTime && (
@@ -16133,6 +16317,10 @@
         const [localSalesVersion, setLocalSalesVersion] = useState(0);
         const [loading, setLoading] = useState(false);
         const salesRangeCacheRef = useRef(new Map());
+
+        // Phase 1.2: B2C Orders State & 12-Range LRU RAM Cache
+        const [rawCloudB2cOrders, setRawCloudB2cOrders] = useState([]);
+        const b2cOrdersRangeCacheRef = useRef(new Map());
         
         // --- NEW: Lifted Shift State for Export (Decoupled + Date-Range RAM Cache) ---
         const [rawCloudShifts, setRawCloudShifts] = useState([]);
@@ -16251,22 +16439,30 @@
         //  1. Instant Local Sales Ledger (`window.SolarisLocalSalesStore`)
         //  2. Firestore IndexedDB Cache (`{ includeMetadataChanges: true }`)
         //  3. Single-Field `timestamp` Query (Eliminates Composite Index failure when filtering by `shopId` + `timestamp`!)
-        const filterAndMergeSalesForReport = useCallback((cloudDocs = [], start, end) => {
+        //  4. Phase 1.3: Unified B2C Orders (`b2c_orders`) merge with mirror deduplication & `bizType` tagging
+        const filterAndMergeSalesForReport = useCallback((cloudDocs = [], b2cOrderDocs = [], start, end) => {
             const mergedMap = new Map();
 
-            // 1. Load local POS sales recorded on this browser/device
+            // 1. Load local POS sales recorded on this browser/device (skip mirrored B2C docs to avoid double-counting)
             if (window.SolarisLocalSalesStore) {
                 window.SolarisLocalSalesStore.getSales().forEach(s => {
-                    if (s && s.id) mergedMap.set(s.id, s);
+                    if (!s || !s.id || isMirroredB2cSaleDoc(s)) return;
+                    mergedMap.set(s.id, { ...s, bizType: 'Local', isB2cOrder: false });
                 });
             }
 
-            // 2. Merge cloud/IndexedDB sales documents
+            // 2. Merge cloud/IndexedDB `sales` documents (skip mirrored B2C docs)
             (cloudDocs || []).forEach(s => {
-                if (s && s.id) {
-                    const existing = mergedMap.get(s.id) || {};
-                    mergedMap.set(s.id, { ...existing, ...s });
-                }
+                if (!s || !s.id || isMirroredB2cSaleDoc(s)) return;
+                const existing = mergedMap.get(s.id) || {};
+                mergedMap.set(s.id, { ...existing, ...s, bizType: 'Local', isB2cOrder: false });
+            });
+
+            // 3. Merge authoritative `b2c_orders` documents normalized to unified Sale Report shape (`bizType: 'B2C'`)
+            (b2cOrderDocs || []).forEach(orderDoc => {
+                const normalized = normalizeB2cOrderToSaleRecord(orderDoc);
+                if (!normalized || !normalized.id) return;
+                mergedMap.set(`b2c::${normalized.id}`, normalized);
             });
 
             const assigned = userProfile?.assignedShops || [];
@@ -16356,12 +16552,55 @@
             };
         }, [startDate, endDate, needsSalesData]);
 
-        // 0ms Shop-Filtered & Local-Merged Sales View (switching Shops never re-queries Firestore)
+        // Phase 1.2: Tab-Gated `b2c_orders` Real-Time Listener (Single-Field `createdAtMs` Query) + 12-Range LRU RAM Cache
+        useEffect(() => {
+            if (!needsSalesData) return;
+
+            const startMs = parseLocalDateInput(startDate, false).getTime();
+            const endMs = parseLocalDateInput(endDate, true).getTime();
+            const rangeKey = `${startDate}__${endDate}`;
+
+            // Step 1: 0ms Instant RAM Cache hydration for previously visited date ranges
+            const cachedB2cDocs = b2cOrdersRangeCacheRef.current.get(rangeKey);
+            if (cachedB2cDocs) {
+                setRawCloudB2cOrders(cachedB2cDocs);
+            } else {
+                setRawCloudB2cOrders([]);
+            }
+
+            // Step 2: Single-field numeric range query on `createdAtMs` (0 composite indexes required)
+            const b2cQuery = db.collection('b2c_orders')
+                .where('createdAtMs', '>=', startMs)
+                .where('createdAtMs', '<=', endMs);
+
+            const unsubB2c = b2cQuery.onSnapshot({ includeMetadataChanges: true }, (snapshot) => {
+                const cloudB2cDocs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                if (b2cOrdersRangeCacheRef.current.size >= 12 && !b2cOrdersRangeCacheRef.current.has(rangeKey)) {
+                    b2cOrdersRangeCacheRef.current.delete(b2cOrdersRangeCacheRef.current.keys().next().value);
+                }
+                b2cOrdersRangeCacheRef.current.set(rangeKey, cloudB2cDocs);
+                setRawCloudB2cOrders(cloudB2cDocs);
+            }, async (err) => {
+                console.warn("B2C orders query warning, trying cache fallback:", err?.code || err?.message);
+                let fallbackDocs = b2cOrdersRangeCacheRef.current.get(rangeKey) || [];
+                try {
+                    const cacheSnap = await b2cQuery.get({ source: 'cache' });
+                    fallbackDocs = cacheSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                } catch (cacheErr) {}
+                setRawCloudB2cOrders(fallbackDocs);
+            });
+
+            return () => {
+                unsubB2c();
+            };
+        }, [startDate, endDate, needsSalesData]);
+
+        // 0ms Shop-Filtered & Local-Merged Sales View (Local POS + B2C Orders; switching Shops never re-queries Firestore)
         const salesData = useMemo(() => {
             const start = parseLocalDateInput(startDate, false);
             const end = parseLocalDateInput(endDate, true);
-            return filterAndMergeSalesForReport(rawCloudSales, start, end);
-        }, [rawCloudSales, localSalesVersion, startDate, endDate, filterAndMergeSalesForReport]);
+            return filterAndMergeSalesForReport(rawCloudSales, rawCloudB2cOrders, start, end);
+        }, [rawCloudSales, rawCloudB2cOrders, localSalesVersion, startDate, endDate, filterAndMergeSalesForReport]);
 
         // --- NEW: Fetch Shifts Data (Lifted from ShiftReportList) ---
         const applyLocalShiftOverrides = useCallback((rawShifts = [], start, end) => {
@@ -18255,6 +18494,7 @@
 
         // Sale Detail Report View State & Hover Popover
         const [detailViewMode, setDetailViewMode] = useState('receipts'); // 'receipts' | 'items' | 'voided'
+        const [detailBizTypeFilter, setDetailBizTypeFilter] = useState('ALL'); // 'ALL' | 'Local' | 'B2C'
         const [detailSearchTerm, setDetailSearchTerm] = useState('');
         const debouncedDetailSearchTerm = useDebounce(detailSearchTerm, 200);
         const [detailCurrentPage, setDetailCurrentPage] = useState(1);
@@ -18265,18 +18505,53 @@
 
         useEffect(() => {
             setDetailCurrentPage(1);
-        }, [detailViewMode, debouncedDetailSearchTerm, selectedShopId, startDate, endDate]);
+        }, [detailViewMode, detailBizTypeFilter, debouncedDetailSearchTerm, selectedShopId, startDate, endDate]);
+
+        // Phase 2.1: Live Local vs B2C counts for the Sale Detail Report Biz Type filter (tab-gated)
+        const detailBizTypeCounts = useMemo(() => {
+            if (activeTab !== 'details') return { all: 0, local: 0, b2c: 0 };
+            let local = 0;
+            let b2c = 0;
+            (salesData || []).forEach(s => {
+                if (!s) return;
+                if (s.bizType === 'B2C') b2c += 1;
+                else local += 1;
+            });
+            return { all: local + b2c, local, b2c };
+        }, [activeTab, salesData]);
+
+        // Phase 2.2: Reusable Biz Type badge (Local POS vs B2C Online with Pickup/Delivery indicator)
+        const renderBizTypeBadge = useCallback((bizType, fulfilmentType = '') => {
+            const isB2c = bizType === 'B2C';
+            if (isB2c) {
+                const isDelivery = String(fulfilmentType || '').toLowerCase() === 'delivery';
+                return (
+                    <span
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-black uppercase tracking-wide bg-cyan-500/20 text-cyan-300 border border-cyan-500/40"
+                        title={`B2C Online (${isDelivery ? 'Delivery' : 'Pickup'})`}
+                    >
+                        <i className={`fas ${isDelivery ? 'fa-motorcycle' : 'fa-shopping-bag'} text-[9px]`}></i>
+                        <span>B2C</span>
+                    </span>
+                );
+            }
+            return (
+                <span
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-700/80 text-slate-200 border border-slate-600"
+                    title="Local POS In-Store"
+                >
+                    <i className="fas fa-store text-[9px] text-emerald-400"></i>
+                    <span>Local</span>
+                </span>
+            );
+        }, []);
 
         const handleShowSaleHoverPopover = useCallback((e, sale, bankMeta, financials) => {
             if (hoverPopoverTimeoutRef.current) {
                 clearTimeout(hoverPopoverTimeoutRef.current);
                 hoverPopoverTimeoutRef.current = null;
             }
-            setHoveredSalePopover({
-                sale,
-                bankMeta,
-                financials
-            });
+            setHoveredSalePopover({ sale, bankMeta, financials });
         }, []);
 
         const handleHideSaleHoverPopover = useCallback(() => {
@@ -18295,11 +18570,14 @@
             const q = debouncedDetailSearchTerm.trim().toLowerCase();
             return [...salesData]
                 .filter(sale => {
+                    const saleBizType = sale.bizType === 'B2C' ? 'B2C' : 'Local';
+                    if (detailBizTypeFilter !== 'ALL' && saleBizType !== detailBizTypeFilter) return false;
                     if (!q) return true;
                     const bankMeta = resolveSaleBankVerifyMeta(sale);
+                    const matchBizType = saleBizType.toLowerCase().includes(q) || (sale.fulfilmentType || '').toLowerCase().includes(q);
                     const matchReceipt = (sale.receiptNo || '').toLowerCase().includes(q);
                     const matchCashier = (sale.cashierName || '').toLowerCase().includes(q);
-                    const matchCustomer = (sale.customerName || '').toLowerCase().includes(q);
+                    const matchCustomer = (sale.customerName || '').toLowerCase().includes(q) || (sale.customerPhone || '').toLowerCase().includes(q);
                     const matchShop = (sale.shopName || '').toLowerCase().includes(q);
                     const matchApvOrTrx = bankMeta.apv.toLowerCase().includes(q) || bankMeta.trxId.toLowerCase().includes(q) || bankMeta.payer.toLowerCase().includes(q);
                     const matchItem = (sale.items || []).some(item =>
@@ -18318,10 +18596,10 @@
                             (vi.reason || '').toLowerCase().includes(q) ||
                             (vi.voidedBy || '').toLowerCase().includes(q)
                         ));
-                    return matchReceipt || matchCashier || matchCustomer || matchShop || matchApvOrTrx || matchItem || matchVoidedMeta;
+                    return matchBizType || matchReceipt || matchCashier || matchCustomer || matchShop || matchApvOrTrx || matchItem || matchVoidedMeta;
                 })
                 .sort((a, b) => (safeToDate(b.timestamp || b.createdAt) || 0) - (safeToDate(a.timestamp || a.createdAt) || 0));
-        }, [activeTab, salesData, debouncedDetailSearchTerm, resolveSaleBankVerifyMeta]);
+        }, [activeTab, salesData, detailBizTypeFilter, debouncedDetailSearchTerm, resolveSaleBankVerifyMeta]);
 
         const expandAllReceipts = () => {
             const allMap = {};
@@ -18341,13 +18619,16 @@
             sortedDetailSales.forEach(sale => {
                 const { discountVal } = computeSaleFinancials(sale);
                 const bankMeta = resolveSaleBankVerifyMeta(sale);
+                const saleBizType = sale.bizType === 'B2C' ? 'B2C' : 'Local';
                 (sale.items || []).forEach((item, index) => {
                     if (q) {
+                        const matchBizType = saleBizType.toLowerCase().includes(q) || (sale.fulfilmentType || '').toLowerCase().includes(q);
                         const matchReceipt = (sale.receiptNo || '').toLowerCase().includes(q);
                         const matchCashier = (sale.cashierName || '').toLowerCase().includes(q);
+                        const matchCustomer = (sale.customerName || '').toLowerCase().includes(q) || (sale.customerPhone || '').toLowerCase().includes(q);
                         const matchApvOrTrx = bankMeta.apv.toLowerCase().includes(q) || bankMeta.trxId.toLowerCase().includes(q);
                         const matchItem = (item.name || '').toLowerCase().includes(q) || (item.code || '').toLowerCase().includes(q);
-                        if (!matchReceipt && !matchCashier && !matchApvOrTrx && !matchItem) return;
+                        if (!matchBizType && !matchReceipt && !matchCashier && !matchCustomer && !matchApvOrTrx && !matchItem) return;
                     }
                     const qty = Number(item.quantity) || 0;
                     const price = Number(item.price) || 0;
@@ -18365,6 +18646,8 @@
                         saleObj: sale,
                         date: sale.timestamp,
                         receiptNo: sale.receiptNo,
+                        bizType: saleBizType,
+                        fulfilmentType: sale.fulfilmentType || '',
                         shopName: sale.shopName,
                         cashierName: sale.cashierName,
                         customerName: sale.customerName || 'Walk-in',
@@ -18397,6 +18680,8 @@
 
             (salesData || []).forEach(sale => {
                 if (!sale) return;
+                const saleBizType = sale.bizType === 'B2C' ? 'B2C' : 'Local';
+                if (detailBizTypeFilter !== 'ALL' && saleBizType !== detailBizTypeFilter) return;
                 const isLinked = !!(sale.voidCreditRedeemed || sale.linkedReplacementReceiptNo);
                 const replacementInv = sale.linkedReplacementReceiptNo || '';
                 const exchangeStatusLabel = isLinked
@@ -18421,6 +18706,8 @@
                             voidType: 'Partial Void',
                             voidDate: voidedAt,
                             originalReceiptNo: sale.receiptNo || '-',
+                            bizType: saleBizType,
+                            fulfilmentType: sale.fulfilmentType || '',
                             shopName: sale.shopName || 'Unknown',
                             voidedBy,
                             productName: vi.name || 'Unknown Product',
@@ -18442,6 +18729,9 @@
                     const voidedBy = sale.voidedBy || sale.cashierName || 'Unknown';
                     const reason = sale.voidReason || 'Full Bill Void';
                     const saleItems = Array.isArray(sale.items) ? sale.items : [];
+                    const fullVoidLabel = saleBizType === 'B2C'
+                        ? (sale.b2cOrderStatus === 'rejected' ? 'B2C Rejected' : 'B2C Cancelled')
+                        : 'Full Void';
 
                     saleItems.forEach((item, idx) => {
                         const qty = Math.max(0, Number(item.quantity) || 0);
@@ -18451,9 +18741,11 @@
                         entries.push({
                             uniqueKey: `${sale.id}_fvoid_${idx}`,
                             saleObj: sale,
-                            voidType: 'Full Void',
+                            voidType: fullVoidLabel,
                             voidDate: voidedAt,
                             originalReceiptNo: sale.receiptNo || '-',
+                            bizType: saleBizType,
+                            fulfilmentType: sale.fulfilmentType || '',
                             shopName: sale.shopName || 'Unknown',
                             voidedBy,
                             productName: item.name || 'Unknown Product',
@@ -18472,6 +18764,9 @@
 
             const filtered = q
                 ? entries.filter(e =>
+                    (e.saleObj?.bizType === 'B2C' ? 'b2c' : 'local').includes(q) ||
+                    (e.saleObj?.fulfilmentType || '').toLowerCase().includes(q) ||
+                    (e.saleObj?.customerPhone || '').toLowerCase().includes(q) ||
                     e.originalReceiptNo.toLowerCase().includes(q) ||
                     e.shopName.toLowerCase().includes(q) ||
                     e.voidedBy.toLowerCase().includes(q) ||
@@ -18483,9 +18778,8 @@
                 : entries;
 
             return filtered.sort((a, b) => (safeToDate(b.voidDate) || 0) - (safeToDate(a.voidDate) || 0));
-        }, [activeTab, salesData, debouncedDetailSearchTerm]);
+        }, [activeTab, salesData, detailBizTypeFilter, debouncedDetailSearchTerm]);
 
-        // Phase 4.2: 50-Row Pagination Slices for Sale Detail Views (Receipts, Line Items, Voided Items)
         const totalDetailReceiptPages = Math.max(1, Math.ceil(sortedDetailSales.length / detailItemsPerPage));
         const paginatedDetailSales = useMemo(() => {
             const start = (detailCurrentPage - 1) * detailItemsPerPage;
@@ -18808,6 +19102,16 @@
         // --- NEW: Admin / Shop Manager / Cashier Edit & Admin-Only Delete Sale Handlers ---
         const handleOpenEditSale = (sale) => {
             if (!sale || !canEditSales) return;
+            if (sale.bizType === 'B2C' || sale.isB2cOrder) {
+                setModal({
+                    type: 'message',
+                    data: {
+                        title: 'B2C Order Protected',
+                        message: `Receipt #${sale.receiptNo || sale.id} is a B2C Online order. Please manage it in the B2C Back Office to protect stock reservations and POS sync integrity.`
+                    }
+                });
+                return;
+            }
             const { discountVal } = computeSaleFinancials(sale);
             const breakdown = getSalePaymentBreakdown(sale);
             setEditingSale({
@@ -19001,6 +19305,17 @@
 
         const handleConfirmDeleteSale = async () => {
             if (!deletingSale || isDeletingSale || !isAdmin) return;
+            if (deletingSale.bizType === 'B2C' || deletingSale.isB2cOrder) {
+                setDeletingSale(null);
+                setModal({
+                    type: 'message',
+                    data: {
+                        title: 'B2C Order Protected',
+                        message: `B2C Online orders cannot be deleted from the Local POS Sale Report. Please manage this order from the B2C Back Office.`
+                    }
+                });
+                return;
+            }
             setIsDeletingSale(true);
             const targetSale = deletingSale;
 
@@ -20138,31 +20453,44 @@
                         {/* MERGED: Unified Sale Detail Report (Combines Receipts & Sale Details by Item) */}
                         {activeTab === 'details' && (
                             <div className="space-y-4">
-                                {/* 1. Dedicated Sale Detail Report Title & Single-Line Icon Toolbar Card */}
+                                {/* 1. Sale Detail Report Toolbar Card */}
                                 <Card className="p-3 sm:p-4">
-                                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
-                                        <div className="flex items-center justify-between md:justify-start gap-2 shrink-0">
-                                            <h4 className="text-base sm:text-lg font-bold text-slate-100 flex items-center gap-2">
-                                                <i className="fas fa-file-invoice-dollar text-blue-400"></i>
+                                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                                        <div className="flex items-center justify-between md:justify-start gap-2.5">
+                                            <h4 className="text-base sm:text-lg font-bold text-slate-100 flex items-center gap-2 whitespace-nowrap">
+                                                <i className="fas fa-receipt text-blue-400"></i>
                                                 <span>Sale Detail Report</span>
                                             </h4>
-                                            <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-blue-500/15 text-blue-300 border border-blue-500/30">
-                                                {detailViewMode === 'receipts'
-                                                    ? `${sortedDetailSales.length} Rcpt`
-                                                    : detailViewMode === 'items'
-                                                        ? `${saleByItems.length} Items`
-                                                        : `${voidedItemsList.length} Voided`}
-                                            </span>
+                                            {detailViewMode === 'receipts' && sortedDetailSales.length > 0 && (
+                                                <div className="flex items-center gap-1">
+                                                    <button
+                                                        type="button"
+                                                        onClick={expandAllReceipts}
+                                                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-bold transition"
+                                                        title="Expand all receipts"
+                                                    >
+                                                        <i className="fas fa-angle-double-down mr-1"></i>Expand
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={collapseAllReceipts}
+                                                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-bold transition"
+                                                        title="Collapse all receipts"
+                                                    >
+                                                        <i className="fas fa-angle-double-up mr-1"></i>Collapse
+                                                    </button>
+                                                </div>
+                                            )}
                                         </div>
 
-                                        {/* Search Box + All Controls as Icons on the Same Line */}
-                                        <div className="flex items-center gap-1.5 sm:gap-2 flex-1 md:max-w-xl justify-end min-w-0">
-                                            <div className="relative flex-1 min-w-0">
+                                        {/* Search Box + Biz Type Filter + View Switcher on the Same Line */}
+                                        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-2 flex-1 md:max-w-2xl justify-end min-w-0">
+                                            <div className="relative flex-1 min-w-[160px]">
                                                 <input
                                                     type="text"
                                                     value={detailSearchTerm}
                                                     onChange={e => setDetailSearchTerm(e.target.value)}
-                                                    placeholder="Search receipt #, product, code, cashier, void reason..."
+                                                    placeholder="Search receipt #, B2C/Local, product, phone, cashier..."
                                                     className="w-full bg-slate-700 text-slate-100 pl-8 pr-7 py-2 rounded-xl border border-slate-600 focus:ring-2 focus:ring-blue-500 outline-none text-xs sm:text-sm h-[38px]"
                                                 />
                                                 <i className="fas fa-search absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
@@ -20176,6 +20504,23 @@
                                                         <i className="fas fa-times-circle text-xs"></i>
                                                     </button>
                                                 )}
+                                            </div>
+
+                                            {/* Phase 2.1: Biz Type Filter Dropdown (All / Local / B2C) */}
+                                            <div className="relative shrink-0">
+                                                <select
+                                                    value={detailBizTypeFilter}
+                                                    onChange={e => setDetailBizTypeFilter(e.target.value)}
+                                                    className="bg-slate-900/90 text-slate-100 pl-2.5 pr-7 py-1.5 rounded-xl border border-slate-600 focus:ring-2 focus:ring-cyan-500 outline-none text-xs font-bold cursor-pointer appearance-none h-[38px]"
+                                                    title="Filter Sale Detail Report by Biz Type (Local vs B2C)"
+                                                >
+                                                    <option value="ALL">All Biz ({detailBizTypeCounts.all})</option>
+                                                    <option value="Local">Local ({detailBizTypeCounts.local})</option>
+                                                    <option value="B2C">B2C ({detailBizTypeCounts.b2c})</option>
+                                                </select>
+                                                <div className="absolute inset-y-0 right-0 flex items-center px-2 pointer-events-none text-slate-400">
+                                                    <i className="fas fa-chevron-down text-[10px]"></i>
+                                                </div>
                                             </div>
 
                                             {/* Icon-Only View Switcher: By Receipt vs. All Line Items vs. Voided Items */}
@@ -20256,13 +20601,15 @@
                                                 const hBreakdown = getSalePaymentBreakdown(hSale);
                                                 const hFin = hoveredSalePopover.financials || computeSaleFinancials(hSale);
                                                 const isVoid = hSale.status === 'void';
+                                                const isB2cHover = hSale.bizType === 'B2C' || Boolean(hSale.isB2cOrder);
                                                 return (
                                                     <div className="space-y-3">
                                                         {/* Top Header: Status Badge + Receipt No */}
                                                         <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-700/80">
                                                             <div>
-                                                                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                                                                    Completed Transaction Detail
+                                                                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                                                                    <span>Completed Transaction Detail</span>
+                                                                    {renderBizTypeBadge(hSale.bizType, hSale.fulfilmentType)}
                                                                 </div>
                                                                 <div className="text-sm font-black font-mono text-white mt-0.5 flex items-center gap-1.5">
                                                                     <i className="fas fa-receipt text-blue-400 text-xs"></i>
@@ -20322,6 +20669,57 @@
                                                                 <span className="text-slate-300">{hSale.customerName || 'Walk-in'}</span>
                                                             </div>
                                                         </div>
+
+                                                        {/* B2C Online Order Fulfilment & Delivery Block */}
+                                                        {isB2cHover && (
+                                                            <div className="p-2.5 rounded-xl bg-cyan-950/35 border border-cyan-500/40 space-y-1.5 text-[11px]">
+                                                                <div className="flex items-center justify-between gap-2">
+                                                                    <span className="text-[10px] font-black uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
+                                                                        <i className={`fas ${hSale.fulfilmentType === 'delivery' ? 'fa-motorcycle' : 'fa-shopping-bag'}`}></i>
+                                                                        <span>B2C {hSale.fulfilmentType === 'delivery' ? 'Delivery' : 'Pickup'}</span>
+                                                                    </span>
+                                                                    <div className="flex items-center gap-1">
+                                                                        <span className="px-1.5 py-0.5 rounded bg-slate-900/80 text-cyan-200 border border-cyan-500/30 text-[9px] font-black uppercase">
+                                                                            {hSale.b2cOrderStatus || 'submitted'}
+                                                                        </span>
+                                                                        <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase border ${
+                                                                            hSale.posSyncStatus === 'synced'
+                                                                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                                                                : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                                                        }`}>
+                                                                            POS: {hSale.posSyncStatus || 'pending'}
+                                                                        </span>
+                                                                    </div>
+                                                                </div>
+                                                                <div className="grid grid-cols-2 gap-2 text-[11px] pt-1 border-t border-cyan-500/20">
+                                                                    {hSale.customerPhone && (
+                                                                        <div>
+                                                                            <span className="text-slate-400 text-[10px] block">Phone</span>
+                                                                            <span className="font-mono text-slate-200">{hSale.customerPhone}</span>
+                                                                        </div>
+                                                                    )}
+                                                                    {hSale.fulfilmentType === 'delivery' && (
+                                                                        <div>
+                                                                            <span className="text-slate-400 text-[10px] block">Delivery Fee</span>
+                                                                            <span className="font-mono font-bold text-cyan-300">
+                                                                                {Number(hSale.deliveryFee) > 0 ? `+៛${khrFormatter.format(hSale.deliveryFee)}` : 'FREE'}
+                                                                                {hSale.deliveryMatchedTierLabel ? ` (${hSale.deliveryMatchedTierLabel})` : ''}
+                                                                            </span>
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                                {hSale.fulfilmentType === 'delivery' && hSale.deliveryAddress && (
+                                                                    <div className="text-[11px] text-slate-200 pt-0.5 break-words">
+                                                                        <span className="text-slate-400">Address: </span>{hSale.deliveryAddress}
+                                                                    </div>
+                                                                )}
+                                                                {hSale.notes && (
+                                                                    <div className="text-[10.5px] italic text-amber-200/90 break-words">
+                                                                        <span className="not-italic text-slate-400">Note: </span>{hSale.notes}
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        )}
 
                                                         {/* ABA PayWay / Bank Verification Block (When Paid by Bank/KHQR or Split) */}
                                                         {hBreakdown.isSplit && (
@@ -20444,13 +20842,14 @@
                                 <Card className="p-0 overflow-hidden">
                                     <div className="overflow-x-auto">
                                         {detailViewMode === 'receipts' ? (
-                                            /* MODE 1: Master-Detail Receipts Table with Dedicated Product, QTY, Discount %, Net Profit, Sale Margin, Status (Paid/Verified) & Reference: APV/Trx Columns */
+                                            /* MODE 1: Master-Detail Receipts Table with Dedicated Biz Type, Product, QTY, Discount %, Net Profit, Sale Margin, Status (Paid/Verified) & Reference: APV/Trx Columns */
                                             <table className="min-w-full divide-y divide-slate-700">
                                                 <thead className="bg-slate-900/50">
                                                     <tr>
                                                         <th className="px-3 py-3 w-10 text-center text-xs font-semibold text-slate-400 uppercase">Items</th>
                                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Date/Time</th>
                                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Receipt No</th>
+                                                        <th className="px-4 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Biz Type</th>
                                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Shop</th>
                                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Cashier</th>
                                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Product</th>
@@ -20468,7 +20867,7 @@
                                                 <tbody className="divide-y divide-slate-700">
                                                     {sortedDetailSales.length === 0 ? (
                                                         <tr>
-                                                            <td colSpan="15" className="px-4 py-8 text-center text-slate-500">
+                                                            <td colSpan="16" className="px-4 py-8 text-center text-slate-500">
                                                                 No sales found matching the current filters.
                                                             </td>
                                                         </tr>
@@ -20507,6 +20906,9 @@
                                                                         {safeFormatDateTime(sale.timestamp || sale.createdAt, 'N/A')}
                                                                     </td>
                                                                     <td className="px-4 py-3 text-sm text-slate-200 font-mono font-semibold whitespace-nowrap">{sale.receiptNo}</td>
+                                                                    <td className="px-4 py-3 text-center whitespace-nowrap">
+                                                                        {renderBizTypeBadge(sale.bizType, sale.fulfilmentType)}
+                                                                    </td>
                                                                     <td className="px-4 py-3 text-sm text-slate-400 whitespace-nowrap">{sale.shopName}</td>
                                                                     <td className="px-4 py-3 text-sm text-slate-400 whitespace-nowrap">{sale.cashierName}</td>
                                                                     <td className="px-4 py-3 text-sm text-slate-200">
@@ -20623,15 +21025,26 @@
                                                                             <button onClick={() => setViewReceipt(sale)} className="p-1.5 text-blue-400 hover:text-blue-300 hover:bg-blue-900/30 rounded-lg transition" title="View Receipt">
                                                                                 <i className="fas fa-eye"></i>
                                                                             </button>
-                                                                            {canEditSales && (
-                                                                                <button onClick={() => handleOpenEditSale(sale)} className="p-1.5 text-amber-400 hover:text-amber-300 hover:bg-amber-900/30 rounded-lg transition" title="Edit Receipt">
-                                                                                    <i className="fas fa-edit"></i>
-                                                                                </button>
-                                                                            )}
-                                                                            {isAdmin && (
-                                                                                <button onClick={() => setDeletingSale(sale)} className="p-1.5 text-red-500 hover:text-red-400 hover:bg-red-900/30 rounded-lg transition" title="Delete Receipt (Admin Only)">
-                                                                                    <i className="fas fa-trash"></i>
-                                                                                </button>
+                                                                            {(sale.bizType === 'B2C' || sale.isB2cOrder) ? (
+                                                                                <span
+                                                                                    className="p-1.5 text-cyan-400/70 cursor-help"
+                                                                                    title="B2C Online Order — Managed in B2C Back Office (Edit/Delete Protected)"
+                                                                                >
+                                                                                    <i className="fas fa-shield-alt text-xs"></i>
+                                                                                </span>
+                                                                            ) : (
+                                                                                <>
+                                                                                    {canEditSales && (
+                                                                                        <button onClick={() => handleOpenEditSale(sale)} className="p-1.5 text-amber-400 hover:text-amber-300 hover:bg-amber-900/30 rounded-lg transition" title="Edit Receipt">
+                                                                                            <i className="fas fa-edit"></i>
+                                                                                        </button>
+                                                                                    )}
+                                                                                    {isAdmin && (
+                                                                                        <button onClick={() => setDeletingSale(sale)} className="p-1.5 text-red-500 hover:text-red-400 hover:bg-red-900/30 rounded-lg transition" title="Delete Receipt (Admin Only)">
+                                                                                            <i className="fas fa-trash"></i>
+                                                                                        </button>
+                                                                                    )}
+                                                                                </>
                                                                             )}
                                                                         </div>
                                                                     </td>
@@ -20640,7 +21053,7 @@
                                                                 {/* Expanded Itemized Breakdown Row */}
                                                                 {isExpanded && (
                                                                     <tr className="bg-slate-900/70">
-                                                                        <td colSpan="15" className="px-6 py-3 border-l-4 border-l-blue-500">
+                                                                        <td colSpan="16" className="px-6 py-3 border-l-4 border-l-blue-500">
                                                                             <div className="bg-slate-800/90 rounded-lg p-3 border border-slate-700">
                                                                                 <div className="flex flex-wrap justify-between items-center mb-2 pb-1.5 border-b border-slate-700 text-xs text-slate-400">
                                                                                     <span className="font-bold uppercase tracking-wider text-blue-400 flex items-center gap-1.5">
@@ -20807,7 +21220,7 @@
                                                     return (
                                                         <tfoot className="bg-slate-900/60 border-t border-slate-700">
                                                             <tr>
-                                                                <td colSpan="6" className="px-4 py-3 text-right text-xs font-bold text-slate-400 uppercase">
+                                                                <td colSpan="7" className="px-4 py-3 text-right text-xs font-bold text-slate-400 uppercase">
                                                                     Total (Excluding Void)
                                                                 </td>
                                                                 <td className="px-4 py-3 text-center text-sm font-bold text-blue-300 font-mono">
@@ -20837,12 +21250,13 @@
                                                 })()}
                                             </table>
                                         ) : detailViewMode === 'items' ? (
-                                            /* MODE 2: Flat Line-Items Table with Dedicated Product, QTY, Net Profit, Sale Margin, Status (Paid/Verified) & Reference: APV/Trx Columns */
+                                            /* MODE 2: Flat Line-Items Table with Dedicated Biz Type, Product, QTY, Net Profit, Sale Margin, Status (Paid/Verified) & Reference: APV/Trx Columns */
                                             <table className="min-w-full divide-y divide-slate-700">
                                                 <thead className="bg-slate-900/50">
                                                     <tr>
                                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Date/Time</th>
                                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Receipt No</th>
+                                                        <th className="px-4 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Biz Type</th>
                                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Shop</th>
                                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Cashier</th>
                                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Product</th>
@@ -20861,7 +21275,7 @@
                                                 <tbody className="divide-y divide-slate-700">
                                                     {saleByItems.length === 0 ? (
                                                         <tr>
-                                                            <td colSpan="15" className="px-4 py-8 text-center text-slate-500">
+                                                            <td colSpan="16" className="px-4 py-8 text-center text-slate-500">
                                                                 No line items found matching the current filters.
                                                             </td>
                                                         </tr>
@@ -20874,6 +21288,9 @@
                                                             <tr key={item.uniqueKey} className={`hover:bg-slate-700/50 ${item.status === 'void' ? 'opacity-50' : ''}`}>
                                                                 <td className="px-4 py-3 text-sm text-slate-400 whitespace-nowrap">{safeFormatDateTime(item.date, '-')}</td>
                                                                 <td className="px-4 py-3 text-sm text-slate-300 font-mono whitespace-nowrap">{item.receiptNo}</td>
+                                                                <td className="px-4 py-3 text-center whitespace-nowrap">
+                                                                    {renderBizTypeBadge(item.bizType, item.fulfilmentType)}
+                                                                </td>
                                                                 <td className="px-4 py-3 text-sm text-slate-400">{item.shopName}</td>
                                                                 <td className="px-4 py-3 text-sm text-slate-400">{item.cashierName}</td>
                                                                 <td className="px-4 py-3 text-sm text-slate-200">
@@ -20953,15 +21370,26 @@
                                                                         <button onClick={() => setViewReceipt(item.saleObj)} className="p-1.5 text-blue-400 hover:text-blue-300 hover:bg-blue-900/30 rounded-lg transition" title="View Receipt">
                                                                             <i className="fas fa-eye"></i>
                                                                         </button>
-                                                                        {canEditSales && (
-                                                                            <button onClick={() => handleOpenEditSale(item.saleObj)} className="p-1.5 text-amber-400 hover:text-amber-300 hover:bg-amber-900/30 rounded-lg transition" title="Edit Receipt">
-                                                                                <i className="fas fa-edit"></i>
-                                                                            </button>
-                                                                        )}
-                                                                        {isAdmin && (
-                                                                            <button onClick={() => setDeletingSale(item.saleObj)} className="p-1.5 text-red-500 hover:text-red-400 hover:bg-red-900/30 rounded-lg transition" title="Delete Receipt (Admin Only)">
-                                                                                <i className="fas fa-trash"></i>
-                                                                            </button>
+                                                                        {(item.bizType === 'B2C' || item.saleObj?.isB2cOrder) ? (
+                                                                            <span
+                                                                                className="p-1.5 text-cyan-400/70 cursor-help"
+                                                                                title="B2C Online Order — Managed in B2C Back Office (Edit/Delete Protected)"
+                                                                            >
+                                                                                <i className="fas fa-shield-alt text-xs"></i>
+                                                                            </span>
+                                                                        ) : (
+                                                                            <>
+                                                                                {canEditSales && (
+                                                                                    <button onClick={() => handleOpenEditSale(item.saleObj)} className="p-1.5 text-amber-400 hover:text-amber-300 hover:bg-amber-900/30 rounded-lg transition" title="Edit Receipt">
+                                                                                        <i className="fas fa-edit"></i>
+                                                                                    </button>
+                                                                                )}
+                                                                                {isAdmin && (
+                                                                                    <button onClick={() => setDeletingSale(item.saleObj)} className="p-1.5 text-red-500 hover:text-red-400 hover:bg-red-900/30 rounded-lg transition" title="Delete Receipt (Admin Only)">
+                                                                                        <i className="fas fa-trash"></i>
+                                                                                    </button>
+                                                                                )}
+                                                                            </>
                                                                         )}
                                                                     </div>
                                                                 </td>
@@ -20979,7 +21407,7 @@
                                                     return (
                                                         <tfoot className="bg-slate-900/60 border-t border-slate-700">
                                                             <tr>
-                                                                <td colSpan="5" className="px-4 py-3 text-right text-xs font-bold text-slate-400 uppercase">
+                                                                <td colSpan="6" className="px-4 py-3 text-right text-xs font-bold text-slate-400 uppercase">
                                                                     Line Items Subtotal (Excluding Void)
                                                                 </td>
                                                                 <td className="px-4 py-3 text-center text-sm font-bold font-mono text-blue-300">
@@ -21012,6 +21440,7 @@
                                                     <tr>
                                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Void Date &amp; Time</th>
                                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Original Invoice #</th>
+                                                        <th className="px-4 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Biz Type</th>
                                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Shop &amp; Voided By</th>
                                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Product Name &amp; Code</th>
                                                         <th className="px-4 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Voided QTY</th>
@@ -21024,7 +21453,7 @@
                                                 <tbody className="divide-y divide-slate-700">
                                                     {voidedItemsList.length === 0 ? (
                                                         <tr>
-                                                            <td colSpan="9" className="px-4 py-10 text-center text-slate-500">
+                                                            <td colSpan="10" className="px-4 py-10 text-center text-slate-500">
                                                                 <i className="fas fa-check-circle text-3xl text-emerald-500/40 mb-2 block"></i>
                                                                 No voided items or voided bills found for the selected period and filters.
                                                             </td>
@@ -21037,12 +21466,15 @@
                                                             <td className="px-4 py-3 whitespace-nowrap">
                                                                 <div className="text-sm font-mono font-bold text-blue-300">{v.originalReceiptNo}</div>
                                                                 <span className={`inline-block mt-0.5 px-1.5 py-0.2 rounded text-[9px] font-black uppercase border ${
-                                                                    v.voidType === 'Full Void'
+                                                                    v.voidType !== 'Partial Void'
                                                                         ? 'bg-red-500/20 text-red-300 border-red-500/40'
                                                                         : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
                                                                 }`}>
                                                                     {v.voidType}
                                                                 </span>
+                                                            </td>
+                                                            <td className="px-4 py-3 text-center whitespace-nowrap">
+                                                                {renderBizTypeBadge(v.bizType, v.fulfilmentType)}
                                                             </td>
                                                             <td className="px-4 py-3 whitespace-nowrap">
                                                                 <div className="text-sm font-semibold text-slate-200">{v.shopName}</div>
@@ -21100,7 +21532,7 @@
                                                     return (
                                                         <tfoot className="bg-slate-900/60 border-t border-slate-700">
                                                             <tr>
-                                                                <td colSpan="4" className="px-4 py-3 text-right text-xs font-bold text-slate-400 uppercase">
+                                                                <td colSpan="5" className="px-4 py-3 text-right text-xs font-bold text-slate-400 uppercase">
                                                                     Total Voided ({voidedItemsList.length} {voidedItemsList.length === 1 ? 'Entry' : 'Entries'})
                                                                 </td>
                                                                 <td className="px-4 py-3 text-center text-sm font-black font-mono text-rose-300">
