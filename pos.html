@@ -1526,6 +1526,8 @@
         /* Keyboard-Safe Modal Layout (Sunmi D3 Pro / Android Kiosk Overlay-Safe) */
         .pos-modal-scroll {
             -webkit-overflow-scrolling: touch;
+            overscroll-behavior: contain;
+            contain: layout paint;
             scroll-padding-top: 1.5rem;
             scroll-padding-bottom: 5.5rem;
         }
@@ -1533,11 +1535,24 @@
             align-items: flex-start !important;
             padding-top: max(0.5rem, env(safe-area-inset-top)) !important;
             padding-bottom: calc(var(--kb-inset, 0px) + 0.5rem) !important;
+            /* Phase 4C: Disable full-screen GPU backdrop blur while soft keyboard is open for 60fps Sunmi D3 Pro scrolling */
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
         }
         html[data-kb-open="true"] .pos-modal-shell {
             max-height: calc(var(--visible-vh, 100dvh) - 1rem) !important;
+            box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45) !important;
+        }
+        html[data-kb-open="true"] .pos-modal-header {
+            padding-top: 0.55rem !important;
+            padding-bottom: 0.55rem !important;
+        }
+        html[data-kb-open="true"] .pos-modal-footer {
+            padding-top: 0.55rem !important;
+            padding-bottom: 0.55rem !important;
         }
         html[data-kb-open="true"] .pos-modal-scroll {
+            padding-top: 0.75rem !important;
             padding-bottom: 3.5rem !important;
         }
         /* Hide duplicate native WebKit search clear/decoration icons on POS search input */
@@ -6127,7 +6142,7 @@
     };
 
     const ModalHeader = ({ title, onClose }) => (
-        <div className="px-4 sm:px-5 py-3.5 bg-slate-900 border-b border-slate-700/90 flex items-center justify-between gap-3 shrink-0">
+        <div className="pos-modal-header px-4 sm:px-5 py-3.5 bg-slate-900 border-b border-slate-700/90 flex items-center justify-between gap-3 shrink-0">
             <h3 className="text-sm sm:text-base font-black text-white truncate">{title}</h3>
             {typeof onClose === 'function' && (
                 <button
@@ -6149,7 +6164,7 @@
     );
 
     const ModalFooter = ({ children }) => (
-        <div className="px-4 sm:px-5 py-3.5 bg-slate-900/90 border-t border-slate-700/90 flex flex-wrap items-center justify-end gap-2.5 shrink-0">
+        <div className="pos-modal-footer px-4 sm:px-5 py-3.5 bg-slate-900/90 border-t border-slate-700/90 flex flex-wrap items-center justify-end gap-2.5 shrink-0">
             {children}
         </div>
     );
@@ -9945,7 +9960,7 @@
                             ref={voidDialogRef}
                             className="pos-modal-shell bg-slate-800 border-t sm:border border-slate-600 rounded-t-2xl sm:rounded-2xl shadow-2xl w-full max-w-xl max-h-[92dvh] sm:max-h-[90dvh] flex flex-col overflow-hidden animate-fade-in-up"
                         >
-                            <div className="px-3.5 sm:px-5 py-3 sm:py-3.5 bg-slate-900 border-b border-slate-700 flex items-start sm:items-center justify-between gap-2.5 shrink-0">
+                            <div className="pos-modal-header px-3.5 sm:px-5 py-3 sm:py-3.5 bg-slate-900 border-b border-slate-700 flex items-start sm:items-center justify-between gap-2.5 shrink-0">
                                 <div className="min-w-0 flex-1">
                                     <h3 className="text-sm sm:text-base font-black text-white flex items-center gap-2 min-w-0">
                                         <i className="fas fa-ban text-rose-400 shrink-0"></i>
@@ -10042,7 +10057,7 @@
                                 </div>
                             </div>
 
-                            <div className="px-3.5 sm:px-5 py-3 sm:py-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-900 border-t border-slate-700 flex items-center justify-end gap-2 shrink-0">
+                            <div className="pos-modal-footer px-3.5 sm:px-5 py-3 sm:py-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-900 border-t border-slate-700 flex items-center justify-end gap-2 shrink-0">
                                 <button type="button" onClick={closeVoidModal} className="flex-1 sm:flex-none px-4 py-2.5 sm:py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-slate-200 font-bold text-xs transition">
                                     Cancel
                                 </button>
@@ -14991,7 +15006,7 @@
                         </div>
                     )}
 
-                    <div className="p-3.5 sm:p-4 border-b border-slate-700 text-center shrink-0">
+                    <div className="pos-modal-header p-3.5 sm:p-4 border-b border-slate-700 text-center shrink-0">
                         <h2 className="text-slate-400 text-[11px] uppercase font-bold tracking-wider mb-0.5">
                             {linkedVoidCredit ? 'Net Balance Due (After Void Credit)' : 'Total Amount Due'}
                         </h2>
@@ -16218,7 +16233,7 @@
                         </div>
                     </div>
 
-                    <div className="p-4 bg-slate-900/60 border-t border-slate-700 space-y-3 shrink-0">
+                    <div className="pos-modal-footer p-4 bg-slate-900/60 border-t border-slate-700 space-y-3 shrink-0">
                         {/* Manual Dis (% or ៛ Amount), Inline PIN Code Field & Payment Method Selector in Footer */}
                         <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
                             <div className="sm:col-span-7">
