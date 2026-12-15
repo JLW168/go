@@ -180,6 +180,90 @@
             }
         };
         window.SolarisFontScaleManager.init();
+
+        // 0ms Virtual Keyboard & Visual Viewport Engine (Sunmi D3 Pro / Android Kiosk Overlay-Safe)
+        window.SolarisKeyboardViewport = {
+            KB_OPEN_THRESHOLD_PX: 110,
+            kbInset: 0,
+            visibleHeight: 0,
+            isOpen: false,
+            _rafId: null,
+            _initialized: false,
+            _listeners: new Set(),
+
+            getState() {
+                return {
+                    kbInset: this.kbInset,
+                    visibleHeight: this.visibleHeight,
+                    isOpen: this.isOpen
+                };
+            },
+
+            subscribe(fn) {
+                if (typeof fn !== 'function') return () => {};
+                this._listeners.add(fn);
+                try { fn(this.getState()); } catch (e) {}
+                return () => this._listeners.delete(fn);
+            },
+
+            notify() {
+                const st = this.getState();
+                this._listeners.forEach(fn => { try { fn(st); } catch (e) {} });
+            },
+
+            update() {
+                try {
+                    const vv = window.visualViewport;
+                    const layoutH = window.innerHeight || document.documentElement.clientHeight || 0;
+                    const rawVisibleH = vv ? vv.height : layoutH;
+                    const offsetTop = vv ? (vv.offsetTop || 0) : 0;
+                    const rawInset = vv ? Math.max(0, Math.round(layoutH - rawVisibleH - offsetTop)) : 0;
+                    const nextOpen = rawInset >= this.KB_OPEN_THRESHOLD_PX;
+                    const nextInset = nextOpen ? rawInset : 0;
+                    const nextVisibleH = Math.max(240, Math.round(rawVisibleH || layoutH));
+
+                    if (
+                        nextOpen === this.isOpen &&
+                        nextInset === this.kbInset &&
+                        nextVisibleH === this.visibleHeight
+                    ) {
+                        return;
+                    }
+
+                    this.isOpen = nextOpen;
+                    this.kbInset = nextInset;
+                    this.visibleHeight = nextVisibleH;
+
+                    const root = document.documentElement;
+                    root.style.setProperty('--kb-inset', `${nextInset}px`);
+                    root.style.setProperty('--visible-vh', `${nextVisibleH}px`);
+                    root.setAttribute('data-kb-open', nextOpen ? 'true' : 'false');
+                    this.notify();
+                } catch (e) {}
+            },
+
+            scheduleUpdate() {
+                if (this._rafId !== null) return;
+                this._rafId = requestAnimationFrame(() => {
+                    this._rafId = null;
+                    this.update();
+                });
+            },
+
+            init() {
+                if (this._initialized) return;
+                this._initialized = true;
+                this.update();
+                const onViewportChange = () => this.scheduleUpdate();
+                window.addEventListener('resize', onViewportChange, { passive: true });
+                window.addEventListener('orientationchange', onViewportChange, { passive: true });
+                if (window.visualViewport) {
+                    window.visualViewport.addEventListener('resize', onViewportChange, { passive: true });
+                    window.visualViewport.addEventListener('scroll', onViewportChange, { passive: true });
+                }
+            }
+        };
+        window.SolarisKeyboardViewport.init();
     </script>
     <!-- Preconnect to Critical CDNs for Faster Mobile Cold-Start -->
     <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
@@ -1390,6 +1474,10 @@
     <script defer src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
 
     <style>
+        :root {
+            --kb-inset: 0px;
+            --visible-vh: 100dvh;
+        }
         html, body, #root {
             height: 100%;
             width: 100%;
@@ -1434,6 +1522,33 @@
             100% { transform: translateX(120%) scaleX(0.35); }
         }
         .boot-progress-bar { animation: boot-bar 1.1s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+
+        /* Keyboard-Safe Modal Layout (Sunmi D3 Pro / Android Kiosk Overlay-Safe) */
+        .pos-modal-scroll {
+            -webkit-overflow-scrolling: touch;
+            scroll-padding-top: 1.5rem;
+            scroll-padding-bottom: 5.5rem;
+        }
+        html[data-kb-open="true"] .pos-modal-backdrop {
+            align-items: flex-start !important;
+            padding-top: max(0.5rem, env(safe-area-inset-top)) !important;
+            padding-bottom: calc(var(--kb-inset, 0px) + 0.5rem) !important;
+        }
+        html[data-kb-open="true"] .pos-modal-shell {
+            max-height: calc(var(--visible-vh, 100dvh) - 1rem) !important;
+        }
+        html[data-kb-open="true"] .pos-modal-scroll {
+            padding-bottom: 3.5rem !important;
+        }
+        /* Hide duplicate native WebKit search clear/decoration icons on POS search input */
+        .pos-search-input::-webkit-search-decoration,
+        .pos-search-input::-webkit-search-cancel-button,
+        .pos-search-input::-webkit-search-results-button,
+        .pos-search-input::-webkit-search-results-decoration {
+            -webkit-appearance: none;
+            appearance: none;
+            display: none;
+        }
 
         /* ================================================================
            DAYLIGHT THEME OVERRIDES (Active for "Daylight" & Light "System")
@@ -2453,12 +2568,6 @@
         }
         const isExpired = Date.now() > expDate.getTime();
         return { rawPoints, effectivePoints: isExpired ? 0 : rawPoints, isExpired, expiresAtDate: expDate };
-    };
-
-    const useDebounce = (value, delay) => {
-        const [dv, setDv] = useState(value);
-        useEffect(() => { const h = setTimeout(() => setDv(value), delay); return () => clearTimeout(h); }, [value, delay]);
-        return dv;
     };
 
     // Role-based access helper for Today's Sales Summary (hidden from Staff)
@@ -5948,7 +6057,50 @@
     const getQuickGroupColorMeta = (colorId) =>
         QUICK_GROUP_COLOR_PALETTE.find(c => c.id === colorId) || QUICK_GROUP_COLOR_PALETTE[0];
 
+    // Shared Keyboard-Safe Auto-Scroll Hook for Modals (Sunmi D3 Pro / Android IME Overlay-Safe)
+    const useKeyboardSafeFocusScroll = (containerRef, active = true) => {
+        useEffect(() => {
+            if (!active) return;
+            const container = containerRef?.current;
+            if (!container) return;
+            let timerId = null;
+
+            const scrollActiveField = (targetEl) => {
+                const el = targetEl || document.activeElement;
+                if (!el || !container.contains(el)) return;
+                const tag = el.tagName;
+                if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return;
+                if (el.readOnly || el.disabled) return;
+                if (timerId) clearTimeout(timerId);
+                timerId = setTimeout(() => {
+                    timerId = null;
+                    try {
+                        el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+                    } catch (e) {
+                        try { el.scrollIntoView(false); } catch (err) {}
+                    }
+                }, 160);
+            };
+
+            const onFocusIn = (e) => scrollActiveField(e.target);
+            container.addEventListener('focusin', onFocusIn);
+
+            const unsubKb = window.SolarisKeyboardViewport?.subscribe?.((st) => {
+                if (st?.isOpen) scrollActiveField(document.activeElement);
+            }) || (() => {});
+
+            return () => {
+                if (timerId) clearTimeout(timerId);
+                container.removeEventListener('focusin', onFocusIn);
+                unsubKb();
+            };
+        }, [containerRef, active]);
+    };
+
     const Modal = ({ show = true, onClose, maxWidth = 'max-w-lg', zIndexClass = 'z-[210]', disableEsc = false, children }) => {
+        const shellRef = useRef(null);
+        useKeyboardSafeFocusScroll(shellRef, show);
+
         useEffect(() => {
             if (!show || disableEsc) return;
             const onKeyDown = (e) => {
@@ -5962,9 +6114,12 @@
         return (
             <div
                 onClick={(e) => { if (e.target === e.currentTarget && typeof onClose === 'function') onClose(); }}
-                className={`fixed inset-0 ${zIndexClass} bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4 overflow-y-auto`}
+                className={`pos-modal-backdrop fixed inset-0 ${zIndexClass} bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4 overflow-y-auto`}
             >
-                <div className={`w-full ${maxWidth} bg-slate-800 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] animate-fade-in-up`}>
+                <div
+                    ref={shellRef}
+                    className={`pos-modal-shell w-full ${maxWidth} bg-slate-800 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] animate-fade-in-up`}
+                >
                     {children}
                 </div>
             </div>
@@ -5988,7 +6143,7 @@
     );
 
     const ModalBody = ({ children }) => (
-        <div className="p-4 sm:p-5 overflow-y-auto flex-1 min-h-0">
+        <div className="pos-modal-scroll p-4 sm:p-5 overflow-y-auto flex-1 min-h-0">
             {children}
         </div>
     );
@@ -7192,10 +7347,13 @@
         const [appName] = useState(() => {
             try { return localStorage.getItem('solaris_cached_app_name') || 'POS Terminal'; } catch (e) { return 'POS Terminal'; }
         });
-        const [viewportState, setViewportState] = useState(() => ({
-            height: window.visualViewport?.height || window.innerHeight || 0,
-            keyboardOpen: false
-        }));
+        const [viewportState, setViewportState] = useState(() => {
+            const st = window.SolarisKeyboardViewport?.getState?.();
+            return {
+                height: st?.visibleHeight || window.visualViewport?.height || window.innerHeight || 0,
+                keyboardOpen: Boolean(st?.isOpen)
+            };
+        });
 
         const scrollContainerRef = useRef(null);
         const emailFieldRef = useRef(null);
@@ -7206,23 +7364,17 @@
 
         useEffect(() => {
             const unsubTheme = window.SolarisThemeManager?.subscribe(setThemeState) || (() => {});
-            const updateViewport = () => {
-                const vv = window.visualViewport;
-                const h = vv ? vv.height : window.innerHeight;
-                const kbOpen = Boolean(vv && window.innerHeight - vv.height > 120);
-                setViewportState({ height: h, keyboardOpen: kbOpen });
-            };
-            updateViewport();
-            window.addEventListener('resize', updateViewport);
-            if (window.visualViewport) {
-                window.visualViewport.addEventListener('resize', updateViewport);
-            }
+            const unsubViewport = window.SolarisKeyboardViewport?.subscribe((st) => {
+                setViewportState(prev => {
+                    const nextHeight = st?.visibleHeight || window.innerHeight || 0;
+                    const nextOpen = Boolean(st?.isOpen);
+                    if (prev.height === nextHeight && prev.keyboardOpen === nextOpen) return prev;
+                    return { height: nextHeight, keyboardOpen: nextOpen };
+                });
+            }) || (() => {});
             return () => {
                 unsubTheme();
-                window.removeEventListener('resize', updateViewport);
-                if (window.visualViewport) {
-                    window.visualViewport.removeEventListener('resize', updateViewport);
-                }
+                unsubViewport();
             };
         }, []);
 
@@ -8445,6 +8597,8 @@
         const [searchQuery, setSearchQuery] = useState('');
         const [selectedShiftFilter, setSelectedShiftFilter] = useState('ALL');
         const [detailViewMode, setDetailViewMode] = useState('receipts'); // 'receipts' | 'items' | 'voided'
+        const voidDialogRef = useRef(null);
+        useKeyboardSafeFocusScroll(voidDialogRef, Boolean(saleToVoid));
         const [shiftNameMap, setShiftNameMap] = useState(() => {
             const map = {};
             try {
@@ -9785,9 +9939,12 @@
                 {saleToVoid && (
                     <div
                         onClick={(e) => { if (e.target === e.currentTarget) closeVoidModal(); }}
-                        className="fixed inset-0 z-[260] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/80 backdrop-blur-sm"
+                        className="pos-modal-backdrop fixed inset-0 z-[260] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/80 backdrop-blur-sm"
                     >
-                        <div className="bg-slate-800 border-t sm:border border-slate-600 rounded-t-2xl sm:rounded-2xl shadow-2xl w-full max-w-xl max-h-[92dvh] sm:max-h-[90dvh] flex flex-col overflow-hidden animate-fade-in-up">
+                        <div
+                            ref={voidDialogRef}
+                            className="pos-modal-shell bg-slate-800 border-t sm:border border-slate-600 rounded-t-2xl sm:rounded-2xl shadow-2xl w-full max-w-xl max-h-[92dvh] sm:max-h-[90dvh] flex flex-col overflow-hidden animate-fade-in-up"
+                        >
                             <div className="px-3.5 sm:px-5 py-3 sm:py-3.5 bg-slate-900 border-b border-slate-700 flex items-start sm:items-center justify-between gap-2.5 shrink-0">
                                 <div className="min-w-0 flex-1">
                                     <h3 className="text-sm sm:text-base font-black text-white flex items-center gap-2 min-w-0">
@@ -9803,7 +9960,7 @@
                                 </button>
                             </div>
 
-                            <div className="p-3.5 sm:p-5 overflow-y-auto overflow-x-hidden overscroll-contain space-y-3 sm:space-y-4 flex-1 min-h-0">
+                            <div className="pos-modal-scroll p-3.5 sm:p-5 overflow-y-auto overflow-x-hidden overscroll-contain space-y-3 sm:space-y-4 flex-1 min-h-0">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                     <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-300">
                                         Select Items to Void ({voidPreview.selectedQtyTotal} qty)
@@ -13713,6 +13870,8 @@
         const isPollingInFlightRef = useRef(false);
         const isMountedRef = useRef(true);
         const toastTimerRef = useRef(null);
+        const paymentModalRef = useRef(null);
+        useKeyboardSafeFocusScroll(paymentModalRef, true);
 
         useEffect(() => {
             isMountedRef.current = true;
@@ -14819,9 +14978,12 @@
         return (
             <div
                 onClick={e => { if (e.target === e.currentTarget && !isProcessing && onCancel) onCancel(); }}
-                className="fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 z-[220]"
+                className="pos-modal-backdrop fixed inset-0 bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 z-[220]"
             >
-                <div className="bg-slate-800 rounded-t-2xl sm:rounded-2xl shadow-2xl w-full max-w-4xl border border-slate-700 overflow-hidden flex flex-col max-h-[94dvh] relative animate-fade-in-up">
+                <div
+                    ref={paymentModalRef}
+                    className="pos-modal-shell bg-slate-800 rounded-t-2xl sm:rounded-2xl shadow-2xl w-full max-w-4xl border border-slate-700 overflow-hidden flex flex-col max-h-[94dvh] relative animate-fade-in-up"
+                >
                     {localToast && (
                         <div className="absolute top-3 left-1/2 -translate-x-1/2 z-50 bg-slate-900/95 border border-emerald-500/40 text-slate-100 px-3.5 py-2 rounded-xl shadow-2xl text-xs font-bold flex items-center gap-2 max-w-[92%] animate-fade-in-up">
                             <i className="fa-solid fa-circle-check text-emerald-400"></i>
@@ -14849,7 +15011,7 @@
                         <div className="text-xs text-slate-400 mt-0.5">≈ {usdFormatter.format(netTotal / validRate)}</div>
                     </div>
 
-                    <div className="p-3.5 sm:p-4 space-y-3 overflow-y-auto flex-1 flex flex-col">
+                    <div className="pos-modal-scroll p-3.5 sm:p-4 space-y-3 overflow-y-auto flex-1 flex flex-col">
                         {/* Loyalty Points Section */}
                         {customer && (
                             <div className="bg-slate-900/60 p-3 rounded-lg border border-slate-700 space-y-2">
@@ -16278,7 +16440,38 @@
         const [todaySalesLoading, setTodaySalesLoading] = useState(false);
         const [refreshingProfile, setRefreshingProfile] = useState(false);
 
-        const debouncedSearch = useDebounce(searchTerm, 120);
+        // Flushable Search Engine: 120ms debounce while typing, 0ms instant commit on Search submit or Clear
+        const [effectiveSearch, setEffectiveSearch] = useState('');
+        const searchDebounceTimerRef = useRef(null);
+        const flushSearchNow = useCallback((nextVal) => {
+            if (searchDebounceTimerRef.current) {
+                clearTimeout(searchDebounceTimerRef.current);
+                searchDebounceTimerRef.current = null;
+            }
+            setEffectiveSearch(nextVal !== undefined ? String(nextVal) : searchTerm);
+        }, [searchTerm]);
+
+        useEffect(() => {
+            if (searchDebounceTimerRef.current) {
+                clearTimeout(searchDebounceTimerRef.current);
+                searchDebounceTimerRef.current = null;
+            }
+            if (!searchTerm) {
+                setEffectiveSearch('');
+                return;
+            }
+            searchDebounceTimerRef.current = setTimeout(() => {
+                searchDebounceTimerRef.current = null;
+                setEffectiveSearch(searchTerm);
+            }, 120);
+            return () => {
+                if (searchDebounceTimerRef.current) {
+                    clearTimeout(searchDebounceTimerRef.current);
+                    searchDebounceTimerRef.current = null;
+                }
+            };
+        }, [searchTerm]);
+
         const searchInputRef = useRef(null);
         const scannerBufferRef = useRef('');
         const isVirtualKeyboardEnabledRef = useRef(Boolean(isVirtualKeyboardEnabled));
@@ -16297,6 +16490,9 @@
         const syncVirtualKeyboardState = useCallback((enabled) => {
             const next = Boolean(enabled);
             isVirtualKeyboardEnabledRef.current = next;
+            if (!next) {
+                scannerBufferRef.current = '';
+            }
             setIsVirtualKeyboardEnabled(next);
             const el = searchInputRef.current;
             if (el) {
@@ -16406,6 +16602,7 @@
                     } catch (err) {}
                 } else {
                     // Lock input to scanner mode and dismiss Android IME cleanly without triggering extra blur re-renders
+                    scannerBufferRef.current = '';
                     el.inputMode = 'none';
                     el.setAttribute('inputmode', 'none');
                     el.readOnly = true;
@@ -16431,6 +16628,58 @@
                 toggleGuardTimerRef.current = null;
             }
         }, [cancelPendingRefocus]);
+
+        // Phase 4B: Sync back to Barcode Scanner mode when cashier hides soft keyboard via Android/Sunmi system bar
+        useEffect(() => {
+            const kbEngine = window.SolarisKeyboardViewport;
+            if (!kbEngine || typeof kbEngine.subscribe !== 'function') return;
+
+            let wasKbOpen = Boolean(kbEngine.isOpen);
+            let imeDismissTimer = null;
+
+            const clearDismissTimer = () => {
+                if (imeDismissTimer !== null) {
+                    clearTimeout(imeDismissTimer);
+                    imeDismissTimer = null;
+                }
+            };
+
+            const unsubKb = kbEngine.subscribe((st) => {
+                const isOpenNow = Boolean(st?.isOpen);
+                if (isOpenNow) {
+                    wasKbOpen = true;
+                    clearDismissTimer();
+                    return;
+                }
+
+                if (wasKbOpen && !isOpenNow) {
+                    wasKbOpen = false;
+                    if (isTogglingKeyboardRef.current || isAnyModalOpenRef.current) return;
+                    if (!isVirtualKeyboardEnabledRef.current) return;
+
+                    clearDismissTimer();
+                    // 180ms flicker guard prevents Khmer <-> English / Symbol layout switches from closing Keyboard Mode
+                    imeDismissTimer = setTimeout(() => {
+                        imeDismissTimer = null;
+                        if (kbEngine.isOpen) return;
+                        if (isTogglingKeyboardRef.current || isAnyModalOpenRef.current) return;
+                        if (!isVirtualKeyboardEnabledRef.current) return;
+                        const activeEl = document.activeElement;
+                        const isOtherEditable = activeEl &&
+                            activeEl !== document.body &&
+                            activeEl !== searchInputRef.current &&
+                            ((['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName) && !activeEl.readOnly) || activeEl.isContentEditable);
+                        if (isOtherEditable) return;
+                        syncVirtualKeyboardState(false);
+                    }, 180);
+                }
+            });
+
+            return () => {
+                clearDismissTimer();
+                unsubKb();
+            };
+        }, [syncVirtualKeyboardState]);
 
         const availableShops = useMemo(
             () => getUserAccessibleShops(shops, userProfile),
@@ -16777,10 +17026,10 @@
         // Reset visible pagination window whenever search or catalog filters change
         useEffect(() => {
             setVisibleLimit(CATALOG_PAGE_STEP);
-        }, [debouncedSearch, selectedVendor, selectedCategory, selectedQuickGroupId, CATALOG_PAGE_STEP]);
+        }, [effectiveSearch, selectedVendor, selectedCategory, selectedQuickGroupId, CATALOG_PAGE_STEP]);
 
         const { filteredProducts, totalMatchedProducts } = useMemo(() => {
-            const q = debouncedSearch.trim().toLowerCase();
+            const q = effectiveSearch.trim().toLowerCase();
             const out = [];
             let totalMatched = 0;
             for (let i = 0; i < catalogSearchIndex.length; i++) {
@@ -16795,7 +17044,7 @@
                 }
             }
             return { filteredProducts: out, totalMatchedProducts: totalMatched };
-        }, [catalogSearchIndex, activeQuickGroupIdSet, selectedVendor, selectedCategory, debouncedSearch, visibleLimit]);
+        }, [catalogSearchIndex, activeQuickGroupIdSet, selectedVendor, selectedCategory, effectiveSearch, visibleLimit]);
 
         const remainingCatalogCount = Math.max(0, totalMatchedProducts - filteredProducts.length);
 
@@ -17111,49 +17360,143 @@
             refocusSearchInput();
         };
 
-        const submitBarcodeOrSearch = useCallback((rawInput) => {
+        const submitBarcodeOrSearch = useCallback((rawInput, source = 'scanner') => {
             const rawVal = String(rawInput ?? '').trim();
             if (!rawVal) return false;
-
-            if (!hasOwnOpenShift) {
-                scannerBufferRef.current = '';
-                setSearchTerm('');
-                showScanToast('Please open your own shift before scanning items.', 'info');
-                setShowShiftModal(true);
-                return false;
-            }
+            const isKeyboardSearch = source === 'keyboard';
+            flushSearchNow(rawVal);
 
             const qLow = rawVal.toLowerCase();
             const qCompact = qLow.replace(/[\s\-]/g, '');
             const qNumStripped = /^\d{8,}$/.test(qCompact) ? qCompact.replace(/^0+/, '') : '';
 
-            let matched = barcodeIndex.exactMap.get(qLow)
+            const exactMatched = barcodeIndex.exactMap.get(qLow)
                 || barcodeIndex.compactMap.get(qCompact)
                 || (qNumStripped ? barcodeIndex.numericStrippedMap.get(qNumStripped) : null);
 
-            if (!matched && filteredProducts.length === 1) {
-                matched = filteredProducts[0];
+            if (exactMatched) {
+                if (!hasOwnOpenShift) {
+                    scannerBufferRef.current = '';
+                    setSearchTerm('');
+                    flushSearchNow('');
+                    showScanToast('Please open your own shift before scanning items.', 'info');
+                    setShowShiftModal(true);
+                    return false;
+                }
+                addToCart(exactMatched);
+                scannerBufferRef.current = '';
+                setSearchTerm('');
+                flushSearchNow('');
+                if (isKeyboardSearch) {
+                    syncVirtualKeyboardState(false);
+                }
+                return true;
             }
 
-            if (matched) {
-                addToCart(matched);
+            // Virtual Keyboard Mode: filter & display matching products instead of throwing false "not found"
+            if (isKeyboardSearch) {
+                let filteredMatchCount = 0;
+                let allCatalogMatchCount = 0;
+                const hasActiveFilter = Boolean(activeQuickGroupIdSet || selectedVendor !== 'All' || selectedCategory !== 'All');
+
+                for (let i = 0; i < catalogSearchIndex.length; i++) {
+                    const entry = catalogSearchIndex[i];
+                    if (entry.searchHaystack.indexOf(qLow) === -1) continue;
+                    allCatalogMatchCount += 1;
+                    if (activeQuickGroupIdSet && !activeQuickGroupIdSet.has(entry.id)) continue;
+                    if (selectedVendor !== 'All' && entry.vendor !== selectedVendor) continue;
+                    if (selectedCategory !== 'All' && entry.category !== selectedCategory) continue;
+                    filteredMatchCount += 1;
+                }
+
+                if (filteredMatchCount > 0) {
+                    scannerBufferRef.current = '';
+                    syncVirtualKeyboardState(false);
+                    return true;
+                }
+
+                if (hasActiveFilter && allCatalogMatchCount > 0) {
+                    setSelectedVendor('All');
+                    setSelectedCategory('All');
+                    setSelectedQuickGroupId('');
+                    scannerBufferRef.current = '';
+                    syncVirtualKeyboardState(false);
+                    showScanToast(
+                        `Cleared filters — showing ${allCatalogMatchCount} match${allCatalogMatchCount === 1 ? '' : 'es'} for "${rawVal}"`,
+                        'info'
+                    );
+                    return true;
+                }
+
                 scannerBufferRef.current = '';
-                setSearchTerm('');
-                return true;
-            } else {
-                showScanToast(`Product not found for "${rawVal}"`, 'error');
-                scannerBufferRef.current = '';
-                setSearchTerm('');
+                showScanToast(`No products found for "${rawVal}"`, 'error');
                 return false;
             }
-        }, [hasOwnOpenShift, setShowShiftModal, barcodeIndex, filteredProducts, addToCart, showScanToast]);
+
+            // Hardware Barcode Scanner Mode
+            if (!hasOwnOpenShift) {
+                scannerBufferRef.current = '';
+                setSearchTerm('');
+                flushSearchNow('');
+                showScanToast('Please open your own shift before scanning items.', 'info');
+                setShowShiftModal(true);
+                return false;
+            }
+
+            if (filteredProducts.length === 1) {
+                addToCart(filteredProducts[0]);
+                scannerBufferRef.current = '';
+                setSearchTerm('');
+                flushSearchNow('');
+                return true;
+            }
+
+            showScanToast(`Product not found for "${rawVal}"`, 'error');
+            scannerBufferRef.current = '';
+            setSearchTerm('');
+            flushSearchNow('');
+            return false;
+        }, [
+            hasOwnOpenShift,
+            setShowShiftModal,
+            barcodeIndex,
+            catalogSearchIndex,
+            activeQuickGroupIdSet,
+            selectedVendor,
+            selectedCategory,
+            filteredProducts,
+            addToCart,
+            showScanToast,
+            flushSearchNow,
+            syncVirtualKeyboardState
+        ]);
+
+        const lastSearchSubmitAtRef = useRef(0);
+
+        const triggerSearchSubmitOnce = useCallback((rawInput, source) => {
+            const now = Date.now();
+            if (now - lastSearchSubmitAtRef.current < 180) return;
+            lastSearchSubmitAtRef.current = now;
+
+            const rawVal = String(rawInput ?? '').trim();
+            if (!rawVal) {
+                if (source === 'keyboard') syncVirtualKeyboardState(false);
+                return;
+            }
+            submitBarcodeOrSearch(rawVal, source);
+        }, [submitBarcodeOrSearch, syncVirtualKeyboardState]);
+
+        const handleSearchFormSubmit = useCallback((e) => {
+            e.preventDefault();
+            const domVal = searchInputRef.current ? searchInputRef.current.value : searchTerm;
+            triggerSearchSubmitOnce(domVal, isVirtualKeyboardEnabledRef.current ? 'keyboard' : 'scanner');
+        }, [searchTerm, triggerSearchSubmitOnce]);
 
         const handleSearchKeyDown = (e) => {
-            if (e.key !== 'Enter') return;
-            const rawVal = String(e.currentTarget.value ?? searchTerm ?? '').trim();
-            if (!rawVal) return;
+            if (e.key !== 'Enter' && e.key !== 'Search' && e.keyCode !== 13) return;
+            const rawVal = String(e.currentTarget?.value ?? searchTerm);
             e.preventDefault();
-            submitBarcodeOrSearch(rawVal);
+            triggerSearchSubmitOnce(rawVal, isVirtualKeyboardEnabledRef.current ? 'keyboard' : 'scanner');
         };
 
         // Focus-free Global Hardware Barcode Scanner Listener (prevents OS soft keyboard from popping up during scans)
@@ -17174,7 +17517,7 @@
                     if (buffered) {
                         e.preventDefault();
                         e.stopPropagation();
-                        submitBarcodeOrSearch(buffered);
+                        submitBarcodeOrSearch(buffered, 'scanner');
                     }
                     return;
                 }
@@ -17850,10 +18193,15 @@
                                     ))}
                                 </select>
                             )}
-                            <div className="relative flex-1 min-w-[180px]" data-search-control="true">
+                            <form
+                                action="."
+                                onSubmit={handleSearchFormSubmit}
+                                className="relative flex-1 min-w-[180px]"
+                                data-search-control="true"
+                            >
                                 <input
                                     ref={searchInputRef}
-                                    type="text"
+                                    type="search"
                                     readOnly={!isVirtualKeyboardEnabled}
                                     tabIndex={isVirtualKeyboardEnabled ? 0 : -1}
                                     inputMode={isVirtualKeyboardEnabled ? 'text' : 'none'}
@@ -17894,7 +18242,7 @@
                                         }, 50);
                                     }}
                                     placeholder={isVirtualKeyboardEnabled ? 'Type product name, code, or barcode...' : 'Ready for Barcode Scan (tap Keyboard button to type)...'}
-                                    className={`w-full h-10 bg-slate-900 text-white pl-9 pr-9 rounded-xl border outline-none text-xs sm:text-sm font-medium ${
+                                    className={`pos-search-input w-full h-10 bg-slate-900 text-white pl-9 pr-9 rounded-xl border outline-none text-xs sm:text-sm font-medium ${
                                         isVirtualKeyboardEnabled
                                             ? 'border-blue-500 ring-1 ring-blue-500/40'
                                             : 'border-slate-700 cursor-default'
@@ -17909,6 +18257,7 @@
                                             onClick={() => {
                                                 scannerBufferRef.current = '';
                                                 setSearchTerm('');
+                                                flushSearchNow('');
                                                 if (isVirtualKeyboardEnabledRef.current && searchInputRef.current) {
                                                     try { searchInputRef.current.focus({ preventScroll: true }); } catch (err) { searchInputRef.current.focus(); }
                                                 }
@@ -17920,7 +18269,7 @@
                                         </button>
                                     </div>
                                 )}
-                            </div>
+                            </form>
 
                             {/* On-Screen Keyboard Toggle (Relocated after Barcode & Product Search Box) */}
                             <button
@@ -18199,6 +18548,7 @@
                                                 onClick={() => {
                                                     scannerBufferRef.current = '';
                                                     setSearchTerm('');
+                                                    flushSearchNow('');
                                                     setSelectedCategory('All');
                                                     setSelectedVendor('All');
                                                     setSelectedQuickGroupId('');
