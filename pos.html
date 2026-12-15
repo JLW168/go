@@ -16405,6 +16405,203 @@
     };
 
     // ========================================================================
+    // 9.5 BUILT-IN POS TOUCH KEYBOARD (AUTO-FALLBACK FOR TABLET + HID SCANNER)
+    // ========================================================================
+    const POSTouchKeyboard = memo(({
+        visible = false,
+        value = '',
+        onInsert,
+        onBackspace,
+        onClear,
+        onSearch,
+        onClose
+    }) => {
+        const [isUpper, setIsUpper] = useState(false);
+
+        if (!visible) return null;
+
+        const row1 = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
+        const row2 = ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'];
+        const row3 = ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'];
+        const row4 = ['z', 'x', 'c', 'v', 'b', 'n', 'm', '-'];
+
+        const emitKey = (ch) => {
+            if (typeof onInsert === 'function') {
+                onInsert(isUpper ? ch.toUpperCase() : ch);
+            }
+        };
+
+        const keyBtnClass =
+            'flex-1 h-10 sm:h-11 rounded-xl bg-slate-800 hover:bg-slate-700 active:bg-blue-600 active:text-white ' +
+            'text-white font-bold text-sm sm:text-base border border-slate-700/90 shadow-sm ' +
+            'flex items-center justify-center transition active:scale-95 select-none touch-manipulation';
+
+        return (
+            <div
+                data-pos-touch-keyboard="true"
+                onMouseDown={(e) => e.preventDefault()}
+                className="shrink-0 bg-slate-900 border-t border-slate-700 px-2 sm:px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-10px_30px_rgba(0,0,0,0.45)] z-30 animate-fade-in-up select-none"
+            >
+                <div className="max-w-4xl mx-auto space-y-1.5">
+                    {/* Compact Status Strip */}
+                    <div className="flex items-center justify-between gap-2 px-1 text-[11px]">
+                        <div className="flex items-center gap-2 min-w-0">
+                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-blue-500/15 border border-blue-500/35 text-blue-300 font-bold shrink-0">
+                                <i className="fas fa-keyboard text-[10px]"></i>
+                                <span>POS Touch Keyboard</span>
+                            </span>
+                            {value ? (
+                                <span className="font-mono text-slate-300 truncate">
+                                    "{value}"
+                                </span>
+                            ) : (
+                                <span className="text-slate-400 truncate hidden sm:inline">
+                                    Barcode scanner active — tap keys to search
+                                </span>
+                            )}
+                        </div>
+                        <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => typeof onClose === 'function' && onClose()}
+                            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 font-bold text-[11px] flex items-center gap-1 shrink-0 transition"
+                            title="Hide Touch Keyboard & Return to Barcode Scanner Mode"
+                        >
+                            <i className="fas fa-chevron-down text-[10px]"></i>
+                            <span>Hide</span>
+                        </button>
+                    </div>
+
+                    {/* Row 1: Numbers + Backspace */}
+                    <div className="flex items-center gap-1 sm:gap-1.5">
+                        {row1.map((k) => (
+                            <button
+                                key={k}
+                                type="button"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => typeof onInsert === 'function' && onInsert(k)}
+                                className={keyBtnClass}
+                            >
+                                {k}
+                            </button>
+                        ))}
+                        <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => typeof onBackspace === 'function' && onBackspace()}
+                            className="w-12 sm:w-16 h-10 sm:h-11 rounded-xl bg-slate-700 hover:bg-slate-600 active:bg-rose-600 text-slate-100 font-bold text-sm border border-slate-600 flex items-center justify-center shrink-0 transition active:scale-95 touch-manipulation"
+                            title="Backspace"
+                            aria-label="Backspace"
+                        >
+                            <i className="fas fa-backspace"></i>
+                        </button>
+                    </div>
+
+                    {/* Row 2: Q - P */}
+                    <div className="flex items-center gap-1 sm:gap-1.5">
+                        {row2.map((k) => (
+                            <button
+                                key={k}
+                                type="button"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => emitKey(k)}
+                                className={keyBtnClass}
+                            >
+                                {isUpper ? k.toUpperCase() : k}
+                            </button>
+                        ))}
+                    </div>
+
+                    {/* Row 3: A - L + Clear */}
+                    <div className="flex items-center gap-1 sm:gap-1.5">
+                        {row3.map((k) => (
+                            <button
+                                key={k}
+                                type="button"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => emitKey(k)}
+                                className={keyBtnClass}
+                            >
+                                {isUpper ? k.toUpperCase() : k}
+                            </button>
+                        ))}
+                        <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => typeof onClear === 'function' && onClear()}
+                            className="w-14 sm:w-20 h-10 sm:h-11 rounded-xl bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 font-black text-xs sm:text-sm flex items-center justify-center shrink-0 transition active:scale-95 touch-manipulation"
+                            title="Clear Search"
+                        >
+                            Clear
+                        </button>
+                    </div>
+
+                    {/* Row 4: Shift + Z - M + Hyphen */}
+                    <div className="flex items-center gap-1 sm:gap-1.5">
+                        <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setIsUpper((prev) => !prev)}
+                            className={`w-14 sm:w-20 h-10 sm:h-11 rounded-xl border font-black text-xs sm:text-sm flex items-center justify-center gap-1 shrink-0 transition active:scale-95 touch-manipulation ${
+                                isUpper
+                                    ? 'bg-blue-600 text-white border-blue-400 shadow'
+                                    : 'bg-slate-700 hover:bg-slate-600 text-slate-200 border-slate-600'
+                            }`}
+                            title="Toggle Uppercase / Lowercase"
+                            aria-pressed={isUpper}
+                        >
+                            <i className="fas fa-arrow-up text-[11px]"></i>
+                            <span className="hidden sm:inline">Shift</span>
+                        </button>
+                        {row4.map((k) => (
+                            <button
+                                key={k}
+                                type="button"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => emitKey(k)}
+                                className={keyBtnClass}
+                            >
+                                {isUpper && k !== '-' ? k.toUpperCase() : k}
+                            </button>
+                        ))}
+                    </div>
+
+                    {/* Row 5: Scanner Mode (Hide) + Space + Search */}
+                    <div className="flex items-center gap-1.5">
+                        <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => typeof onClose === 'function' && onClose()}
+                            className="w-24 sm:w-32 h-10 sm:h-11 rounded-xl bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/35 font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 shrink-0 transition active:scale-95 touch-manipulation"
+                            title="Hide Keyboard & Return to Barcode Scanner Mode"
+                        >
+                            <i className="fas fa-barcode text-xs"></i>
+                            <span>Scanner</span>
+                        </button>
+                        <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => typeof onInsert === 'function' && onInsert(' ')}
+                            className="flex-1 h-10 sm:h-11 rounded-xl bg-slate-800 hover:bg-slate-700 active:bg-blue-600 text-slate-300 hover:text-white border border-slate-700 font-bold text-xs sm:text-sm flex items-center justify-center transition active:scale-95 touch-manipulation"
+                        >
+                            Space
+                        </button>
+                        <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => typeof onSearch === 'function' && onSearch()}
+                            className="w-28 sm:w-36 h-10 sm:h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white border border-emerald-400/50 font-black text-xs sm:text-sm shadow-md shadow-emerald-950/40 flex items-center justify-center gap-1.5 shrink-0 transition active:scale-95 touch-manipulation"
+                        >
+                            <i className="fas fa-search text-xs"></i>
+                            <span>Search</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        );
+    });
+
+    // ========================================================================
     // 10. STANDALONE POS TERMINAL WORKSPACE
     // ========================================================================
     const POSTerminal = ({ userProfile, profileReady = true, activeShopId, setActiveShopId, activeShift, setActiveShift, otherOpenShifts = [], onPeerShiftClosed, isVirtualKeyboardEnabled, setIsVirtualKeyboardEnabled, showShiftModal, setShowShiftModal, showHistoryModal, setShowHistoryModal, showDailyReportModal, setShowDailyReportModal, showBankAutoSumModal, setShowBankAutoSumModal, showKhqrSimulatorModal, setShowKhqrSimulatorModal, showSyncModal = false, showB2CModal = false, skipReceiptModal = true, b2cCounts = null, onOpenB2CModal = null }) => {
@@ -16493,6 +16690,27 @@
         const isTogglingKeyboardRef = useRef(false);
         const toggleGuardTimerRef = useRef(null);
         const refocusTimerRef = useRef(null);
+        const [showTouchFallbackKeyboard, setShowTouchFallbackKeyboard] = useState(false);
+        const showTouchFallbackKeyboardRef = useRef(false);
+        const touchFallbackTimerRef = useRef(null);
+        const clearTouchFallbackTimer = useCallback(() => {
+            if (touchFallbackTimerRef.current) {
+                clearTimeout(touchFallbackTimerRef.current);
+                touchFallbackTimerRef.current = null;
+            }
+        }, []);
+        const setTouchFallbackOpen = useCallback((nextOpen) => {
+            const next = Boolean(nextOpen);
+            showTouchFallbackKeyboardRef.current = next;
+            setShowTouchFallbackKeyboard(prev => (prev === next ? prev : next));
+        }, []);
+        const isNativeOsKeyboardOpen = useCallback(() => {
+            if (window.SolarisKeyboardViewport?.isOpen) return true;
+            try {
+                if (Number(navigator.virtualKeyboard?.boundingRect?.height || 0) >= 80) return true;
+            } catch (err) {}
+            return false;
+        }, []);
         const canViewDailySalesSummary = canAccessDailySalesSummary(userProfile);
         const canReviewBankAutoSum = canReviewBankAutoSumWithoutShift(userProfile);
         const hasOwnOpenShift = isShiftOwnedByUser(activeShift, userProfile);
@@ -16507,22 +16725,39 @@
             isVirtualKeyboardEnabledRef.current = next;
             if (!next) {
                 scannerBufferRef.current = '';
+                clearTouchFallbackTimer();
+                setTouchFallbackOpen(false);
             }
             setIsVirtualKeyboardEnabled(next);
             const el = searchInputRef.current;
             if (el) {
                 el.readOnly = !next;
-                const mode = next ? 'text' : 'none';
+                if (next) {
+                    el.removeAttribute('readonly');
+                    el.tabIndex = 0;
+                    el.setAttribute('tabindex', '0');
+                } else {
+                    el.setAttribute('readonly', '');
+                    el.tabIndex = -1;
+                    el.setAttribute('tabindex', '-1');
+                }
+                const mode = next ? 'search' : 'none';
                 el.inputMode = mode;
                 el.setAttribute('inputmode', mode);
-                if (!next && document.activeElement === el) {
-                    el.blur();
+                if (!next) {
+                    if (document.activeElement === el) {
+                        el.blur();
+                    }
+                    try {
+                        if (navigator.virtualKeyboard && typeof navigator.virtualKeyboard.hide === 'function') {
+                            navigator.virtualKeyboard.hide();
+                        }
+                    } catch (err) {}
                 }
             }
-        }, [setIsVirtualKeyboardEnabled]);
+        }, [setIsVirtualKeyboardEnabled, clearTouchFallbackTimer, setTouchFallbackOpen]);
 
         const isAnyModalOpen = Boolean(
-            modalMsg.show ||
             showPaymentModal ||
             showAddCustomerModal ||
             showSaveTicketModal ||
@@ -16530,6 +16765,7 @@
             showClearConfirm ||
             pendingRestoreTicket ||
             editingCartItem ||
+            modalMsg.show ||
             completedReceipt ||
             thankYouModalData ||
             showShiftModal ||
@@ -16566,28 +16802,33 @@
                 }
                 return;
             }
-            const doFocus = () => {
-                refocusTimerRef.current = null;
+            const focusNow = () => {
                 if (!isVirtualKeyboardEnabledRef.current || isAnyModalOpenRef.current) return;
                 const el = searchInputRef.current;
-                if (el) {
-                    try { el.focus({ preventScroll: true }); } catch (err) { el.focus(); }
+                if (!el) return;
+                try {
+                    el.focus({ preventScroll: true });
+                } catch (err) {
+                    el.focus();
                 }
             };
             if (immediate) {
-                doFocus();
+                focusNow();
             } else {
-                refocusTimerRef.current = setTimeout(doFocus, 40);
+                refocusTimerRef.current = setTimeout(() => {
+                    refocusTimerRef.current = null;
+                    focusNow();
+                }, 40);
             }
         }, [cancelPendingRefocus]);
 
-        // Strict 1-click ON / 1-click OFF toggle for On-Screen Keyboard (Android Fullscreen flash-free)
+        // Strict 1-click ON / 1-click OFF toggle for On-Screen Keyboard (Tablet & Android Fullscreen IME-hardened)
         const handleToggleVirtualKeyboard = useCallback((e) => {
             if (e) {
-                e.preventDefault();
                 e.stopPropagation();
             }
             cancelPendingRefocus();
+            clearTouchFallbackTimer();
             isTogglingKeyboardRef.current = true;
             if (toggleGuardTimerRef.current) {
                 clearTimeout(toggleGuardTimerRef.current);
@@ -16595,17 +16836,23 @@
 
             const nextEnabled = !isVirtualKeyboardEnabledRef.current;
             isVirtualKeyboardEnabledRef.current = nextEnabled;
+            if (!nextEnabled) {
+                setTouchFallbackOpen(false);
+            }
 
             const el = searchInputRef.current;
             if (el) {
                 if (nextEnabled) {
+                    // Synchronously clear readonly & tabindex inside the tap gesture so tablet WebViews accept focus + IME
                     el.readOnly = false;
-                    el.inputMode = 'text';
-                    el.setAttribute('inputmode', 'text');
+                    el.removeAttribute('readonly');
+                    el.tabIndex = 0;
+                    el.setAttribute('tabindex', '0');
+                    el.inputMode = 'search';
+                    el.setAttribute('inputmode', 'search');
                     if (activeMobileTab !== 'products') {
                         setActiveMobileTab('products');
                     }
-                    // Synchronously focus editable input within the tap gesture to open soft keyboard smoothly
                     try {
                         el.focus({ preventScroll: true });
                     } catch (err) {
@@ -16615,36 +16862,63 @@
                         const len = el.value.length;
                         el.setSelectionRange(len, len);
                     } catch (err) {}
+                    try {
+                        if (navigator.virtualKeyboard && typeof navigator.virtualKeyboard.show === 'function') {
+                            navigator.virtualKeyboard.show();
+                        }
+                    } catch (err) {}
                 } else {
                     // Lock input to scanner mode and dismiss Android IME cleanly without triggering extra blur re-renders
                     scannerBufferRef.current = '';
                     el.inputMode = 'none';
                     el.setAttribute('inputmode', 'none');
                     el.readOnly = true;
+                    el.setAttribute('readonly', '');
+                    el.tabIndex = -1;
+                    el.setAttribute('tabindex', '-1');
                     if (document.activeElement === el) {
                         el.blur();
                     }
+                    try {
+                        if (navigator.virtualKeyboard && typeof navigator.virtualKeyboard.hide === 'function') {
+                            navigator.virtualKeyboard.hide();
+                        }
+                    } catch (err) {}
                 }
             }
 
             setIsVirtualKeyboardEnabled(nextEnabled);
+
+            if (nextEnabled) {
+                // Phase 2B-2: Auto-fallback when a connected USB/Bluetooth barcode scanner suppresses the tablet's OS keyboard
+                touchFallbackTimerRef.current = setTimeout(() => {
+                    touchFallbackTimerRef.current = null;
+                    window.SolarisKeyboardViewport?.update?.();
+                    if (!isVirtualKeyboardEnabledRef.current || isAnyModalOpenRef.current) return;
+                    if (isNativeOsKeyboardOpen()) {
+                        setTouchFallbackOpen(false);
+                        return;
+                    }
+                    setTouchFallbackOpen(true);
+                }, 360);
+            }
 
             // Keep guard active across Android's ~200ms IME slide animation so onBlur never fires a duplicate state update
             toggleGuardTimerRef.current = setTimeout(() => {
                 toggleGuardTimerRef.current = null;
                 isTogglingKeyboardRef.current = false;
             }, 240);
-        }, [cancelPendingRefocus, setIsVirtualKeyboardEnabled, activeMobileTab]);
+        }, [cancelPendingRefocus, clearTouchFallbackTimer, setTouchFallbackOpen, isNativeOsKeyboardOpen, setIsVirtualKeyboardEnabled, activeMobileTab]);
 
         useEffect(() => () => {
             cancelPendingRefocus();
+            clearTouchFallbackTimer();
             if (toggleGuardTimerRef.current) {
                 clearTimeout(toggleGuardTimerRef.current);
                 toggleGuardTimerRef.current = null;
             }
-        }, [cancelPendingRefocus]);
-
-        // Phase 4B: Sync back to Barcode Scanner mode when cashier hides soft keyboard via Android/Sunmi system bar
+        }, [cancelPendingRefocus, clearTouchFallbackTimer]);
+        // Phase 4B & 2B-2: Sync back to Barcode Scanner mode on external dismiss & prevent double-keyboard overlap
         useEffect(() => {
             const kbEngine = window.SolarisKeyboardViewport;
             if (!kbEngine || typeof kbEngine.subscribe !== 'function') return;
@@ -16664,6 +16938,9 @@
                 if (isOpenNow) {
                     wasKbOpen = true;
                     clearDismissTimer();
+                    // Native OS keyboard opened: cancel any pending fallback & hide built-in keyboard (zero double-keyboard)
+                    clearTouchFallbackTimer();
+                    setTouchFallbackOpen(false);
                     return;
                 }
 
@@ -16690,11 +16967,24 @@
                 }
             });
 
+            const onVirtualKbGeometry = () => {
+                if (isNativeOsKeyboardOpen()) {
+                    clearTouchFallbackTimer();
+                    setTouchFallbackOpen(false);
+                }
+            };
+            try {
+                navigator.virtualKeyboard?.addEventListener?.('geometrychange', onVirtualKbGeometry);
+            } catch (err) {}
+
             return () => {
                 clearDismissTimer();
                 unsubKb();
+                try {
+                    navigator.virtualKeyboard?.removeEventListener?.('geometrychange', onVirtualKbGeometry);
+                } catch (err) {}
             };
-        }, [syncVirtualKeyboardState]);
+        }, [syncVirtualKeyboardState, clearTouchFallbackTimer, setTouchFallbackOpen, isNativeOsKeyboardOpen]);
 
         const availableShops = useMemo(
             () => getUserAccessibleShops(shops, userProfile),
@@ -17514,6 +17804,40 @@
             triggerSearchSubmitOnce(rawVal, isVirtualKeyboardEnabledRef.current ? 'keyboard' : 'scanner');
         };
 
+        // Phase 2B-3: Built-In POS Touch Keyboard Action Handlers (Auto-Fallback for Tablet + HID Scanner)
+        const handleTouchKbInsert = useCallback((ch) => {
+            const charStr = String(ch || '');
+            if (!charStr) return;
+            setSearchTerm(prev => {
+                const next = `${prev || ''}${charStr}`;
+                scannerBufferRef.current = next;
+                return next;
+            });
+        }, []);
+
+        const handleTouchKbBackspace = useCallback(() => {
+            setSearchTerm(prev => {
+                const next = String(prev || '').slice(0, -1);
+                scannerBufferRef.current = next;
+                return next;
+            });
+        }, []);
+
+        const handleTouchKbClear = useCallback(() => {
+            scannerBufferRef.current = '';
+            setSearchTerm('');
+            flushSearchNow('');
+        }, [flushSearchNow]);
+
+        const handleTouchKbSearch = useCallback(() => {
+            const domVal = searchInputRef.current ? searchInputRef.current.value : searchTerm;
+            triggerSearchSubmitOnce(domVal, 'keyboard');
+        }, [searchTerm, triggerSearchSubmitOnce]);
+
+        const handleTouchKbClose = useCallback(() => {
+            syncVirtualKeyboardState(false);
+        }, [syncVirtualKeyboardState]);
+
         // Focus-free Global Hardware Barcode Scanner Listener (prevents OS soft keyboard from popping up during scans)
         useEffect(() => {
             const handleGlobalScannerKeyDown = (e) => {
@@ -18219,7 +18543,7 @@
                                     type="search"
                                     readOnly={!isVirtualKeyboardEnabled}
                                     tabIndex={isVirtualKeyboardEnabled ? 0 : -1}
-                                    inputMode={isVirtualKeyboardEnabled ? 'text' : 'none'}
+                                    inputMode={isVirtualKeyboardEnabled ? 'search' : 'none'}
                                     enterKeyHint="search"
                                     autoComplete="off"
                                     autoCorrect="off"
@@ -18250,10 +18574,18 @@
                                         if (isTogglingKeyboardRef.current || isAnyModalOpenRef.current) return;
                                         setTimeout(() => {
                                             if (isTogglingKeyboardRef.current || isAnyModalOpenRef.current) return;
-                                            if (isVirtualKeyboardEnabledRef.current) {
-                                                // Cleanly return to Barcode Scanner mode once the user dismisses the soft keyboard or taps away
-                                                syncVirtualKeyboardState(false);
+                                            if (!isVirtualKeyboardEnabledRef.current) return;
+                                            // Phase 2C: Keep built-in POS Touch Keyboard open while tapping keys or browsing catalog unless another editable input (e.g. Customer Search) takes focus
+                                            if (showTouchFallbackKeyboardRef.current) {
+                                                const activeEl = document.activeElement;
+                                                const isOtherEditable = activeEl &&
+                                                    activeEl !== document.body &&
+                                                    activeEl !== searchInputRef.current &&
+                                                    ((['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName) && !activeEl.readOnly) || activeEl.isContentEditable);
+                                                if (!isOtherEditable) return;
                                             }
+                                            // Cleanly return to Barcode Scanner mode once the user dismisses the soft keyboard or taps away
+                                            syncVirtualKeyboardState(false);
                                         }, 50);
                                     }}
                                     placeholder={isVirtualKeyboardEnabled ? 'Type product name, code, or barcode...' : 'Ready for Barcode Scan (tap Keyboard button to type)...'}
@@ -19001,8 +19333,19 @@
                     </div>
                 </div>
 
+                {/* Phase 2C: Auto-Fallback Built-In POS Touch Keyboard (Appears only when HID Barcode Scanner suppresses tablet OS IME) */}
+                <POSTouchKeyboard
+                    visible={showTouchFallbackKeyboard && isVirtualKeyboardEnabled && !isAnyModalOpen}
+                    value={searchTerm}
+                    onInsert={handleTouchKbInsert}
+                    onBackspace={handleTouchKbBackspace}
+                    onClear={handleTouchKbClear}
+                    onSearch={handleTouchKbSearch}
+                    onClose={handleTouchKbClose}
+                />
+
                 {/* MOBILE STICKY FOOTER BAR (Catalog • Cart Ticket • Direct Checkout / Open My Shift) */}
-                <div className="md:hidden shrink-0 bg-slate-900 border-t border-slate-700/90 px-2.5 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-8px_24px_rgba(0,0,0,0.45)] z-30">
+                <div className={`${showTouchFallbackKeyboard && isVirtualKeyboardEnabled && !isAnyModalOpen ? 'hidden' : ''} md:hidden shrink-0 bg-slate-900 border-t border-slate-700/90 px-2.5 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-8px_24px_rgba(0,0,0,0.45)] z-30`}>
                     <div className="grid grid-cols-12 gap-1.5 items-center">
                         {/* 1. Catalog Tab */}
                         <button
