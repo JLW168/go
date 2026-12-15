@@ -17442,6 +17442,9 @@
                 const shopObj = resolveShopForBankPayment(b);
                 const shopName = shopObj ? shopObj.name : (b.merchantName || 'Unknown');
                 const statusStr = vlookup.isVerified ? 'verified' : 'unverified';
+                const bizTypeStr = vlookup.matchedSale
+                    ? (vlookup.matchedSale.bizType === 'B2C' ? 'B2C' : 'Local')
+                    : (String(vlookup.invoiceNo || '').startsWith('B2C') ? 'B2C' : '');
                 const searchHaystack = [
                     b.payerName || '',
                     b.sourceBank || b.paymentChannel || '',
@@ -17449,9 +17452,10 @@
                     b.trxId || '',
                     shopName,
                     vlookup.invoiceNo || '',
-                    statusStr
+                    statusStr,
+                    bizTypeStr
                 ].join(' ').toLowerCase();
-                return { item: b, vlookup, shopObj, shopName, searchHaystack };
+                return { item: b, vlookup, shopObj, shopName, bizTypeStr, searchHaystack };
             });
         }, [activeTab, shopFilteredBankStateData, vlookupBankVerification, resolveShopForBankPayment]);
 
@@ -18867,12 +18871,25 @@
                 return;
             } 
             else if (activeTab === 'details') {
-                // Export both Receipt-level and Item-level sheets in the workbook
+                // Phase 4.1: Export Receipt-level and Item-level sheets with Biz Type, Fulfilment & Delivery Fee
+                const getExportBizMeta = (sale) => {
+                    const isB2c = sale?.bizType === 'B2C' || Boolean(sale?.isB2cOrder);
+                    const fulfilment = isB2c
+                        ? (String(sale?.fulfilmentType || '').toLowerCase() === 'delivery' ? 'Delivery' : 'Pickup')
+                        : 'In-Store';
+                    return {
+                        bizType: isB2c ? 'B2C' : 'Local',
+                        fulfilment,
+                        deliveryFee: isB2c ? Math.max(0, Number(sale?.deliveryFee) || 0) : 0
+                    };
+                };
+
                 const itemData = [];
                 sortedDetailSales.forEach(s => {
                     const { discountVal, subtotalVal } = computeSaleFinancials(s);
                     const breakdown = getSalePaymentBreakdown(s);
                     const bankMeta = resolveSaleBankVerifyMeta(s);
+                    const bizMeta = getExportBizMeta(s);
                     const payMethod = breakdown.isSplit
                         ? 'Split (Cash + KHQR)'
                         : (bankMeta.isBank ? 'BANK (KHQR)' : (s.paymentMethod || 'Cash'));
@@ -18900,6 +18917,8 @@
                         itemData.push({
                             'Date/Time': safeFormatDateTime(s.timestamp || s.createdAt, ''),
                             'Receipt #': s.receiptNo,
+                            'Biz Type': bizMeta.bizType,
+                            'Fulfilment': bizMeta.fulfilment,
                             'Shop': s.shopName,
                             'Cashier': s.cashierName,
                             'Customer': s.customerName || 'Walk-in',
@@ -18917,6 +18936,7 @@
                             'Line Profit (KHR)': lineProfit,
                             'Line Margin (%)': lineMargin,
                             'Receipt Subtotal (KHR)': subtotalVal,
+                            'Delivery Fee (KHR)': bizMeta.deliveryFee,
                             'Receipt Discount (KHR)': discountVal,
                             'Receipt Grand Total (KHR)': s.grandTotal,
                             'Status': statusLabel
@@ -18924,12 +18944,13 @@
                     });
                 });
                 ws = XLSX.utils.json_to_sheet(itemData);
-                ws['!cols'] = [{wch:20}, {wch:16}, {wch:16}, {wch:15}, {wch:16}, {wch:20}, {wch:18}, {wch:20}, {wch:26}, {wch:28}, {wch:14}, {wch:18}, {wch:8}, {wch:15}, {wch:15}, {wch:18}, {wch:16}, {wch:14}, {wch:18}, {wch:18}, {wch:20}, {wch:18}];
+                ws['!cols'] = [{wch:20}, {wch:16}, {wch:10}, {wch:12}, {wch:16}, {wch:15}, {wch:16}, {wch:20}, {wch:18}, {wch:20}, {wch:26}, {wch:28}, {wch:14}, {wch:18}, {wch:8}, {wch:15}, {wch:15}, {wch:18}, {wch:16}, {wch:14}, {wch:18}, {wch:16}, {wch:18}, {wch:20}, {wch:18}];
 
                 const receiptData = sortedDetailSales.map(s => {
                     const { discountVal, subtotalVal, revenueVal, costVal, profitVal, marginPct } = computeSaleFinancials(s);
                     const breakdown = getSalePaymentBreakdown(s);
                     const bankMeta = resolveSaleBankVerifyMeta(s);
+                    const bizMeta = getExportBizMeta(s);
                     const itemSummary = (s.items || []).map(i => `${i.quantity}x ${i.name}`).join(', ');
                     const statusLabel = s.status === 'void'
                         ? 'VOID'
@@ -18943,6 +18964,8 @@
                     return {
                         'Date/Time': safeFormatDateTime(s.timestamp || s.createdAt, ''),
                         'Receipt #': s.receiptNo,
+                        'Biz Type': bizMeta.bizType,
+                        'Fulfilment': bizMeta.fulfilment,
                         'Shop': s.shopName,
                         'Cashier': s.cashierName,
                         'Customer': s.customerName || 'Walk-in',
@@ -18952,6 +18975,7 @@
                         'Bank KHQR Portion (KHR)': breakdown.khqrAmount,
                         'Reference: APV/Trx': refApvTrx,
                         'Subtotal (KHR)': subtotalVal,
+                        'Delivery Fee (KHR)': bizMeta.deliveryFee,
                         'Discount (KHR)': discountVal,
                         'Total (KHR)': revenueVal,
                         'Total Cost (KHR)': costVal,
@@ -18962,30 +18986,36 @@
                 });
                 
                 const wsReceipts = XLSX.utils.json_to_sheet(receiptData);
-                wsReceipts['!cols'] = [{wch:20}, {wch:16}, {wch:16}, {wch:15}, {wch:16}, {wch:40}, {wch:20}, {wch:18}, {wch:20}, {wch:26}, {wch:15}, {wch:15}, {wch:15}, {wch:15}, {wch:15}, {wch:10}, {wch:18}];
+                wsReceipts['!cols'] = [{wch:20}, {wch:16}, {wch:10}, {wch:12}, {wch:16}, {wch:15}, {wch:16}, {wch:40}, {wch:20}, {wch:18}, {wch:20}, {wch:26}, {wch:15}, {wch:16}, {wch:15}, {wch:15}, {wch:15}, {wch:15}, {wch:10}, {wch:18}];
 
-                const voidedSheetData = voidedItemsList.map(v => ({
-                    'Void Date/Time': safeFormatDateTime(v.voidDate, ''),
-                    'Original Invoice #': v.originalReceiptNo,
-                    'Void Type': v.voidType,
-                    'Shop': v.shopName,
-                    'Voided By': v.voidedBy,
-                    'Product Name': v.productName,
-                    'Product Code': v.code,
-                    'Voided QTY': v.voidedQty,
-                    'Unit Price (KHR)': v.unitPrice,
-                    'Voided Amount (KHR)': v.voidedAmount,
-                    'Void Reason': v.voidReason,
-                    'Exchange Status': v.exchangeStatusLabel,
-                    'Replacement Invoice #': v.replacementReceiptNo || ''
-                }));
+                // Phase 4.2: Voided Items worksheet with Biz Type & Fulfilment + filtered filename suffix
+                const voidedSheetData = voidedItemsList.map(v => {
+                    const bizMeta = getExportBizMeta(v.saleObj || { bizType: v.bizType, fulfilmentType: v.fulfilmentType });
+                    return {
+                        'Void Date & Time': safeFormatDateTime(v.voidDate, ''),
+                        'Original Invoice #': v.originalReceiptNo,
+                        'Biz Type': bizMeta.bizType,
+                        'Fulfilment': bizMeta.fulfilment,
+                        'Void Type': v.voidType,
+                        'Shop': v.shopName,
+                        'Voided By': v.voidedBy,
+                        'Product Name': v.productName,
+                        'Product Code': v.code,
+                        'Voided QTY': v.voidedQty,
+                        'Unit Price (KHR)': v.unitPrice,
+                        'Voided Amount (KHR)': v.voidedAmount,
+                        'Void Reason': v.voidReason,
+                        'Exchange Status': v.exchangeStatusLabel
+                    };
+                });
                 const wsVoided = XLSX.utils.json_to_sheet(voidedSheetData);
-                wsVoided['!cols'] = [{wch:20}, {wch:18}, {wch:14}, {wch:18}, {wch:16}, {wch:28}, {wch:14}, {wch:12}, {wch:16}, {wch:18}, {wch:26}, {wch:20}, {wch:18}];
-                
+                wsVoided['!cols'] = [{wch:22}, {wch:18}, {wch:10}, {wch:12}, {wch:14}, {wch:18}, {wch:16}, {wch:28}, {wch:14}, {wch:12}, {wch:16}, {wch:18}, {wch:26}, {wch:22}];
+
+                const bizSuffix = detailBizTypeFilter !== 'ALL' ? `_${detailBizTypeFilter}` : '';
                 XLSX.utils.book_append_sheet(wb, wsReceipts, "Receipts");
                 XLSX.utils.book_append_sheet(wb, ws, "Line Items"); // ws is itemData
                 XLSX.utils.book_append_sheet(wb, wsVoided, "Voided Items");
-                XLSX.writeFile(wb, `${filename}.xlsx`);
+                XLSX.writeFile(wb, `${filename}${bizSuffix}.xlsx`);
                 return; // Return early since we appended 3 sheets
             }
             else if (activeTab === 'cashier') {
@@ -19050,8 +19080,8 @@
                 ws = XLSX.utils.json_to_sheet(data);
             }
             else if (activeTab === 'bank-state') {
-                // Phase 5.2.3: Read pre-computed shopName & vlookup directly from filteredBankStateRows
-                const data = filteredBankStateRows.map(({ item: b, vlookup, shopName }) => {
+                // Phase 5.2.3 & Phase 4.3: Read pre-computed shopName, bizTypeStr & vlookup directly from filteredBankStateRows
+                const data = filteredBankStateRows.map(({ item: b, vlookup, shopName, bizTypeStr }) => {
                     const displayInvoice = vlookup.invoiceNo || '';
                     return {
                         'Date & Time': formatDateTimeFullAba(b.receivedAt || b.paidTimestamp),
@@ -19063,11 +19093,12 @@
                         'APV': b.apv || '',
                         'Trx ID': b.trxId || '',
                         'Status': vlookup.isVerified ? 'Verified (Matched Sale Detail)' : 'Unverified (Open)',
+                        'Biz Type': bizTypeStr || '-',
                         'Invoice No.': displayInvoice
                     };
                 });
                 ws = XLSX.utils.json_to_sheet(data);
-                ws['!cols'] = [{wch:25}, {wch:20}, {wch:25}, {wch:15}, {wch:10}, {wch:20}, {wch:15}, {wch:20}, {wch:20}, {wch:20}];
+                ws['!cols'] = [{wch:25}, {wch:20}, {wch:25}, {wch:15}, {wch:10}, {wch:20}, {wch:15}, {wch:20}, {wch:20}, {wch:10}, {wch:20}];
             }
             else if (activeTab === 'cleared-carts') {
                 const data = filteredClearedCartsData.map(log => {
@@ -22080,8 +22111,8 @@
                                                 </tr>
                                             </thead>
                                             <tbody className="divide-y divide-slate-700">
-                                                {/* Phase 5.2.3: Render directly from pre-computed paginatedBankStateRows */}
-                                                {paginatedBankStateRows.map(({ item: b, vlookup, shopName }) => {
+                                                {/* Phase 5.2.3 & Phase 4.3: Render directly from pre-computed paginatedBankStateRows */}
+                                                {paginatedBankStateRows.map(({ item: b, vlookup, shopName, bizTypeStr }) => {
                                                     const isClaimed = vlookup.isVerified;
                                                     const displayInvoice = vlookup.invoiceNo || '';
                                                     
@@ -22114,15 +22145,25 @@
                                                             </td>
                                                             <td className="px-4 py-3 text-sm font-mono text-slate-300">
                                                                 {vlookup.matchedSale ? (
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={() => setViewReceipt(vlookup.matchedSale)}
-                                                                        className="text-blue-400 hover:text-blue-300 hover:underline font-bold inline-flex items-center gap-1"
-                                                                        title="Matched via VLOOKUP in Sale Detail Report — Click to view receipt"
-                                                                    >
-                                                                        <i className="fas fa-receipt text-[10px]"></i>
-                                                                        <span>{displayInvoice}</span>
-                                                                    </button>
+                                                                    <div className="inline-flex items-center gap-1.5 flex-wrap">
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => setViewReceipt(vlookup.matchedSale)}
+                                                                            className="text-blue-400 hover:text-blue-300 hover:underline font-bold inline-flex items-center gap-1"
+                                                                            title="Matched via VLOOKUP in Sale Detail Report — Click to view receipt"
+                                                                        >
+                                                                            <i className="fas fa-receipt text-[10px]"></i>
+                                                                            <span>{displayInvoice}</span>
+                                                                        </button>
+                                                                        {bizTypeStr === 'B2C' && (
+                                                                            <span
+                                                                                className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-[9px] font-sans font-black uppercase"
+                                                                                title="Matched B2C Online Order"
+                                                                            >
+                                                                                B2C
+                                                                            </span>
+                                                                        )}
+                                                                    </div>
                                                                 ) : (
                                                                     displayInvoice || '-'
                                                                 )}
