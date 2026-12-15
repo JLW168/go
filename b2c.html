@@ -1254,13 +1254,204 @@
     };
 
     const isAdminRole = (profile) => {
-        const r = String(profile?.role || '').trim().toLowerCase();
-        return r === 'admin' || r === 'superadmin' || r === 'owner';
+        const r = String(profile?.role || '').trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+        return r === 'admin' || r === 'superadmin' || r === 'super admin' || r === 'owner';
     };
 
     const isManagerOrAdminRole = (profile) => {
-        const r = String(profile?.role || '').trim().toLowerCase();
-        return isAdminRole(profile) || r === 'manager' || r === 'shop manager' || r === 'supervisor';
+        const r = String(profile?.role || '').trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+        return isAdminRole(profile) || r.includes('manager') || r.includes('supervisor');
+    };
+
+    // Phase 1 (Hardened): Centralized Fail-Closed /users Shop Location Permission Resolver with Debug Telemetry
+    const getStaffShopAccess = (profile, allShops = []) => {
+        const list = Array.isArray(allShops) ? allShops.filter(s => s && s.id) : [];
+        if (!profile) {
+            return {
+                isAdmin: false,
+                hasAllShopAccess: false,
+                hasNoShopAssigned: true,
+                allowedShopIds: [],
+                allowedShopIdSet: new Set(),
+                permittedShops: [],
+                isSingleShop: false,
+                isMultiShop: false,
+                debug: {
+                    docPath: '',
+                    role: '',
+                    matchedFields: {},
+                    rawTokens: [],
+                    unmatchedTokens: []
+                }
+            };
+        }
+
+        const admin = isAdminRole(profile);
+        const rawTokens = [];
+        const matchedFields = {};
+
+        const pushToken = (val) => {
+            const clean = String(val ?? '').trim();
+            if (clean) rawTokens.push(clean);
+        };
+
+        const collectTokens = (val) => {
+            if (val === null || val === undefined || val === false) return;
+            if (Array.isArray(val)) {
+                val.forEach(collectTokens);
+                return;
+            }
+            if (typeof val === 'string') {
+                const trimmed = val.trim();
+                if (!trimmed) return;
+                // Split only on explicit delimiters (, | ;) — never split on spaces so shop names stay intact
+                if (/[,|;]/.test(trimmed)) {
+                    trimmed.split(/[,|;]+/).map(s => s.trim()).filter(Boolean).forEach(pushToken);
+                } else {
+                    pushToken(trimmed);
+                }
+                return;
+            }
+            if (typeof val === 'number' && isFinite(val)) {
+                pushToken(String(val));
+                return;
+            }
+            if (typeof val === 'object') {
+                // Handle single shop reference object ({ id, shopId, branchId, locationId, name })
+                const refVal = val.shopId || val.branchId || val.locationId || val.id || val.shopName || val.name;
+                if (typeof refVal === 'string' && refVal.trim()) {
+                    pushToken(refVal);
+                    return;
+                }
+                // Handle boolean/permission map object ({ shop_1: true, shop_2: { enabled: true } })
+                Object.entries(val).forEach(([k, v]) => {
+                    if (v === true || v === 1 || String(v).toLowerCase() === 'true' || (v && typeof v === 'object' && v.enabled !== false && v.allowed !== false)) {
+                        pushToken(k);
+                    }
+                });
+            }
+        };
+
+        // Scan standard & custom /users shop/branch/location fields (top-level + permissions/access nested maps)
+        const candidateSources = [
+            ['shopIds', profile.shopIds],
+            ['shopId', profile.shopId],
+            ['shops', profile.shops],
+            ['shop', profile.shop],
+            ['assignedShopIds', profile.assignedShopIds],
+            ['assignedShopId', profile.assignedShopId],
+            ['assignedShops', profile.assignedShops],
+            ['assignedShop', profile.assignedShop],
+            ['allowedShopIds', profile.allowedShopIds],
+            ['allowedShopId', profile.allowedShopId],
+            ['allowedShops', profile.allowedShops],
+            ['allowedShop', profile.allowedShop],
+            ['managedShopIds', profile.managedShopIds],
+            ['managedShops', profile.managedShops],
+            ['branchIds', profile.branchIds],
+            ['branchId', profile.branchId],
+            ['branches', profile.branches],
+            ['branch', profile.branch],
+            ['locationIds', profile.locationIds],
+            ['locationId', profile.locationId],
+            ['locations', profile.locations],
+            ['location', profile.location],
+            ['shopLocation', profile.shopLocation],
+            ['shopLocations', profile.shopLocations],
+            ['shopName', profile.shopName],
+            ['shopNames', profile.shopNames],
+            ['branchName', profile.branchName],
+            ['permissions.shopIds', profile.permissions?.shopIds],
+            ['permissions.shops', profile.permissions?.shops],
+            ['permissions.allowedShops', profile.permissions?.allowedShops],
+            ['permissions.locations', profile.permissions?.locations],
+            ['access.shopIds', profile.access?.shopIds],
+            ['access.shops', profile.access?.shops]
+        ];
+
+        candidateSources.forEach(([fieldKey, fieldVal]) => {
+            if (fieldVal !== undefined && fieldVal !== null && fieldVal !== '') {
+                const beforeLen = rawTokens.length;
+                collectTokens(fieldVal);
+                if (rawTokens.length > beforeLen) {
+                    matchedFields[fieldKey] = fieldVal;
+                }
+            }
+        });
+
+        const uniqueRawTokens = Array.from(new Set(rawTokens));
+        const hasWildcard = uniqueRawTokens.some(t => {
+            const lower = t.toLowerCase();
+            return lower === 'all' || lower === '*' || lower === 'all_shops' || lower === 'all shops' || lower === 'all locations';
+        });
+
+        const hasAllShopAccess = admin || hasWildcard;
+
+        // Build lookup indexes so tokens match canonical shop.id whether /users stores shop ID, code, or shop name
+        const shopByExactId = new Map();
+        const shopByLowerId = new Map();
+        const shopByLowerCode = new Map();
+        const shopByLowerName = new Map();
+        list.forEach(s => {
+            const idStr = String(s.id).trim();
+            shopByExactId.set(idStr, idStr);
+            shopByLowerId.set(idStr.toLowerCase(), idStr);
+            if (s.code) shopByLowerCode.set(String(s.code).trim().toLowerCase(), idStr);
+            [s.name, s.brandingName, s.shopName].forEach(nm => {
+                const cleanNm = String(nm || '').trim().toLowerCase();
+                if (cleanNm) shopByLowerName.set(cleanNm, idStr);
+            });
+        });
+
+        const resolvedIds = [];
+        const unmatchedTokens = [];
+        uniqueRawTokens.forEach(token => {
+            const lower = token.toLowerCase();
+            if (lower === 'all' || lower === '*' || lower === 'all_shops' || lower === 'all shops' || lower === 'all locations') return;
+            const canonicalId =
+                shopByExactId.get(token) ||
+                shopByLowerId.get(lower) ||
+                shopByLowerCode.get(lower) ||
+                shopByLowerName.get(lower) ||
+                null;
+            if (canonicalId) {
+                resolvedIds.push(canonicalId);
+            } else {
+                // Keep raw token until /shops finishes loading, and record as unmatched for troubleshooting
+                resolvedIds.push(token);
+                if (list.length > 0) unmatchedTokens.push(token);
+            }
+        });
+
+        const explicitIds = Array.from(new Set(resolvedIds));
+        const allowedShopIdSet = new Set(hasAllShopAccess ? list.map(s => s.id) : explicitIds);
+        const permittedShops = hasAllShopAccess
+            ? list
+            : list.filter(s => allowedShopIdSet.has(s.id));
+        const allowedShopIds = hasAllShopAccess
+            ? list.map(s => s.id)
+            : (permittedShops.length > 0 ? permittedShops.map(s => s.id) : explicitIds);
+        const hasNoShopAssigned = !hasAllShopAccess && explicitIds.length === 0;
+        const isSingleShop = !hasAllShopAccess && allowedShopIds.length === 1;
+        const isMultiShop = hasAllShopAccess || allowedShopIds.length > 1;
+
+        return {
+            isAdmin: admin,
+            hasAllShopAccess,
+            hasNoShopAssigned,
+            allowedShopIds,
+            allowedShopIdSet,
+            permittedShops,
+            isSingleShop,
+            isMultiShop,
+            debug: {
+                docPath: profile._userDocPath || (profile.id ? `users/${profile.id}` : (profile.uid ? `users/${profile.uid}` : '')),
+                role: String(profile.role || ''),
+                matchedFields,
+                rawTokens: uniqueRawTokens,
+                unmatchedTokens
+            }
+        };
     };
 
     const computeHaversineKm = (lat1, lon1, lat2, lon2) => {
@@ -7334,26 +7525,32 @@
     });
 
     // Phase 2: Full Delivery Charge Management UI (Pricing Engine Rules + Distance <= m Table + Modal)
-    const DeliveryChargeSection = memo(({ dark, shops, employeeProfile, isDbReady, onSaveShopDeliveryConfig, onAppendAuditLog, onShowToast }) => {
-        const isSuper = isAdminRole(employeeProfile);
-        const allowedShopIds = useMemo(() => {
-            if (!employeeProfile) return [];
-            if (Array.isArray(employeeProfile.shopIds) && employeeProfile.shopIds.length > 0) return employeeProfile.shopIds;
-            if (employeeProfile.shopId) return [employeeProfile.shopId];
-            return [];
-        }, [employeeProfile]);
+    const DeliveryChargeSection = memo(({ dark, shops, employeeProfile, staffShopAccess = null, activeShopScope = 'ALL', isDbReady, onSaveShopDeliveryConfig, onAppendAuditLog, onShowToast }) => {
+        const shopAccess = useMemo(
+            () => staffShopAccess || getStaffShopAccess(employeeProfile, shops),
+            [staffShopAccess, employeeProfile, shops]
+        );
+        const hasAllShopAccess = shopAccess.hasAllShopAccess;
+        const availableShops = shopAccess.permittedShops;
 
-        const hasAllShopAccess = isSuper || allowedShopIds.includes('All') || allowedShopIds.length === 0;
+        const [filterShop, setFilterShop] = useState(() => {
+            if (activeShopScope && activeShopScope !== 'ALL' && availableShops.some(s => s.id === activeShopScope)) {
+                return activeShopScope;
+            }
+            return shopAccess.isSingleShop ? (shopAccess.allowedShopIds[0] || '') : 'All';
+        });
 
-        const availableShops = useMemo(() => {
-            return (shops || []).filter(s =>
-                s && s.id && (hasAllShopAccess || allowedShopIds.includes(s.id))
-            );
-        }, [shops, hasAllShopAccess, allowedShopIds]);
-
-        const [filterShop, setFilterShop] = useState(() => (
-            hasAllShopAccess ? 'All' : (allowedShopIds[0] || 'All')
-        ));
+        useEffect(() => {
+            if (activeShopScope && activeShopScope !== 'ALL') {
+                if (availableShops.some(s => s.id === activeShopScope)) {
+                    setFilterShop(activeShopScope);
+                }
+            } else if (shopAccess.isSingleShop) {
+                setFilterShop(shopAccess.allowedShopIds[0] || '');
+            } else {
+                setFilterShop('All');
+            }
+        }, [activeShopScope, shopAccess.isSingleShop, shopAccess.allowedShopIds, availableShops]);
         const [isSaving, setIsSaving] = useState(false);
         const [confirmDeleteKey, setConfirmDeleteKey] = useState('');
         const [isModalOpen, setIsModalOpen] = useState(false);
@@ -7377,11 +7574,15 @@
         });
 
         const displayedShops = useMemo(() => {
+            if (availableShops.length === 0) return [];
             if (!filterShop || filterShop === 'All') return availableShops;
             return availableShops.filter(s => s.id === filterShop);
         }, [availableShops, filterShop]);
 
         const persistConfig = async (shopId, updatedConfig, auditAction, auditDetails = {}) => {
+            if (!shopAccess.hasAllShopAccess && !shopAccess.allowedShopIdSet.has(String(shopId || '').trim())) {
+                throw new Error('Permission denied: You are not assigned to manage this shop location.');
+            }
             if (isDbReady && b2cDb) {
                 await b2cDb.collection('shops').doc(shopId).update({
                     deliveryChargeConfig: updatedConfig,
@@ -7716,7 +7917,11 @@
                             <tbody className={`divide-y ${dark ? 'divide-slate-800/80' : 'divide-slate-200/80'}`}>
                                 {displayedShops.length === 0 ? (
                                     <tr>
-                                        <td colSpan="4" className="p-6 text-center opacity-60">No shops available.</td>
+                                        <td colSpan="4" className="p-6 text-center opacity-60">
+                                            {shopAccess.hasNoShopAssigned
+                                                ? 'No shop location assigned to your account. Contact an Administrator.'
+                                                : 'No permitted shops available.'}
+                                        </td>
                                     </tr>
                                 ) : (
                                     displayedShops.map(shop => {
@@ -8223,7 +8428,10 @@
         dark,
         appName,
         employeeProfile,
-        activeShop,
+        staffShopAccess = null,
+        posActiveShopScope = 'ALL',
+        activePosScopeShop = null,
+        onChangePosShopScope = null,
         statusBadgeMeta = { text: 'Live Connected', dot: 'bg-emerald-400' },
         syncWatchdogStatus = 'live',
         greetingMeta = { label: 'Welcome', icon: 'fa-sun', iconColor: 'text-amber-400' },
@@ -8242,17 +8450,27 @@
         onReturnToStore,
         onSignOut
     }) => {
+        const [showAccessDebug, setShowAccessDebug] = useState(false);
         const isAdmin = isAdminRole(employeeProfile);
         const isManagerOrAdmin = isManagerOrAdminRole(employeeProfile);
         const roleLabel = employeeProfile?.role || 'Staff';
         const staffName = employeeProfile?.name || employeeProfile?.email || 'POS Staff';
-        const statusTone = statusBadgeMeta?.dot?.includes('rose') || syncWatchdogStatus === 'offline' || syncWatchdogStatus === 'permission'
-            ? (dark ? 'bg-rose-500/15 border-rose-500/35 text-rose-300' : 'bg-rose-50 border-rose-200 text-rose-700')
-            : statusBadgeMeta?.dot?.includes('amber') || syncWatchdogStatus === 'timeout'
-                ? (dark ? 'bg-amber-500/15 border-amber-500/35 text-amber-300' : 'bg-amber-50 border-amber-200 text-amber-700')
-                : statusBadgeMeta?.dot?.includes('sky') || syncWatchdogStatus === 'fetching' || syncWatchdogStatus === 'slow'
-                    ? (dark ? 'bg-sky-500/15 border-sky-500/35 text-sky-300' : 'bg-sky-50 border-sky-200 text-sky-700')
-                    : (dark ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300' : 'bg-emerald-50 border-emerald-200 text-emerald-700');
+        const permittedShops = Array.isArray(staffShopAccess?.permittedShops) ? staffShopAccess.permittedShops : [];
+        const scopeLabel = staffShopAccess?.hasNoShopAssigned
+            ? 'No Shop Location Assigned'
+            : activePosScopeShop?.name
+                ? activePosScopeShop.name
+                : staffShopAccess?.hasAllShopAccess
+                    ? `All Shop Locations (${permittedShops.length})`
+                    : `All Assigned Shops (${permittedShops.length})`;
+
+        const statusTone = syncWatchdogStatus === 'offline' || syncWatchdogStatus === 'permission'
+            ? (dark ? 'bg-rose-950/50 border-rose-500/40 text-rose-300' : 'bg-rose-50 border-rose-200 text-rose-700')
+            : syncWatchdogStatus === 'timeout'
+                ? (dark ? 'bg-amber-950/50 border-amber-500/40 text-amber-300' : 'bg-amber-50 border-amber-200 text-amber-700')
+                : syncWatchdogStatus === 'slow' || syncWatchdogStatus === 'fetching'
+                    ? (dark ? 'bg-sky-950/50 border-sky-500/40 text-sky-300' : 'bg-sky-50 border-sky-200 text-sky-700')
+                    : (dark ? 'bg-emerald-950/40 border-emerald-500/35 text-emerald-300' : 'bg-emerald-50 border-emerald-200 text-emerald-700');
 
         const appTiles = useMemo(() => {
             const list = [
@@ -8465,7 +8683,7 @@
                                 </div>
                                 <div className="text-[11px] opacity-65 truncate">
                                     <i className="fas fa-store text-emerald-500 mr-1 text-[10px]"></i>
-                                    {activeShop?.name || 'All Branches'} • POS Back Office
+                                    {scopeLabel} • POS Back Office
                                 </div>
                             </div>
                         </div>
@@ -8496,6 +8714,102 @@
                                 <span>Sign Out</span>
                             </button>
                         </div>
+                    </div>
+
+                    {/* Phase 2: Decoupled Back Office Shop Scope Switcher / Locked Badge / Unassigned Notice */}
+                    {staffShopAccess?.hasNoShopAssigned ? (
+                        <div className={`p-3 rounded-2xl border flex items-start gap-2.5 text-xs ${
+                            dark
+                                ? 'bg-amber-950/40 border-amber-500/40 text-amber-200'
+                                : 'bg-amber-50 border-amber-200 text-amber-900'
+                        }`}>
+                            <i className="fas fa-triangle-exclamation text-amber-500 mt-0.5 shrink-0"></i>
+                            <div className="min-w-0">
+                                <div className="font-black">No Shop Location Assigned</div>
+                                <div className="text-[11px] opacity-85 mt-0.5">
+                                    Your account does not have an assigned branch yet. Please ask an Administrator to assign your shop location(s).
+                                </div>
+                            </div>
+                        </div>
+                    ) : staffShopAccess?.isMultiShop ? (
+                        <div className={`p-2.5 sm:p-3 rounded-2xl border flex flex-wrap items-center justify-between gap-2 ${
+                            dark ? 'bg-slate-950/70 border-slate-800' : 'bg-slate-50 border-slate-200/80'
+                        }`}>
+                            <div className="flex items-center gap-2 min-w-0">
+                                <span className="w-8 h-8 rounded-xl bg-blue-600/15 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                                    <i className="fas fa-building-user text-xs"></i>
+                                </span>
+                                <div className="min-w-0">
+                                    <div className="text-[10px] font-black uppercase tracking-wider opacity-60">Back Office Shop Scope</div>
+                                    <div className="text-xs font-extrabold truncate">
+                                        {staffShopAccess.hasAllShopAccess ? 'Admin Multi-Shop Access' : `${permittedShops.length} Assigned Shop Locations`}
+                                    </div>
+                                </div>
+                            </div>
+                            <select
+                                aria-label="Back Office Shop Scope"
+                                value={posActiveShopScope}
+                                onChange={e => onChangePosShopScope && onChangePosShopScope(e.target.value)}
+                                className={inputClass(dark, '!min-h-[38px] !rounded-xl !text-xs font-extrabold w-full sm:w-auto sm:min-w-[210px] cursor-pointer')}
+                            >
+                                <option value="ALL">
+                                    {staffShopAccess.hasAllShopAccess
+                                        ? `All Shop Locations (${permittedShops.length})`
+                                        : `All Assigned Shops (${permittedShops.length})`}
+                                </option>
+                                {permittedShops.map(sh => (
+                                    <option key={sh.id} value={sh.id}>{sh.name || sh.id}</option>
+                                ))}
+                            </select>
+                        </div>
+                    ) : (
+                        <div className={`px-3 py-2 rounded-2xl border flex items-center justify-between gap-2 text-xs ${
+                            dark ? 'bg-slate-950/70 border-slate-800 text-slate-200' : 'bg-slate-50 border-slate-200/80 text-slate-700'
+                        }`}>
+                            <span className="flex items-center gap-2 font-extrabold truncate">
+                                <i className="fas fa-lock text-emerald-500 text-[11px] shrink-0"></i>
+                                <span className="truncate">Assigned Shop: {activePosScopeShop?.name || staffShopAccess?.allowedShopIds?.[0] || 'Branch'}</span>
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9.5px] font-black uppercase shrink-0">
+                                Scoped
+                            </span>
+                        </div>
+                    )}
+
+                    {/* Collapsible /users Shop Permission Debug Inspector */}
+                    <div className="space-y-2">
+                        <div className="flex items-center justify-end">
+                            <button
+                                type="button"
+                                onClick={() => setShowAccessDebug(v => !v)}
+                                className={`px-2.5 py-1 rounded-xl border text-[10.5px] font-bold inline-flex items-center gap-1.5 transition ${
+                                    dark
+                                        ? 'bg-slate-950/70 hover:bg-slate-800 border-slate-800 text-slate-400 hover:text-slate-200'
+                                        : 'bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-500 hover:text-slate-800'
+                                }`}
+                            >
+                                <i className="fas fa-bug text-[10px] text-amber-500"></i>
+                                <span>{showAccessDebug ? 'Hide /users Debug' : 'Debug /users Scope'}</span>
+                            </button>
+                        </div>
+                        {showAccessDebug && (
+                            <div className={`p-3 rounded-2xl border text-[11px] font-mono space-y-1.5 break-all ${
+                                dark ? 'bg-slate-950 border-slate-800 text-slate-300' : 'bg-slate-50 border-slate-200 text-slate-700'
+                            }`}>
+                                <div><strong>Path:</strong> {staffShopAccess?.debug?.docPath || 'unknown'} | <strong>Role:</strong> {staffShopAccess?.debug?.role || '—'}</div>
+                                <div><strong>Matched /users Fields:</strong> {Object.keys(staffShopAccess?.debug?.matchedFields || {}).length > 0 ? JSON.stringify(staffShopAccess.debug.matchedFields) : 'None found'}</div>
+                                <div><strong>Raw Tokens:</strong> {JSON.stringify(staffShopAccess?.debug?.rawTokens || [])}</div>
+                                <div><strong>Permitted Shops ({permittedShops.length}):</strong> {permittedShops.map(s => `${s.name} (${s.id})`).join(', ') || 'None'}</div>
+                                {(staffShopAccess?.debug?.unmatchedTokens?.length > 0) && (
+                                    <div className="text-rose-500 font-bold">
+                                        <strong>Unmatched Tokens:</strong> {JSON.stringify(staffShopAccess.debug.unmatchedTokens)}
+                                    </div>
+                                )}
+                                <div className="opacity-70">
+                                    <strong>All /users Keys:</strong> {Object.keys(employeeProfile || {}).join(', ')}
+                                </div>
+                            </div>
+                        )}
                     </div>
 
                     {/* Live Summary Strip */}
@@ -14591,6 +14905,7 @@
         // --- Core UI & Navigation ---
         const [activeView, setActiveView] = useState('store'); // 'store' | 'orders' | 'pos_queue'
         const [posTab, setPosTab] = useState('launchpad'); // 'launchpad' | 'queue' | 'catalog' | 'config' | 'audit'
+        const [posActiveShopScope, setPosActiveShopScope] = useState('ALL');
         const [queueStatusFilter, setQueueStatusFilter] = useState('all'); // 'all' | 'submitted' | 'preparing' | 'ready_or_dispatch' | 'closed'
         const [queueSearch, setQueueSearch] = useState('');
         const [syncedReportSearch, setSyncedReportSearch] = useState('');
@@ -15026,16 +15341,27 @@
                 try {
                     const directSnap = await withTimeout(b2cDb.collection('users').doc(user.uid).get(), 7000, 'Load Staff Profile');
                     if (directSnap.exists) {
-                        profile = { uid: user.uid, id: directSnap.id, ...(directSnap.data() || {}) };
+                        profile = { uid: user.uid, id: directSnap.id, _userDocPath: `users/${directSnap.id}`, ...(directSnap.data() || {}) };
                     } else if (user.email) {
+                        const emailExact = String(user.email).trim();
                         const byEmail = await withTimeout(
-                            b2cDb.collection('users').where('email', '==', user.email).limit(1).get(),
+                            b2cDb.collection('users').where('email', '==', emailExact).limit(1).get(),
                             7000,
                             'Load Staff Profile By Email'
                         );
                         if (!byEmail.empty) {
                             const d = byEmail.docs[0];
-                            profile = { uid: user.uid, id: d.id, ...(d.data() || {}) };
+                            profile = { uid: user.uid, id: d.id, _userDocPath: `users/${d.id}`, ...(d.data() || {}) };
+                        } else if (emailExact.toLowerCase() !== emailExact) {
+                            const byLowerEmail = await withTimeout(
+                                b2cDb.collection('users').where('email', '==', emailExact.toLowerCase()).limit(1).get(),
+                                7000,
+                                'Load Staff Profile By Lowercase Email'
+                            );
+                            if (!byLowerEmail.empty) {
+                                const d = byLowerEmail.docs[0];
+                                profile = { uid: user.uid, id: d.id, _userDocPath: `users/${d.id}`, ...(d.data() || {}) };
+                            }
                         }
                     }
                 } catch (err) {
@@ -15456,8 +15782,8 @@
             };
         }, [isDbReady, frontStoreAuthKey, syncRetryNonce]);
 
-        // [ANCHOR: BACKOFFICE_TAB_SCOPED_LAZY_SYNC — Phase 2: Eliminate Stream Starvation on Active Queue]
-        const needFullPosShops = isDbReady && isEmployeeMode && Boolean(employeeProfile) && activeView === 'pos_queue' && (posTab === 'config' || posTab === 'catalog' || posTab === 'shops' || posTab === 'delivery');
+        // [ANCHOR: BACKOFFICE_TAB_SCOPED_LAZY_SYNC — Phase 1: Load full shops list for all Back Office tabs]
+        const needFullPosShops = isDbReady && isEmployeeMode && Boolean(employeeProfile) && activeView === 'pos_queue';
         useEffect(() => {
             if (!needFullPosShops) return;
             let cancelled = false;
@@ -15653,6 +15979,86 @@
             (shops || []).forEach(s => { if (s?.id) map.set(s.id, s); });
             return map;
         }, [shops]);
+
+        // Phase 1: Decoupled Back Office Shop Location Permission Scope
+        const staffShopAccess = useMemo(
+            () => getStaffShopAccess(employeeProfile, shops),
+            [employeeProfile, shops]
+        );
+
+        // Live /users shop permission troubleshooting telemetry (Console + window.__SOLARIS_STAFF_ACCESS_DEBUG__)
+        useEffect(() => {
+            if (!isEmployeeMode || !employeeProfile) return;
+            const snapshot = {
+                docPath: staffShopAccess.debug?.docPath || `users/${employeeProfile.id || employeeProfile.uid || ''}`,
+                email: employeeProfile.email || '',
+                role: employeeProfile.role || '',
+                allProfileKeys: Object.keys(employeeProfile || {}),
+                matchedFields: staffShopAccess.debug?.matchedFields || {},
+                rawTokens: staffShopAccess.debug?.rawTokens || [],
+                unmatchedTokens: staffShopAccess.debug?.unmatchedTokens || [],
+                hasAllShopAccess: staffShopAccess.hasAllShopAccess,
+                hasNoShopAssigned: staffShopAccess.hasNoShopAssigned,
+                allowedShopIds: staffShopAccess.allowedShopIds,
+                permittedShops: staffShopAccess.permittedShops.map(s => ({ id: s.id, name: s.name })),
+                totalLoadedShops: shops.length
+            };
+            window.__SOLARIS_STAFF_ACCESS_DEBUG__ = snapshot;
+            console.info('[Solaris /users ShopAccess Debug]', snapshot);
+        }, [isEmployeeMode, employeeProfile, staffShopAccess, shops.length]);
+
+        const effectivePosShopScope = useMemo(() => {
+            if (!isEmployeeMode || !employeeProfile) return 'ALL';
+            if (staffShopAccess.hasNoShopAssigned) return 'NONE';
+            if (staffShopAccess.isSingleShop) return staffShopAccess.allowedShopIds[0] || 'NONE';
+            if (posActiveShopScope !== 'ALL' && staffShopAccess.allowedShopIdSet.has(posActiveShopScope)) {
+                return posActiveShopScope;
+            }
+            return 'ALL';
+        }, [isEmployeeMode, employeeProfile, staffShopAccess, posActiveShopScope]);
+
+        useEffect(() => {
+            if (!isEmployeeMode || !employeeProfile) return;
+            if (effectivePosShopScope !== posActiveShopScope && effectivePosShopScope !== 'NONE') {
+                setPosActiveShopScope(effectivePosShopScope);
+            }
+        }, [isEmployeeMode, employeeProfile, effectivePosShopScope, posActiveShopScope]);
+
+        useEffect(() => {
+            setSyncedReportBranchFilter('all');
+        }, [effectivePosShopScope]);
+
+        const activePosScopeShop = useMemo(() => {
+            if (!effectivePosShopScope || effectivePosShopScope === 'ALL' || effectivePosShopScope === 'NONE') return null;
+            return shopsById.get(effectivePosShopScope) || staffShopAccess.permittedShops.find(s => s.id === effectivePosShopScope) || null;
+        }, [effectivePosShopScope, shopsById, staffShopAccess.permittedShops]);
+
+        const canStaffManageShop = useCallback((shopId) => {
+            if (!isEmployeeMode || !employeeProfile) return false;
+            if (staffShopAccess.hasAllShopAccess) return true;
+            if (staffShopAccess.hasNoShopAssigned) return false;
+            const cleanId = String(shopId || '').trim();
+            return Boolean(cleanId && staffShopAccess.allowedShopIdSet.has(cleanId));
+        }, [isEmployeeMode, employeeProfile, staffShopAccess]);
+
+        const isShopInActivePosScope = useCallback((shopId) => {
+            if (!canStaffManageShop(shopId)) return false;
+            if (effectivePosShopScope === 'ALL') return true;
+            return String(shopId || '').trim() === effectivePosShopScope;
+        }, [canStaffManageShop, effectivePosShopScope]);
+
+        const scopedAuditLogs = useMemo(() => {
+            if (!isEmployeeMode || !employeeProfile) return [];
+            if (staffShopAccess.hasNoShopAssigned) return [];
+            return (auditLogs || []).filter(log => {
+                if (!log) return false;
+                const logShopId = String(log.details?.shopId || log.shopId || '').trim();
+                if (!logShopId) {
+                    return staffShopAccess.hasAllShopAccess && effectivePosShopScope === 'ALL';
+                }
+                return isShopInActivePosScope(logShopId);
+            });
+        }, [auditLogs, isEmployeeMode, employeeProfile, staffShopAccess, effectivePosShopScope, isShopInActivePosScope]);
 
         const activeReservationMap = useMemo(
             () => buildActiveReservationMap(reservations),
@@ -15917,9 +16323,18 @@
             [shops]
         );
 
+        const posPermittedB2cShops = useMemo(() => {
+            const permitted = b2cPlatformShops.filter(s => canStaffManageShop(s.id));
+            if (effectivePosShopScope !== 'ALL' && effectivePosShopScope !== 'NONE') {
+                const scoped = permitted.filter(s => s.id === effectivePosShopScope);
+                return scoped.length > 0 ? scoped : permitted;
+            }
+            return permitted;
+        }, [b2cPlatformShops, canStaffManageShop, effectivePosShopScope]);
+
         const activePosCatalogShop = useMemo(
-            () => b2cPlatformShops.find(s => s.id === posCatalogShopId) || b2cPlatformShops[0] || null,
-            [b2cPlatformShops, posCatalogShopId]
+            () => posPermittedB2cShops.find(s => s.id === posCatalogShopId) || posPermittedB2cShops[0] || null,
+            [posPermittedB2cShops, posCatalogShopId]
         );
 
         // Phase 3: Lightweight O(N) count for KPI & nav badge; heavy branch mapping/sort deferred strictly to Catalog tab
@@ -16008,7 +16423,7 @@
             const slice = filteredPosCatalogRows.slice(0, posCatalogVisibleLimit);
             return slice.map(row => ({
                 ...row,
-                availableB2cBranches: b2cPlatformShops
+                availableB2cBranches: posPermittedB2cShops
                     .map(sh => ({
                         id: sh.id,
                         name: sh.name || sh.id,
@@ -16016,7 +16431,7 @@
                     }))
                     .filter(br => br.qty > 0)
             }));
-        }, [filteredPosCatalogRows, posCatalogVisibleLimit, b2cPlatformShops, activeReservationMap]);
+        }, [filteredPosCatalogRows, posCatalogVisibleLimit, posPermittedB2cShops, activeReservationMap]);
 
         const remainingPosCatalogCount = Math.max(0, filteredPosCatalogRows.length - renderedPosCatalogRows.length);
 
@@ -16333,13 +16748,13 @@
         }, [orders]);
 
         const activeQueueOrders = useMemo(
-            () => orders.filter(o => o && !['completed', 'cancelled', 'rejected'].includes(o.orderStatus)),
-            [orders]
+            () => orders.filter(o => o && !['completed', 'cancelled', 'rejected'].includes(o.orderStatus) && isShopInActivePosScope(o.shopId)),
+            [orders, isShopInActivePosScope]
         );
 
         const closedQueueOrders = useMemo(
-            () => orders.filter(o => o && ['cancelled', 'rejected'].includes(o.orderStatus)),
-            [orders]
+            () => orders.filter(o => o && ['cancelled', 'rejected'].includes(o.orderStatus) && isShopInActivePosScope(o.shopId)),
+            [orders, isShopInActivePosScope]
         );
 
         const queueStageCounts = useMemo(() => {
@@ -16385,7 +16800,7 @@
         const activeReservationRows = useMemo(() => {
             const nowMs = Date.now();
             return reservations
-                .filter(r => r && r.state === 'active')
+                .filter(r => r && r.state === 'active' && isShopInActivePosScope(r.shopId))
                 .map(r => {
                     const prod = productsById.get(r.productId);
                     const shop = shopsById.get(r.shopId);
@@ -16408,7 +16823,7 @@
                     };
                 })
                 .sort((a, b) => (Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0));
-        }, [reservations, productsById, shopsById, ordersById]);
+        }, [reservations, productsById, shopsById, ordersById, isShopInActivePosScope]);
 
         const expiredReservationsCount = useMemo(
             () => activeReservationRows.filter(r => r.isExpired).length,
@@ -16416,8 +16831,8 @@
         );
 
         const syncedPosOrders = useMemo(
-            () => orders.filter(o => o && o.posSyncStatus === 'synced'),
-            [orders]
+            () => orders.filter(o => o && o.posSyncStatus === 'synced' && isShopInActivePosScope(o.shopId)),
+            [orders, isShopInActivePosScope]
         );
 
         const pendingOrdersCount = activeQueueOrders.length;
@@ -17808,6 +18223,10 @@
 
         const handleCancelOrRejectOrder = useCallback(async (order, reasonText = '', isStaffReject = false) => {
             if (!order) return;
+            if (isStaffReject && !canStaffManageShop(order.shopId)) {
+                showToast('Permission denied: You are not assigned to manage this shop location.', 'error');
+                return;
+            }
             const nowMs = Date.now();
             const nextStatus = isStaffReject ? 'rejected' : 'cancelled';
             const shouldRestock = Boolean(
@@ -17907,7 +18326,7 @@
                     applyLocalRestock();
                 }
                 if (isStaffReject) {
-                    await appendAuditLog('ORDER_REJECTED', { orderNo: order.orderNo, reason: patch.cancelReason, stockRestocked: shouldRestock });
+                    await appendAuditLog('ORDER_REJECTED', { orderNo: order.orderNo, shopId: order.shopId, reason: patch.cancelReason, stockRestocked: shouldRestock });
                 }
                 showToast(
                     shouldRestock
@@ -17918,7 +18337,7 @@
             } catch (err) {
                 showToast(formatFirestoreErr(err, `Failed to ${isStaffReject ? 'reject' : 'cancel'} order`), 'error');
             }
-        }, [isDbReady, reservations, employeeProfile, authUser, appendAuditLog, showToast]);
+        }, [isDbReady, reservations, employeeProfile, authUser, canStaffManageShop, appendAuditLog, showToast]);
 
         const handleStaffLogin = useCallback(async (e) => {
             e.preventDefault();
@@ -17950,6 +18369,7 @@
                 setAuthUser(signedUser);
                 setEmployeeProfile(profile);
                 setAuthMode('employee');
+                setPosActiveShopScope('ALL');
                 setPosTab('launchpad');
                 setLoginPassword('');
                 setLoginError('');
@@ -17971,6 +18391,7 @@
             setEmployeeProfile(null);
             setStaffSessionHydrating(false);
             setAuthMode(b2cDb ? 'public' : 'none');
+            setPosActiveShopScope('ALL');
             setPosTab('launchpad');
             setAuditLogs([]);
             setLoginError('');
@@ -17986,6 +18407,10 @@
                 showToast('Sign in as POS Staff to update orders.', 'error');
                 return;
             }
+            if (!canStaffManageShop(order.shopId)) {
+                showToast('Permission denied: You are not assigned to manage this shop location.', 'error');
+                return;
+            }
             const nowMs = Date.now();
             const patch = { ...updates, updatedAtMs: nowMs };
             try {
@@ -17997,17 +18422,20 @@
                 } else {
                     setOrders(prev => prev.map(o => (o.id === order.id ? { ...o, ...patch } : o)));
                 }
-                await appendAuditLog(auditAction, { orderNo: order.orderNo, ...updates });
+                await appendAuditLog(auditAction, { orderNo: order.orderNo, shopId: order.shopId, ...updates });
                 showToast(`Order ${order.orderNo} updated.`, 'success');
             } catch (err) {
                 showToast(formatFirestoreErr(err, 'Failed to update order status'), 'error');
             }
-        }, [authMode, employeeProfile, isDbReady, appendAuditLog, showToast]);
+        }, [authMode, employeeProfile, isDbReady, canStaffManageShop, appendAuditLog, showToast]);
 
         const handleSyncOrderToPOS = async (order, collectStorePayment = false) => {
             if (!order) return;
             if (authMode !== 'employee' || !employeeProfile) {
                 return showToast('Sign in as POS Staff to complete and sync orders.', 'error');
+            }
+            if (!canStaffManageShop(order.shopId)) {
+                return showToast('Permission denied: You are not assigned to manage this shop location.', 'error');
             }
             if (order.posSyncStatus === 'synced') {
                 return showToast(`Order ${order.orderNo} is already synced to POS.`, 'info');
@@ -18105,6 +18533,7 @@
 
                 await appendAuditLog('POS_SALE_SYNCED', {
                     orderNo: receiptNo,
+                    shopId: order.shopId,
                     posSaleId,
                     receiptNo,
                     totalKHR: order.totalKHR,
@@ -18130,10 +18559,11 @@
 
         const handleReleaseExpiredReservations = async () => {
             if (authMode !== 'employee' || !employeeProfile) return showToast('Sign in as POS Staff to manage stock reservations.', 'error');
+            if (staffShopAccess.hasNoShopAssigned) return showToast('Permission denied: No shop location assigned to your account.', 'error');
             const nowMs = Date.now();
-            // Phase 2C: Protect paid-hold reservations (paidHold === true) so they are never released as expired
-            const expired = reservations.filter(r => r.state === 'active' && r.paidHold !== true && r.expiresAtMs && r.expiresAtMs <= nowMs);
-            if (expired.length === 0) return showToast('No expired stock reservations to release.', 'info');
+            // Phase 2C & 4: Protect paid-hold reservations and strictly scope release to active permitted shops
+            const expired = reservations.filter(r => r.state === 'active' && r.paidHold !== true && r.expiresAtMs && r.expiresAtMs <= nowMs && isShopInActivePosScope(r.shopId));
+            if (expired.length === 0) return showToast('No expired stock reservations to release in your selected shop scope.', 'info');
             try {
                 if (isDbReady) {
                     const batch = b2cDb.batch();
@@ -18143,7 +18573,7 @@
                     const expIds = new Set(expired.map(e => e.id));
                     setReservations(prev => prev.map(r => expIds.has(r.id) ? { ...r, state: 'released', releasedAtMs: nowMs } : r));
                 }
-                await appendAuditLog('EXPIRED_RESERVATIONS_RELEASED', { count: expired.length });
+                await appendAuditLog('EXPIRED_RESERVATIONS_RELEASED', { count: expired.length, shopId: effectivePosShopScope !== 'ALL' ? effectivePosShopScope : '' });
                 showToast(`Released ${expired.length} expired reservation(s).`, 'success');
             } catch (err) { showToast(formatFirestoreErr(err, 'Failed to release expired reservations'), 'error'); }
         };
@@ -18151,6 +18581,7 @@
         const handleReleaseSingleReservation = async (resRow) => {
             if (!resRow?.id) return;
             if (authMode !== 'employee' || !employeeProfile) return showToast('Sign in as POS Staff to release stock reservations.', 'error');
+            if (!canStaffManageShop(resRow.shopId)) return showToast('Permission denied: You are not assigned to manage this shop location.', 'error');
             const nowMs = Date.now();
             try {
                 if (isDbReady) {
@@ -18162,7 +18593,7 @@
                 } else {
                     setReservations(prev => prev.map(r => r.id === resRow.id ? { ...r, state: 'released', releasedAtMs: nowMs } : r));
                 }
-                await appendAuditLog('RESERVATION_RELEASED', { reservationId: resRow.id, orderNo: resRow.orderNo, productId: resRow.productId, qty: resRow.quantity });
+                await appendAuditLog('RESERVATION_RELEASED', { reservationId: resRow.id, shopId: resRow.shopId, orderNo: resRow.orderNo, productId: resRow.productId, qty: resRow.quantity });
                 showToast(`Released ${resRow.quantity}× ${resRow.productName} back to live stock.`, 'success');
             } catch (err) {
                 showToast(formatFirestoreErr(err, 'Failed to release reservation'), 'error');
@@ -18173,6 +18604,10 @@
             if (!order?.id || deletingOrderBusy) return;
             if (authMode !== 'employee' || !employeeProfile) {
                 showToast('Sign in as POS Staff to delete B2C order records.', 'error');
+                return;
+            }
+            if (!canStaffManageShop(order.shopId)) {
+                showToast('Permission denied: You are not assigned to manage this shop location.', 'error');
                 return;
             }
             const receiptLabel = order.posReceiptNo || order.orderNo || order.id;
@@ -18206,6 +18641,7 @@
 
                 await appendAuditLog('B2C_ORDER_DELETED', {
                     orderId: order.id,
+                    shopId: order.shopId,
                     receiptNo: receiptLabel,
                     shopName: order.shopName || '',
                     totalKHR: Number(order.totalKHR) || 0
@@ -18216,9 +18652,9 @@
             } finally {
                 setDeletingOrderBusy(false);
             }
-        }, [authMode, employeeProfile, isDbReady, deletingOrderBusy, appendAuditLog, showToast]);
+        }, [authMode, employeeProfile, isDbReady, deletingOrderBusy, canStaffManageShop, appendAuditLog, showToast]);
 
-        // Phase 3: POS Back Office Automatic Stock-Deduction Fallback Watcher for Paid B2C Orders
+        // Phase 3 & 4: POS Back Office Automatic Stock-Deduction Fallback Watcher (strictly scoped to permitted shops)
         const autoDeductedOrderIdsRef = useRef(new Set());
         useEffect(() => {
             if (!isDbReady || authMode !== 'employee' || !employeeProfile) return;
@@ -18231,6 +18667,7 @@
                 o.stockDeductedAtPayment !== true &&
                 o.stockRestocked !== true &&
                 o.shopId &&
+                canStaffManageShop(o.shopId) &&
                 Array.isArray(o.items) &&
                 o.items.length > 0 &&
                 !autoDeductedOrderIdsRef.current.has(o.id)
@@ -18306,7 +18743,7 @@
             })();
 
             return () => { cancelled = true; };
-        }, [isDbReady, authMode, employeeProfile, authUser, orders, reservations, appendAuditLog, showToast]);
+        }, [isDbReady, authMode, employeeProfile, authUser, orders, reservations, canStaffManageShop, appendAuditLog, showToast]);
 
         const handleRequestGPS = useCallback(() => {
             requestDeviceLocation({ fromUserAction: true });
@@ -18341,6 +18778,7 @@
         const handleToggleProductField = useCallback(async (prod, field) => {
             if (!prod?.id || !field) return;
             if (authMode !== 'employee' || !employeeProfile) return showToast('Sign in as POS Staff first.', 'error');
+            if (staffShopAccess.hasNoShopAssigned) return showToast('Permission denied: No shop location assigned to your account.', 'error');
             const nextVal = !(prod[field] === true);
             const nowMs = Date.now();
             try {
@@ -18358,7 +18796,7 @@
             } catch (err) {
                 showToast(formatFirestoreErr(err, 'Failed to update product'), 'error');
             }
-        }, [authMode, employeeProfile, isDbReady, appendAuditLog, showToast]);
+        }, [authMode, employeeProfile, staffShopAccess.hasNoShopAssigned, isDbReady, appendAuditLog, showToast]);
 
         const handleToggleShopField = useCallback(async (shop, field) => {
             if (!shop?.id || !field) return;
@@ -19685,7 +20123,10 @@
                                         dark={dark}
                                         appName={appName}
                                         employeeProfile={employeeProfile}
-                                        activeShop={activeShop}
+                                        staffShopAccess={staffShopAccess}
+                                        posActiveShopScope={effectivePosShopScope}
+                                        activePosScopeShop={activePosScopeShop}
+                                        onChangePosShopScope={setPosActiveShopScope}
                                         statusBadgeMeta={statusBadgeMeta}
                                         syncWatchdogStatus={syncWatchdogStatus}
                                         greetingMeta={greetingMeta}
@@ -19697,7 +20138,7 @@
                                         b2cCatalogCount={b2cCatalogCount}
                                         b2cOnlineShopsCount={b2cPlatformShops.length}
                                         bannersCount={activeBanners.length}
-                                        auditLogsCount={auditLogs.length}
+                                        auditLogsCount={scopedAuditLogs.length}
                                         onToggleDark={() => setDark(d => !d)}
                                         onLaunchApp={handleOpenLaunchpadApp}
                                         onReleaseExpired={handleReleaseExpiredReservations}
@@ -19709,208 +20150,303 @@
                                 {/* Sub-App Back Bar & KPI Summary Strip (Inside opened Launchpad modules) */}
                                 {posTab !== 'launchpad' && (
                                     <>
-                                        <div className={`sticky top-2 sm:top-3 z-30 px-3 py-2 sm:px-3.5 sm:py-2.5 rounded-2xl border backdrop-blur-md shadow-sm flex items-center justify-between gap-2 transition-colors ${
+                                        <div className={`sticky top-2 sm:top-3 z-30 px-3 py-2 sm:px-3.5 sm:py-2.5 rounded-2xl border backdrop-blur-md shadow-sm space-y-2 transition-colors ${
                                             dark ? 'bg-slate-900/90 border-slate-800' : 'bg-white/90 border-slate-200'
                                         }`}>
-                                            <button
-                                                type="button"
-                                                onClick={() => setPosTab('launchpad')}
-                                                className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 touch-manipulation transition active:scale-95 ${
-                                                    dark
-                                                        ? 'bg-slate-800 hover:bg-slate-700 text-slate-100'
-                                                        : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
-                                                }`}
-                                            >
-                                                <i className="fas fa-arrow-left text-[10px]"></i>
-                                                <i className="fas fa-table-cells-large text-blue-500 text-xs"></i>
-                                                <span>Launchpad</span>
-                                            </button>
-                                            <div className="min-w-0 flex-1 text-center px-1">
-                                                <div className="text-xs sm:text-sm font-black truncate">
-                                                    {posAppTitles[posTab] || 'Back Office'}
+                                            <div className="flex items-center justify-between gap-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setPosTab('launchpad')}
+                                                    className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 touch-manipulation transition active:scale-95 ${
+                                                        dark
+                                                            ? 'bg-slate-800 hover:bg-slate-700 text-slate-100'
+                                                            : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                                                    }`}
+                                                >
+                                                    <i className="fas fa-arrow-left text-[10px]"></i>
+                                                    <i className="fas fa-table-cells-large text-blue-500 text-xs"></i>
+                                                    <span>Launchpad</span>
+                                                </button>
+                                                <div className="min-w-0 flex-1 text-center px-1">
+                                                    <div className="text-xs sm:text-sm font-black truncate">
+                                                        {posAppTitles[posTab] || 'Back Office'}
+                                                    </div>
+                                                    <div className="text-[10px] opacity-60 truncate flex items-center justify-center gap-1.5">
+                                                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusBadgeMeta?.dot || 'bg-emerald-400'}`}></span>
+                                                        <span className="truncate">
+                                                            {employeeProfile?.name || 'Staff'} • {activePosScopeShop?.name || (staffShopAccess.hasNoShopAssigned ? 'No Shop Assigned' : (staffShopAccess.hasAllShopAccess ? 'All Shops' : 'Assigned Shops'))}
+                                                        </span>
+                                                    </div>
                                                 </div>
-                                                <div className="text-[10px] opacity-60 truncate flex items-center justify-center gap-1.5">
-                                                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusBadgeMeta?.dot || 'bg-emerald-400'}`}></span>
-                                                    <span className="truncate">{employeeProfile?.name || 'Staff'} • {employeeProfile?.role || 'POS'}</span>
+                                                <div className="flex items-center gap-1.5 shrink-0">
+                                                    {staffShopAccess.isMultiShop && staffShopAccess.permittedShops.length > 0 && (
+                                                        <select
+                                                            aria-label="Back Office Shop Scope"
+                                                            value={effectivePosShopScope}
+                                                            onChange={e => setPosActiveShopScope(e.target.value)}
+                                                            className={`hidden md:block min-h-[36px] max-w-[180px] px-2.5 py-1 rounded-xl border text-[11px] font-extrabold outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer ${
+                                                                dark
+                                                                    ? 'bg-slate-950 border-slate-700 text-slate-100'
+                                                                    : 'bg-slate-50 border-slate-200 text-slate-800'
+                                                            }`}
+                                                        >
+                                                            <option value="ALL">
+                                                                {staffShopAccess.hasAllShopAccess
+                                                                    ? `All Shops (${staffShopAccess.permittedShops.length})`
+                                                                    : `Assigned (${staffShopAccess.permittedShops.length})`}
+                                                            </option>
+                                                            {staffShopAccess.permittedShops.map(sh => (
+                                                                <option key={sh.id} value={sh.id}>{sh.name || sh.id}</option>
+                                                            ))}
+                                                        </select>
+                                                    )}
+                                                    {staffShopAccess.isSingleShop && (
+                                                        <span className="hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10.5px] font-extrabold max-w-[160px] truncate">
+                                                            <i className="fas fa-lock text-[9px] shrink-0"></i>
+                                                            <span className="truncate">{activePosScopeShop?.name || staffShopAccess.allowedShopIds[0]}</span>
+                                                        </span>
+                                                    )}
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setDark(d => !d)}
+                                                        aria-label={dark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                                                        title={dark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                                                        className={`min-h-[38px] min-w-[38px] rounded-xl border flex items-center justify-center shrink-0 touch-manipulation transition active:scale-95 ${
+                                                            dark
+                                                                ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-amber-300'
+                                                                : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-indigo-600'
+                                                        }`}
+                                                    >
+                                                        <i className={`fas ${dark ? 'fa-sun' : 'fa-moon'} text-xs sm:text-sm`}></i>
+                                                    </button>
                                                 </div>
                                             </div>
-                                            <button
-                                                type="button"
-                                                onClick={() => setDark(d => !d)}
-                                                aria-label={dark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-                                                title={dark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-                                                className={`min-h-[38px] min-w-[38px] rounded-xl border flex items-center justify-center shrink-0 touch-manipulation transition active:scale-95 ${
-                                                    dark
-                                                        ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-amber-300'
-                                                        : 'bg-slate-100 hover:bg-slate-200 border-slate-200 text-indigo-600'
-                                                }`}
-                                            >
-                                                <i className={`fas ${dark ? 'fa-sun' : 'fa-moon'} text-xs sm:text-sm`}></i>
-                                            </button>
-                                        </div>
-
-                                        {/* KPI Summary Strip */}
-                                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                                            {[
-                                                { label: 'Active Queue', value: pendingOrdersCount, icon: 'fa-bell-concierge', tone: 'text-blue-600 bg-blue-600/15' },
-                                                { label: 'Active Stock Holds', value: activeReservationsCount, icon: 'fa-lock', tone: 'text-amber-600 bg-amber-500/15' },
-                                                { label: 'Synced to POS', value: syncedOrdersCount, icon: 'fa-circle-check', tone: 'text-emerald-600 bg-emerald-500/15' },
-                                                { label: 'B2C Catalog SKUs', value: b2cCatalogCount, icon: 'fa-boxes-stacked', tone: 'text-indigo-600 bg-indigo-500/15' }
-                                            ].map(kpi => (
-                                                <div key={kpi.label} className={`p-3.5 sm:p-4 rounded-3xl border flex items-center gap-3 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-                                                    <div className={`w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 ${kpi.tone}`}>
-                                                        <i className={`fas ${kpi.icon}`}></i>
-                                                    </div>
-                                                    <div className="min-w-0">
-                                                        <div className="text-[11px] font-bold opacity-65 truncate">{kpi.label}</div>
-                                                        <div className="text-lg sm:text-xl font-black tabular-nums">{kpi.value}</div>
-                                                    </div>
+                                            {/* Compact Mobile Shop Scope Row */}
+                                            {staffShopAccess.isMultiShop && staffShopAccess.permittedShops.length > 0 && (
+                                                <div className="md:hidden">
+                                                    <select
+                                                        aria-label="Back Office Shop Scope"
+                                                        value={effectivePosShopScope}
+                                                        onChange={e => setPosActiveShopScope(e.target.value)}
+                                                        className={`w-full min-h-[36px] px-3 py-1 rounded-xl border text-xs font-extrabold outline-none focus:ring-2 focus:ring-blue-500 ${
+                                                            dark
+                                                                ? 'bg-slate-950 border-slate-700 text-slate-100'
+                                                                : 'bg-slate-50 border-slate-200 text-slate-800'
+                                                        }`}
+                                                    >
+                                                        <option value="ALL">
+                                                            {staffShopAccess.hasAllShopAccess
+                                                                ? `All Shop Locations (${staffShopAccess.permittedShops.length})`
+                                                                : `All Assigned Shops (${staffShopAccess.permittedShops.length})`}
+                                                        </option>
+                                                        {staffShopAccess.permittedShops.map(sh => (
+                                                            <option key={sh.id} value={sh.id}>{sh.name || sh.id}</option>
+                                                        ))}
+                                                    </select>
                                                 </div>
-                                            ))}
+                                            )}
                                         </div>
                                     </>
                                 )}
 
-                                {/* POS TAB 1: ACTIVE QUEUE & SYNCED POS REPORT */}
+                                {/* POS MINI-APP: ACTIVE QUEUE */}
                                 {posTab === 'queue' && (
-                                    <div className="space-y-5">
-                                        <div className={`p-4 sm:p-5 rounded-3xl border space-y-4 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-                                            <div className="flex flex-wrap items-center justify-between gap-3">
-                                                <div className="flex flex-wrap items-center gap-1.5">
-                                                    {[
-                                                        { id: 'all', label: `All Active (${queueStageCounts.all})` },
-                                                        { id: 'submitted', label: `New (${queueStageCounts.submitted})` },
-                                                        { id: 'preparing', label: `Preparing (${queueStageCounts.preparing})` },
-                                                        { id: 'ready_or_dispatch', label: `Ready/Out (${queueStageCounts.readyOrDispatch})` },
-                                                        { id: 'closed', label: `Closed (${queueStageCounts.closed})` }
-                                                    ].map(f => (
-                                                        <button
-                                                            key={f.id}
-                                                            type="button"
-                                                            onClick={() => setQueueStatusFilter(f.id)}
-                                                            className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-extrabold transition ${
-                                                                queueStatusFilter === f.id
-                                                                    ? 'bg-blue-600 text-white shadow-xs'
-                                                                    : dark ? 'bg-slate-950 text-slate-300 hover:bg-slate-800' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                                                            }`}
-                                                        >
-                                                            {f.label}
-                                                        </button>
-                                                    ))}
-                                                </div>
-                                                <div className="relative w-full sm:w-64">
-                                                    <i className="fas fa-search absolute left-3 top-1/2 -translate-y-1/2 text-xs opacity-50 pointer-events-none"></i>
-                                                    <input
-                                                        type="text"
-                                                        value={queueSearch}
-                                                        onChange={e => setQueueSearch(e.target.value)}
-                                                        placeholder="Search order #, phone, APV..."
-                                                        className={inputClass(dark, 'w-full pl-9 !min-h-[38px] !rounded-xl !text-xs')}
-                                                    />
-                                                </div>
+                                    <div id="pos-active-queue-section" className="space-y-4">
+                                        {staffShopAccess.hasNoShopAssigned ? (
+                                            <div className={`p-6 rounded-3xl border text-center space-y-2 text-xs ${
+                                                dark ? 'bg-amber-950/30 border-amber-500/40 text-amber-200' : 'bg-amber-50 border-amber-200 text-amber-900'
+                                            }`}>
+                                                <i className="fas fa-triangle-exclamation text-xl text-amber-500"></i>
+                                                <div className="font-black text-sm">No Shop Location Assigned</div>
+                                                <p className="opacity-80">Contact an Administrator to assign your shop location(s) before managing orders.</p>
                                             </div>
+                                        ) : (
+                                            <div className={`p-4 sm:p-5 rounded-3xl border space-y-4 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                                                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                        {[
+                                                            { id: 'all', label: `All Active (${queueStageCounts.all})` },
+                                                            { id: 'submitted', label: `New (${queueStageCounts.submitted})` },
+                                                            { id: 'preparing', label: `Preparing (${queueStageCounts.preparing})` },
+                                                            { id: 'ready_or_dispatch', label: `Ready / Out (${queueStageCounts.readyOrDispatch})` },
+                                                            { id: 'closed', label: `Closed (${queueStageCounts.closed})` }
+                                                        ].map(tab => (
+                                                            <button
+                                                                key={tab.id}
+                                                                type="button"
+                                                                onClick={() => setQueueStatusFilter(tab.id)}
+                                                                className={`min-h-[34px] px-3 py-1 rounded-xl text-xs font-extrabold transition ${
+                                                                    queueStatusFilter === tab.id
+                                                                        ? 'bg-blue-600 text-white shadow-xs'
+                                                                        : dark ? 'bg-slate-950 text-slate-300 hover:bg-slate-800' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                                                }`}
+                                                            >
+                                                                {tab.label}
+                                                            </button>
+                                                        ))}
+                                                    </div>
+                                                    <div className="relative w-full sm:w-64">
+                                                        <i className="fas fa-search absolute left-3 top-1/2 -translate-y-1/2 text-xs opacity-50 pointer-events-none"></i>
+                                                        <input
+                                                            type="text"
+                                                            value={queueSearch}
+                                                            onChange={e => setQueueSearch(e.target.value)}
+                                                            placeholder="Search order, customer, APV..."
+                                                            className={inputClass(dark, 'w-full pl-9 !min-h-[38px] !rounded-xl !text-xs')}
+                                                        />
+                                                    </div>
+                                                </div>
 
-                                            {filteredQueueOrders.length === 0 ? (
-                                                <div className="py-10 text-center text-xs opacity-60">No orders in this queue filter.</div>
-                                            ) : (
-                                                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-                                                    {filteredQueueOrders.map(order => {
-                                                        const isClosed = ['completed', 'cancelled', 'rejected'].includes(order.orderStatus);
-                                                        return (
-                                                            <div key={order.id} className={`p-4 rounded-2xl border space-y-3 ${dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                                                                <div className="flex items-start justify-between gap-2">
-                                                                    <div className="min-w-0">
-                                                                        <div className="font-black text-sm truncate">{order.orderNo}</div>
-                                                                        <div className="text-[11px] opacity-70 truncate">
-                                                                            {order.customerName} {order.customerPhone ? `• ${order.customerPhone}` : ''} • {order.shopName}
+                                                {filteredQueueOrders.length === 0 ? (
+                                                    <div className="py-10 text-center space-y-2 text-xs opacity-65">
+                                                        <div className="w-11 h-11 rounded-2xl bg-slate-500/10 flex items-center justify-center mx-auto">
+                                                            <i className="fas fa-bell-concierge text-base"></i>
+                                                        </div>
+                                                        <div className="font-black text-sm">No Orders in This Queue</div>
+                                                        <p>Incoming B2C pickup and delivery orders for your selected shop scope appear here live.</p>
+                                                    </div>
+                                                ) : (
+                                                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                                                        {filteredQueueOrders.map(order => {
+                                                            const isDelivery = order.fulfilmentType === 'delivery';
+                                                            const isPaid = order.paymentStatus === 'paid' || Boolean(order.verifiedAba || order.autoVerified);
+                                                            const isClosed = ['completed', 'cancelled', 'rejected'].includes(order.orderStatus);
+                                                            const isPreparing = order.orderStatus === 'preparing' || order.fulfilmentStatus === 'preparing';
+                                                            const isReadyOrOut = order.orderStatus === 'ready' || order.fulfilmentStatus === 'ready_for_pickup' || order.fulfilmentStatus === 'out_for_delivery';
+
+                                                            return (
+                                                                <article
+                                                                    key={order.id}
+                                                                    className={`p-4 rounded-2xl border space-y-3 text-xs ${
+                                                                        dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'
+                                                                    }`}
+                                                                >
+                                                                    <div className="flex items-start justify-between gap-2">
+                                                                        <div className="min-w-0">
+                                                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                                                                <span className="font-black text-sm truncate">{order.orderNo}</span>
+                                                                                <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase ${
+                                                                                    isPaid
+                                                                                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                                                                        : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                                                                }`}>
+                                                                                    {isPaid ? 'Paid' : 'Unpaid'}
+                                                                                </span>
+                                                                                <span className={`px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase ${
+                                                                                    isDelivery ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400' : 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400'
+                                                                                }`}>
+                                                                                    {isDelivery ? 'Delivery' : 'Pickup'}
+                                                                                </span>
+                                                                            </div>
+                                                                            <div className="text-[11px] opacity-70 truncate mt-0.5">
+                                                                                <i className="fas fa-store text-emerald-500 mr-1 text-[10px]"></i>
+                                                                                {order.shopName} • {order.customerName || 'Guest'}{order.customerPhone ? ` (${order.customerPhone})` : ''}
+                                                                            </div>
+                                                                        </div>
+                                                                        <div className="text-right shrink-0">
+                                                                            <div className="font-black text-sm text-blue-600 dark:text-blue-400 tabular-nums">
+                                                                                {formatKHR(order.totalKHR)}
+                                                                            </div>
+                                                                            <div className="text-[10px] opacity-60">{formatDateTime(order.createdAtMs)}</div>
                                                                         </div>
                                                                     </div>
-                                                                    <div className="text-right shrink-0 flex items-start gap-2">
-                                                                        <div>
-                                                                            <div className="font-black text-sm text-blue-600 dark:text-blue-400 tabular-nums">{formatKHR(order.totalKHR)}</div>
-                                                                            <span className={`inline-block px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase ${
-                                                                                order.paymentStatus === 'paid' ? 'bg-emerald-500/15 text-emerald-600' : 'bg-amber-500/15 text-amber-600'
-                                                                            }`}>
-                                                                                {order.paymentMethod} • {order.paymentStatus}
-                                                                            </span>
+
+                                                                    <OrderEtaBadge order={order} dark={dark} isStaffView={true} />
+
+                                                                    {isDelivery && order.deliveryAddress && (
+                                                                        <div className={`p-2.5 rounded-xl border text-[11px] flex items-start gap-2 ${
+                                                                            dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
+                                                                        }`}>
+                                                                            <i className="fas fa-location-dot text-sky-500 mt-0.5 shrink-0"></i>
+                                                                            <span className="leading-snug break-words">{order.deliveryAddress}</span>
                                                                         </div>
+                                                                    )}
+
+                                                                    {order.notes && (
+                                                                        <div className={`p-2 rounded-xl border text-[11px] ${
+                                                                            dark ? 'bg-amber-950/30 border-amber-500/30 text-amber-200' : 'bg-amber-50 border-amber-200 text-amber-900'
+                                                                        }`}>
+                                                                            <i className="fas fa-comment-dots mr-1.5"></i>{order.notes}
+                                                                        </div>
+                                                                    )}
+
+                                                                    <div className={`p-2.5 rounded-xl border space-y-1 ${
+                                                                        dark ? 'bg-slate-900/70 border-slate-800' : 'bg-white border-slate-200/80'
+                                                                    }`}>
+                                                                        {(order.items || []).map((it, idx) => (
+                                                                            <div key={idx} className="flex items-center justify-between gap-2 text-[11px]">
+                                                                                <span className="truncate font-semibold">{it.quantity}× {it.name}</span>
+                                                                                <span className="font-bold tabular-nums shrink-0">{formatKHR(it.lineTotal)}</span>
+                                                                            </div>
+                                                                        ))}
+                                                                    </div>
+
+                                                                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
                                                                         <button
                                                                             type="button"
                                                                             onClick={() => setCompletedOrderTicket(order)}
-                                                                            title="View / Print Staff Receipt"
-                                                                            aria-label={`View receipt for ${order.orderNo}`}
-                                                                            className={`w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 transition active:scale-95 ${
-                                                                                dark
-                                                                                    ? 'bg-blue-500/15 hover:bg-blue-600 border-blue-500/35 text-blue-300 hover:text-white'
-                                                                                    : 'bg-blue-50 hover:bg-blue-600 border-blue-200 text-blue-600 hover:text-white'
+                                                                            className={`min-h-[34px] px-2.5 py-1 rounded-xl border text-[11px] font-extrabold inline-flex items-center gap-1 transition ${
+                                                                                dark ? 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200' : 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
                                                                             }`}
                                                                         >
-                                                                            <i className="fas fa-receipt text-xs"></i>
+                                                                            <i className="fas fa-receipt text-[10px]"></i>
+                                                                            <span>Receipt</span>
                                                                         </button>
-                                                                    </div>
-                                                                </div>
 
-                                                                <OrderEtaBadge order={order} dark={dark} isStaffView={true} />
-
-                                                                <div className="space-y-1 text-xs">
-                                                                    {(order.items || []).map((it, idx) => (
-                                                                        <div key={idx} className="flex justify-between gap-2">
-                                                                            <span className="truncate font-semibold">{it.quantity} × {it.name}</span>
-                                                                            <span className="tabular-nums opacity-75 shrink-0">{formatKHR(it.lineTotal)}</span>
-                                                                        </div>
-                                                                    ))}
-                                                                </div>
-
-                                                                {!isClosed && (
-                                                                    <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/70 dark:border-slate-800">
-                                                                        {order.orderStatus === 'submitted' && (
-                                                                            <button
-                                                                                type="button"
-                                                                                onClick={() => handleUpdateOrderStage(order, { orderStatus: 'preparing', fulfilmentStatus: 'preparing' }, 'ORDER_PREPARING')}
-                                                                                className="min-h-[34px] px-3 py-1 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-extrabold"
-                                                                            >
-                                                                                Start Preparing
-                                                                            </button>
+                                                                        {!isClosed && (
+                                                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                                                {!isPreparing && !isReadyOrOut && (
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        onClick={() => handleUpdateOrderStage(order, { orderStatus: 'preparing', fulfilmentStatus: 'preparing' }, 'ORDER_PREPARING')}
+                                                                                        className="min-h-[34px] px-2.5 py-1 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-extrabold transition"
+                                                                                    >
+                                                                                        Prepare
+                                                                                    </button>
+                                                                                )}
+                                                                                {!isReadyOrOut && (
+                                                                                    isDelivery ? (
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            onClick={() => { setRiderForm({ name: order.riderName || '', phone: order.riderPhone || '' }); setDispatchModalOrder(order); }}
+                                                                                            className="min-h-[34px] px-2.5 py-1 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-extrabold transition"
+                                                                                        >
+                                                                                            Dispatch
+                                                                                        </button>
+                                                                                    ) : (
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            onClick={() => handleUpdateOrderStage(order, { orderStatus: 'ready', fulfilmentStatus: 'ready_for_pickup' }, 'ORDER_READY_PICKUP')}
+                                                                                            className="min-h-[34px] px-2.5 py-1 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-extrabold transition"
+                                                                                        >
+                                                                                            Ready
+                                                                                        </button>
+                                                                                    )
+                                                                                )}
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => handleSyncOrderToPOS(order, !isPaid)}
+                                                                                    className="min-h-[34px] px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold transition"
+                                                                                >
+                                                                                    {isPaid ? 'Complete & Sync' : 'Collect & Sync'}
+                                                                                </button>
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => { setRejectReason(''); setRejectModalOrder(order); }}
+                                                                                    className="min-h-[34px] px-2.5 py-1 rounded-xl bg-rose-500/15 hover:bg-rose-600 text-rose-600 hover:text-white text-[11px] font-extrabold transition"
+                                                                                >
+                                                                                    Reject
+                                                                                </button>
+                                                                            </div>
                                                                         )}
-                                                                        {order.fulfilmentType === 'delivery' ? (
-                                                                            <button
-                                                                                type="button"
-                                                                                onClick={() => { setDispatchModalOrder(order); setRiderForm({ name: order.riderName || '', phone: order.riderPhone || '' }); }}
-                                                                                className="min-h-[34px] px-3 py-1 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-extrabold"
-                                                                            >
-                                                                                Dispatch Rider
-                                                                            </button>
-                                                                        ) : (
-                                                                            <button
-                                                                                type="button"
-                                                                                onClick={() => handleUpdateOrderStage(order, { orderStatus: 'ready', fulfilmentStatus: 'ready_for_pickup' }, 'ORDER_READY_PICKUP')}
-                                                                                className="min-h-[34px] px-3 py-1 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-extrabold"
-                                                                            >
-                                                                                Ready for Pickup
-                                                                            </button>
-                                                                        )}
-                                                                        <button
-                                                                            type="button"
-                                                                            onClick={() => handleSyncOrderToPOS(order, order.paymentStatus !== 'paid')}
-                                                                            className="min-h-[34px] px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold"
-                                                                        >
-                                                                            Complete &amp; Sync POS
-                                                                        </button>
-                                                                        <button
-                                                                            type="button"
-                                                                            onClick={() => { setRejectModalOrder(order); setRejectReason(''); }}
-                                                                            className="min-h-[34px] px-3 py-1 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 text-[11px] font-extrabold"
-                                                                        >
-                                                                            Reject
-                                                                        </button>
                                                                     </div>
-                                                                )}
-                                                            </div>
-                                                        );
-                                                    })}
-                                                </div>
-                                            )}
-                                        </div>
+                                                                </article>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
                                     </div>
                                 )}
 
@@ -20050,10 +20586,10 @@
                                                         onChange={e => setPosCatalogShopId(e.target.value)}
                                                         className={inputClass(dark, '!min-h-[38px] !rounded-xl !text-xs font-bold')}
                                                     >
-                                                        {b2cPlatformShops.length === 0 ? (
-                                                            <option value="">No B2C Branches Enabled</option>
+                                                        {posPermittedB2cShops.length === 0 ? (
+                                                            <option value="">No Permitted B2C Branches</option>
                                                         ) : (
-                                                            b2cPlatformShops.map(sh => (
+                                                            posPermittedB2cShops.map(sh => (
                                                                 <option key={sh.id} value={sh.id}>{sh.name}</option>
                                                             ))
                                                         )}
@@ -20334,6 +20870,8 @@
                                                     dark={dark}
                                                     shops={shops}
                                                     employeeProfile={employeeProfile}
+                                                    staffShopAccess={staffShopAccess}
+                                                    activeShopScope={effectivePosShopScope}
                                                     isDbReady={isDbReady}
                                                     onSaveShopDeliveryConfig={handleSaveShopDeliveryConfig}
                                                     onAppendAuditLog={appendAuditLog}
@@ -20347,12 +20885,12 @@
                                 {/* POS TAB 4: AUDIT LOGS */}
                                 {posTab === 'audit' && (
                                     <div className={`p-4 sm:p-5 rounded-3xl border space-y-3 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-                                        <h3 className="font-black text-sm">POS Audit Logs ({auditLogs.length})</h3>
-                                        {auditLogs.length === 0 ? (
-                                            <div className="py-8 text-center text-xs opacity-60">No audit events recorded yet.</div>
+                                        <h3 className="font-black text-sm">POS Audit Logs ({scopedAuditLogs.length})</h3>
+                                        {scopedAuditLogs.length === 0 ? (
+                                            <div className="py-8 text-center text-xs opacity-60">No audit events recorded for the selected shop scope.</div>
                                         ) : (
                                             <div className="space-y-2 max-h-[420px] overflow-y-auto pr-1">
-                                                {auditLogs.map(log => (
+                                                {scopedAuditLogs.map(log => (
                                                     <div key={log.id} className={`p-3 rounded-2xl border flex items-center justify-between gap-2 text-xs ${dark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
                                                         <div className="min-w-0">
                                                             <div className="font-bold truncate">{log.action} • {log.actorName || 'Staff'}</div>
