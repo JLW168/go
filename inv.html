@@ -4866,6 +4866,7 @@
     window.SolarisSmartProductEngine = {
         productsMap: new Map(),
         pendingOpsMap: new Map(),
+        detectedGhostIds: new Set(),
         listeners: new Set(),
         statusListeners: new Set(),
         unsubDelta: null,
@@ -4903,9 +4904,229 @@
             lastDriftCheckMs: 0,
             tombstonesAppliedSession: 0,
             lastPurgedGhosts: 0,
+            detectedGhostCount: 0,
             lastWriteAckMs: 0,
             isDeltaPulling: false,
             isFullSyncing: false
+        },
+
+        // Phase 1A: Ghost Product Guard — detects blank/partial docs (e.g. only { stockByShop, updatedAt })
+        isGhostProductDoc(doc) {
+            if (!doc || typeof doc !== 'object') return true;
+            const cleanName = String(doc.name || '').trim();
+            const cleanCode = String(doc.code || '').trim();
+            return cleanName.length === 0 && cleanCode.length === 0;
+        },
+
+        recordDetectedGhost(docId) {
+            if (!docId) return;
+            const prevSize = this.detectedGhostIds.size;
+            this.detectedGhostIds.add(String(docId));
+            if (this.detectedGhostIds.size !== prevSize) {
+                this.syncStatus.detectedGhostCount = this.detectedGhostIds.size;
+                this.notifyStatus();
+            }
+        },
+
+        // Phase 1B: Resolves a stale/deleted Product ID to the live catalog product via exact Code or Barcode
+        resolveExistingProductId(productId, code = '', barcode = '') {
+            const cleanId = String(productId || '').trim();
+            if (cleanId) {
+                const direct = this.productsMap.get(cleanId);
+                if (direct && !this.isGhostProductDoc(direct)) {
+                    return cleanId;
+                }
+            }
+
+            const cleanCode = String(code || '').trim().toLowerCase();
+            const cleanBarcode = String(barcode || '').trim().toLowerCase();
+            if (!cleanCode && !cleanBarcode) return '';
+
+            let barcodeMatchId = '';
+            for (const prod of this.productsMap.values()) {
+                if (!prod || !prod.id || this.isGhostProductDoc(prod)) continue;
+                if (cleanCode && String(prod.code || '').trim().toLowerCase() === cleanCode) {
+                    return prod.id;
+                }
+                if (!barcodeMatchId && cleanBarcode && String(prod.barcode || '').trim().toLowerCase() === cleanBarcode) {
+                    barcodeMatchId = prod.id;
+                }
+            }
+            return barcodeMatchId;
+        },
+
+        // Phase 1B: Verifies candidate Product IDs exist as real (non-ghost) documents in Firestore before writing stock
+        async fetchVerifiedExistingProductIds(productIds = []) {
+            const uniqueIds = Array.from(
+                new Set(
+                    (Array.isArray(productIds) ? productIds : Array.from(productIds || []))
+                        .map(id => String(id || '').trim())
+                        .filter(Boolean)
+                )
+            );
+            const verifiedSet = new Set();
+            if (uniqueIds.length === 0) return verifiedSet;
+
+            // Offline fallback: validate strictly against live non-ghost RAM/IndexedDB catalog
+            if (navigator.onLine === false) {
+                uniqueIds.forEach(id => {
+                    const localProd = this.productsMap.get(id);
+                    if (localProd && !this.isGhostProductDoc(localProd)) {
+                        verifiedSet.add(id);
+                    }
+                });
+                return verifiedSet;
+            }
+
+            const docIdField = firebase?.firestore?.FieldPath?.documentId
+                ? firebase.firestore.FieldPath.documentId()
+                : null;
+            const CHUNK_SIZE = 10;
+
+            for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+                const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+                try {
+                    if (docIdField) {
+                        const snap = await db.collection('products')
+                            .where(docIdField, 'in', chunk)
+                            .get({ source: 'server' });
+                        snap.forEach(doc => {
+                            const docObj = { id: doc.id, ...(doc.data() || {}) };
+                            if (this.isGhostProductDoc(docObj)) {
+                                this.recordDetectedGhost(doc.id);
+                            } else {
+                                verifiedSet.add(doc.id);
+                            }
+                        });
+                    } else {
+                        const snaps = await Promise.all(
+                            chunk.map(id => db.collection('products').doc(id).get({ source: 'server' }))
+                        );
+                        snaps.forEach(doc => {
+                            if (!doc.exists) return;
+                            const docObj = { id: doc.id, ...(doc.data() || {}) };
+                            if (this.isGhostProductDoc(docObj)) {
+                                this.recordDetectedGhost(doc.id);
+                            } else {
+                                verifiedSet.add(doc.id);
+                            }
+                        });
+                    }
+                } catch (err) {
+                    // Graceful fallback to individual doc checks or local non-ghost catalog on transient network error
+                    try {
+                        const snaps = await Promise.all(
+                            chunk.map(id => db.collection('products').doc(id).get().catch(() => null))
+                        );
+                        snaps.forEach(doc => {
+                            if (!doc || !doc.exists) return;
+                            const docObj = { id: doc.id, ...(doc.data() || {}) };
+                            if (this.isGhostProductDoc(docObj)) {
+                                this.recordDetectedGhost(doc.id);
+                            } else {
+                                verifiedSet.add(doc.id);
+                            }
+                        });
+                    } catch (innerErr) {
+                        chunk.forEach(id => {
+                            const localProd = this.productsMap.get(id);
+                            if (localProd && !this.isGhostProductDoc(localProd)) {
+                                verifiedSet.add(id);
+                            }
+                        });
+                    }
+                }
+            }
+
+            return verifiedSet;
+        },
+
+        // Phase 1B: Scans Cloud Firestore & local IndexedDB to permanently purge blank/ghost product documents
+        async purgeGhostProducts() {
+            if (this._isPurgingGhosts) {
+                return { ok: false, error: 'Ghost cleanup already in progress.' };
+            }
+            this._isPurgingGhosts = true;
+            try {
+                const cloudGhostIds = [];
+                let validCloudCount = 0;
+
+                // 1. Scan authoritative Cloud Firestore `products` collection for blank/ghost docs
+                const snap = await db.collection('products').get({ source: 'server' });
+                snap.forEach(doc => {
+                    const docObj = { id: doc.id, ...(doc.data() || {}) };
+                    if (this.isGhostProductDoc(docObj)) {
+                        cloudGhostIds.push(doc.id);
+                    } else {
+                        validCloudCount += 1;
+                    }
+                });
+
+                // 2. Delete all detected Cloud ghost documents in safe 400-write batches
+                const CHUNK_SIZE = 400;
+                for (let i = 0; i < cloudGhostIds.length; i += CHUNK_SIZE) {
+                    const chunk = cloudGhostIds.slice(i, i + CHUNK_SIZE);
+                    const batch = db.batch();
+                    chunk.forEach(id => {
+                        batch.delete(db.collection('products').doc(id));
+                    });
+                    await batch.commit();
+                }
+
+                // 3. Collect any local-only ghost entries in RAM or IndexedDB
+                const localGhostSet = new Set(cloudGhostIds);
+                this.productsMap.forEach((prod, id) => {
+                    if (this.isGhostProductDoc(prod)) localGhostSet.add(id);
+                });
+                const idbAll = await window.SolarisCatalogDB.getAll('products');
+                (idbAll || []).forEach(prod => {
+                    if (prod && prod.id && this.isGhostProductDoc(prod)) {
+                        localGhostSet.add(prod.id);
+                    }
+                });
+
+                const allPurgedIds = Array.from(localGhostSet);
+                let purgedLocalCount = 0;
+
+                // 4. Evict purged ghosts from RAM, pending queues, IndexedDB, and broadcast to other tabs
+                for (const gid of allPurgedIds) {
+                    if (this.productsMap.delete(gid)) purgedLocalCount += 1;
+                    this._pendingIdbUpserts.delete(gid);
+                    this.detectedGhostIds.delete(gid);
+                    await this.removePendingProductOp(gid);
+                    await window.SolarisCatalogDB.deleteOne('products', gid);
+                    this.broadcastToOtherTabs({ type: 'DELETE', productId: gid });
+                }
+
+                this.syncStatus.detectedGhostCount = this.detectedGhostIds.size;
+                this.syncStatus.lastPurgedGhosts = allPurgedIds.length;
+                this.syncStatus.cloudProductCount = validCloudCount;
+                this.syncStatus.lastServerCount = validCloudCount;
+                this.syncStatus.hasCountDrift = validCloudCount !== this.productsMap.size;
+
+                if (cloudGhostIds.length > 0) {
+                    await this.publishCatalogCountSignal(validCloudCount, true);
+                }
+
+                this.notifyProducts();
+                this.notifyStatus();
+
+                return {
+                    ok: true,
+                    purgedCloudCount: cloudGhostIds.length,
+                    purgedLocalCount,
+                    totalPurged: allPurgedIds.length,
+                    remainingValidCount: validCloudCount
+                };
+            } catch (err) {
+                console.error('[SolarisSmartProductEngine] purgeGhostProducts failed:', err);
+                return {
+                    ok: false,
+                    error: err?.message || 'Failed to purge ghost products from Cloud.'
+                };
+            } finally {
+                this._isPurgingGhosts = false;
+            }
         },
 
         subscribeProducts(fn) {
@@ -4952,7 +5173,8 @@
             const snapshot = {
                 ...this.syncStatus,
                 cachedCount: this.productsMap.size,
-                queuedOpsCount: this.pendingOpsMap.size
+                queuedOpsCount: this.pendingOpsMap.size,
+                detectedGhostCount: this.detectedGhostIds.size
             };
             this.statusListeners.forEach(fn => {
                 try { fn(snapshot); } catch (e) {}
@@ -4975,7 +5197,12 @@
                             if (this.productsMap.delete(op.id)) overlaid = true;
                         } else if (op.type === 'upsert' && op.payload) {
                             const existing = this.productsMap.get(op.id) || {};
-                            this.productsMap.set(op.id, { ...existing, ...op.payload, id: op.id });
+                            const merged = { ...existing, ...op.payload, id: op.id };
+                            if (this.isGhostProductDoc(merged)) {
+                                this.recordDetectedGhost(op.id);
+                                return;
+                            }
+                            this.productsMap.set(op.id, merged);
                             overlaid = true;
                         }
                     });
@@ -5103,10 +5330,16 @@
                             };
                             delete payloadToWrite.id;
                             if (op.isNew) {
+                                if (this.isGhostProductDoc(payloadToWrite)) {
+                                    this.recordDetectedGhost(op.id);
+                                    await this.removePendingProductOp(op.id);
+                                    continue;
+                                }
                                 await ref.set(payloadToWrite);
                                 this.recordProductCreatedSignal(op.id);
                             } else {
-                                await ref.set(payloadToWrite, { merge: true });
+                                // Phase 1C: Strict .update() so queued edits never resurrect deleted products as ghosts
+                                await ref.update(payloadToWrite);
                             }
                             await this.removePendingProductOp(op.id);
                             flushedCount += 1;
@@ -5115,6 +5348,14 @@
                         }
                     } catch (err) {
                         const msg = err?.message || err?.code || 'Sync write failed';
+                        const isNotFound = !op.isNew && (err?.code === 'not-found' || /no document to update/i.test(msg));
+                        if (isNotFound) {
+                            await this.removePendingProductOp(op.id);
+                            if (op.type === 'upsert') {
+                                this.applyLocalProductDelete(op.id, false, true);
+                            }
+                            continue;
+                        }
                         const isPermanentReject = err?.code === 'permission-denied' || err?.code === 'invalid-argument';
                         if (isPermanentReject) {
                             await this.handlePermanentOpFailure(op.id, op.type, op.isNew, msg);
@@ -5206,7 +5447,12 @@
                         if (!msg || !msg.type) return;
                         if (msg.type === 'UPSERT' && msg.item?.id) {
                             const existing = this.productsMap.get(msg.item.id) || {};
-                            this.productsMap.set(msg.item.id, { ...existing, ...msg.item });
+                            const merged = { ...existing, ...msg.item };
+                            if (this.isGhostProductDoc(merged)) {
+                                this.recordDetectedGhost(msg.item.id);
+                                return;
+                            }
+                            this.productsMap.set(msg.item.id, merged);
                             this.scheduleNotify();
                         } else if (msg.type === 'STOCK_DELTA' && msg.productId && msg.shopId) {
                             this.applyLocalStockDelta(msg.productId, msg.shopId, msg.qtyDelta, msg.extraFields || {}, false);
@@ -5217,7 +5463,12 @@
                             msg.items.forEach(item => {
                                 if (item?.id) {
                                     const existing = this.productsMap.get(item.id) || {};
-                                    this.productsMap.set(item.id, { ...existing, ...item });
+                                    const merged = { ...existing, ...item };
+                                    if (this.isGhostProductDoc(merged)) {
+                                        this.recordDetectedGhost(item.id);
+                                        return;
+                                    }
+                                    this.productsMap.set(item.id, merged);
                                 }
                             });
                             this.scheduleNotify();
@@ -5230,12 +5481,18 @@
                             this._pendingIdbDeletes.clear();
                             this.productsMap.clear();
                             msg.items.forEach(item => {
-                                if (item?.id) this.productsMap.set(item.id, item);
+                                if (item?.id) {
+                                    if (this.isGhostProductDoc(item)) {
+                                        this.recordDetectedGhost(item.id);
+                                        return;
+                                    }
+                                    this.productsMap.set(item.id, item);
+                                }
                             });
                             if (msg.lastSyncMs) this.syncStatus.lastSyncMs = msg.lastSyncMs;
                             if (msg.lastFullReconcileMs) this.syncStatus.lastFullReconcileMs = msg.lastFullReconcileMs;
-                            this.syncStatus.lastServerCount = msg.items.length;
-                            this.syncStatus.cloudProductCount = msg.items.length;
+                            this.syncStatus.lastServerCount = this.productsMap.size;
+                            this.syncStatus.cloudProductCount = this.productsMap.size;
                             this.syncStatus.hasCountDrift = false;
                             this.scheduleNotify(true);
                         }
@@ -5282,6 +5539,10 @@
                 id: productId,
                 updatedAt: new Date().toISOString()
             };
+            if (this.isGhostProductDoc(merged)) {
+                this.recordDetectedGhost(productId);
+                return;
+            }
             this.productsMap.set(productId, merged);
             this._pendingIdbDeletes.delete(productId);
             this._pendingIdbUpserts.set(productId, merged);
@@ -5308,6 +5569,10 @@
                     id: raw.id,
                     updatedAt: new Date().toISOString()
                 };
+                if (this.isGhostProductDoc(merged)) {
+                    this.recordDetectedGhost(raw.id);
+                    return;
+                }
                 this.productsMap.set(raw.id, merged);
                 this._pendingIdbDeletes.delete(raw.id);
                 this._pendingIdbUpserts.set(raw.id, merged);
@@ -5564,9 +5829,20 @@
             this.syncStatus.lastFullReconcileMs = lastFullReconcileMs;
 
             if (Array.isArray(idbProducts) && idbProducts.length > 0) {
+                const ghostIdsInIdb = [];
                 idbProducts.forEach(p => {
-                    if (p && p.id) this.productsMap.set(p.id, p);
+                    if (!p || !p.id) return;
+                    if (this.isGhostProductDoc(p)) {
+                        ghostIdsInIdb.push(p.id);
+                        this.recordDetectedGhost(p.id);
+                        return;
+                    }
+                    this.productsMap.set(p.id, p);
                 });
+                if (ghostIdsInIdb.length > 0) {
+                    ghostIdsInIdb.forEach(gid => this._pendingIdbDeletes.add(gid));
+                    this.scheduleIdbFlush();
+                }
                 this.syncStatus.mode = 'cache-ready';
                 this.syncStatus.lastSyncMs = lastSyncMs || Date.now();
                 this.notifyProducts();
@@ -5645,6 +5921,13 @@
                         const rawData = change.doc.data() || {};
                         const docData = { id: change.doc.id, ...rawData };
                         if (change.type === 'added' || change.type === 'modified') {
+                            if (this.isGhostProductDoc(docData)) {
+                                this.recordDetectedGhost(change.doc.id);
+                                if (this.productsMap.delete(change.doc.id)) {
+                                    deletedIds.push(change.doc.id);
+                                }
+                                return;
+                            }
                             const safeDoc = window.SolarisCollectionMutator
                                 ? window.SolarisCollectionMutator.sanitizeForLocalCache(docData)
                                 : docData;
@@ -5660,6 +5943,8 @@
                             }
                         } else if (change.type === 'removed') {
                             this.productsMap.delete(change.doc.id);
+                            this.detectedGhostIds.delete(change.doc.id);
+                            this.syncStatus.detectedGhostCount = this.detectedGhostIds.size;
                             deletedIds.push(change.doc.id);
                         }
                     });
@@ -5717,13 +6002,22 @@
                 const snap = await queryRef.get({ source: 'server' });
 
                 const updatedItems = [];
+                const ghostIdsToEvict = [];
                 let maxServerUpdatedMs = this.syncStatus.lastSyncMs || 0;
 
                 snap.forEach(doc => {
                     const rawData = doc.data() || {};
+                    const docData = { id: doc.id, ...rawData };
+                    if (this.isGhostProductDoc(docData)) {
+                        this.recordDetectedGhost(doc.id);
+                        if (this.productsMap.delete(doc.id)) {
+                            ghostIdsToEvict.push(doc.id);
+                        }
+                        return;
+                    }
                     const safeDoc = window.SolarisCollectionMutator
-                        ? window.SolarisCollectionMutator.sanitizeForLocalCache({ id: doc.id, ...rawData })
-                        : { id: doc.id, ...rawData };
+                        ? window.SolarisCollectionMutator.sanitizeForLocalCache(docData)
+                        : docData;
                     this.productsMap.set(doc.id, safeDoc);
                     updatedItems.push(safeDoc);
                     const docTs = (rawData.updatedAt && typeof rawData.updatedAt.toDate === 'function')
@@ -5734,9 +6028,16 @@
                     }
                 });
 
-                if (updatedItems.length > 0) {
-                    this.syncStatus.deltaReadsSession += updatedItems.length;
-                    await window.SolarisCatalogDB.putBatch('products', updatedItems, false);
+                if (ghostIdsToEvict.length > 0) {
+                    ghostIdsToEvict.forEach(id => this._pendingIdbDeletes.add(id));
+                    this.scheduleIdbFlush();
+                }
+
+                if (updatedItems.length > 0 || ghostIdsToEvict.length > 0) {
+                    if (updatedItems.length > 0) {
+                        this.syncStatus.deltaReadsSession += updatedItems.length;
+                        await window.SolarisCatalogDB.putBatch('products', updatedItems, false);
+                    }
                     // Advance watermark using server timestamps only (prevents client clock-skew from skipping edits)
                     if (maxServerUpdatedMs > (this.syncStatus.lastSyncMs || 0)) {
                         this.syncStatus.lastSyncMs = maxServerUpdatedMs;
@@ -5786,13 +6087,19 @@
                 const allItems = [];
                 const serverIds = new Set();
                 const invalidUpdatedAtIds = [];
+                const serverGhostIds = new Set();
                 let maxServerUpdatedMs = 0;
 
                 snap.forEach(doc => {
                     const data = doc.data() || {};
+                    const rawDoc = { id: doc.id, ...data };
+                    if (this.isGhostProductDoc(rawDoc)) {
+                        serverGhostIds.add(doc.id);
+                        return;
+                    }
                     const item = window.SolarisCollectionMutator
-                        ? window.SolarisCollectionMutator.sanitizeForLocalCache({ id: doc.id, ...data })
-                        : { id: doc.id, ...data };
+                        ? window.SolarisCollectionMutator.sanitizeForLocalCache(rawDoc)
+                        : rawDoc;
                     allItems.push(item);
                     serverIds.add(doc.id);
 
@@ -5807,6 +6114,9 @@
                         invalidUpdatedAtIds.push(doc.id);
                     }
                 });
+
+                this.detectedGhostIds = serverGhostIds;
+                this.syncStatus.detectedGhostCount = serverGhostIds.size;
 
                 // Measure exact drift before replacing local state
                 let purgedGhosts = 0;
@@ -5838,7 +6148,12 @@
                             this.productsMap.delete(op.id);
                         } else if (op.type === 'upsert' && op.payload) {
                             const base = this.productsMap.get(op.id) || {};
-                            this.productsMap.set(op.id, { ...base, ...op.payload, id: op.id });
+                            const merged = { ...base, ...op.payload, id: op.id };
+                            if (this.isGhostProductDoc(merged)) {
+                                this.recordDetectedGhost(op.id);
+                                return;
+                            }
+                            this.productsMap.set(op.id, merged);
                         }
                     });
                 }
@@ -5893,12 +6208,17 @@
             if (this._backfillInFlight || !Array.isArray(docIds) || docIds.length === 0) return;
             this._backfillInFlight = true;
             try {
-                for (let i = 0; i < docIds.length; i += 400) {
-                    const chunk = docIds.slice(i, i + 400);
+                // Phase 1C: Only backfill live non-ghost products using strict batch.update() (never merge-upsert)
+                const validDocIds = docIds.filter(id => {
+                    const localProd = this.productsMap.get(id);
+                    return localProd && !this.isGhostProductDoc(localProd);
+                });
+                for (let i = 0; i < validDocIds.length; i += 400) {
+                    const chunk = validDocIds.slice(i, i + 400);
                     const batch = db.batch();
                     chunk.forEach(id => {
                         const ref = db.collection('products').doc(id);
-                        batch.set(ref, { updatedAt: firebase.firestore.FieldValue.serverTimestamp() }, { merge: true });
+                        batch.update(ref, { updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
                     });
                     await batch.commit();
                 }
@@ -6528,6 +6848,12 @@
 
             // FAST PATH FOR PRODUCTS: Route directly to IndexedDB + Persistent Retry Queue + Cross-Tab Bus
             if (collectionName === 'products' && window.SolarisSmartProductEngine) {
+                // Phase 1C: Block creating brand-new blank/ghost product documents
+                if (isNew && window.SolarisSmartProductEngine.isGhostProductDoc(localSafeData)) {
+                    window.SolarisSmartProductEngine.recordDetectedGhost(finalId);
+                    return null;
+                }
+
                 window.SolarisSmartProductEngine.applyLocalProductUpsert(finalId, localSafeData, true);
                 window.SolarisSmartProductEngine.trackWriteStart();
                 window.SolarisSmartProductEngine.enqueuePendingProductOp({
@@ -6538,9 +6864,10 @@
                 }, false);
 
                 const performProductWrite = (attempt = 1) => {
+                    // Phase 1C: Strict .update() for existing products so deleted docs are never resurrected as ghosts
                     const writePromise = isNew
                         ? targetRef.set(dataWithTimestamp)
-                        : targetRef.set(dataWithTimestamp, { merge: true });
+                        : targetRef.update(dataWithTimestamp);
 
                     writePromise
                         .then(() => {
@@ -6557,6 +6884,12 @@
                                 return;
                             }
                             window.SolarisSmartProductEngine.trackWriteEnd();
+                            const isNotFound = !isNew && (err?.code === 'not-found' || /no document to update/i.test(msg));
+                            if (isNotFound) {
+                                window.SolarisSmartProductEngine.removePendingProductOp(finalId);
+                                window.SolarisSmartProductEngine.applyLocalProductDelete(finalId, false, true);
+                                return;
+                            }
                             const isPermanentReject = err?.code === 'permission-denied' || err?.code === 'invalid-argument';
                             if (isPermanentReject) {
                                 window.SolarisSmartProductEngine.handlePermanentOpFailure(finalId, 'upsert', isNew, msg);
@@ -11173,22 +11506,80 @@
                 const batchOps = [];
                 const pendingLocalDeltas = [];
 
+                // Phase 3 Ghost Guard: Helper to resolve stale/re-imported product IDs against live catalog
+                const resolveLossProductId = (item) => {
+                    if (!item) return '';
+                    if (window.SolarisSmartProductEngine?.resolveExistingProductId) {
+                        return window.SolarisSmartProductEngine.resolveExistingProductId(item.productId, item.code, item.barcode);
+                    }
+                    if (item.productId && productMap.has(item.productId)) return item.productId;
+                    const cleanCode = String(item.code || '').trim();
+                    return cleanCode ? (productByCodeMap.get(cleanCode)?.id || '') : '';
+                };
+
+                const resolvedCurrentItems = items.map(item => {
+                    const liveId = resolveLossProductId(item);
+                    const liveProd = liveId ? productMap.get(liveId) : null;
+                    return {
+                        ...item,
+                        productId: liveId || item.productId || '',
+                        code: liveProd?.code || item.code || '',
+                        barcode: liveProd?.barcode || item.barcode || ''
+                    };
+                });
+
+                const resolvedOriginalItems = lossReportId
+                    ? originalLossItems.map(item => ({
+                        ...item,
+                        productId: resolveLossProductId(item) || item.productId || ''
+                    }))
+                    : [];
+
+                // Phase 3 Ghost Guard: Verify all candidate product IDs exist as real non-ghost docs in Firestore
+                const candidateIds = Array.from(new Set([
+                    ...resolvedCurrentItems.filter(i => (Number(i.quantity) || 0) > 0 && i.productId).map(i => i.productId),
+                    ...resolvedOriginalItems.filter(i => (Number(i.quantity) || 0) > 0 && i.productId).map(i => i.productId)
+                ]));
+
+                const verifiedProductIds = window.SolarisSmartProductEngine?.fetchVerifiedExistingProductIds
+                    ? await window.SolarisSmartProductEngine.fetchVerifiedExistingProductIds(candidateIds)
+                    : new Set(candidateIds.filter(id => productMap.has(id)));
+
+                // Block writing off active items that no longer exist in Cloud Firestore (prevents ghost creation)
+                const missingActiveItems = resolvedCurrentItems.filter(
+                    item => (Number(item.quantity) || 0) > 0 && (!item.productId || !verifiedProductIds.has(item.productId))
+                );
+                if (missingActiveItems.length > 0) {
+                    const labels = missingActiveItems.map(i => `• ${i.name || i.code || 'Unknown Item'} (${i.code || 'No Code'})`).join('\n');
+                    setModalInfo({
+                        show: true,
+                        title: 'Ghost Product Guard Blocked Loss Report',
+                        message: `The following product(s) no longer exist in Product List and were NOT auto-created as ghost items:\n${labels}\n\nPlease remove them from the list before submitting.`,
+                        isError: true
+                    });
+                    setIsSaving(false);
+                    return;
+                }
+
+                let skippedDeletedReversals = 0;
+
                 if (lossReportId) {
                     const reportRef = db.collection('lossReports').doc(lossReportId);
-                    // 1. Queue original stock reversal (merge-safe)
-                    originalLossItems.forEach(item => {
+                    // 1. Queue original stock reversal strictly via batch.update() for verified live products only
+                    resolvedOriginalItems.forEach(item => {
                         const qty = Number(item.quantity) || 0;
                         if (!item.productId || qty === 0) return;
+                        if (!verifiedProductIds.has(item.productId)) {
+                            skippedDeletedReversals += 1;
+                            return;
+                        }
                         batchOps.push({
-                            type: 'set',
+                            type: 'update',
                             ref: db.collection('products').doc(item.productId),
                             data: {
-                                stockByShop: {
-                                    [oldLossShopInfo.id]: firebase.firestore.FieldValue.increment(qty)
-                                },
+                                [`stockByShop.${oldLossShopInfo.id}`]: firebase.firestore.FieldValue.increment(qty),
                                 updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-                            },
-                            options: { merge: true }
+                            }
                         });
                         pendingLocalDeltas.push({ productId: item.productId, shopId: oldLossShopInfo.id, delta: qty });
 
@@ -11211,20 +11602,17 @@
                         });
                     });
 
-                    // 2. Queue updated stock deductions (merge-safe)
-                    items.forEach(item => {
+                    // 2. Queue updated stock deductions strictly via batch.update() dot-notation
+                    resolvedCurrentItems.forEach(item => {
                         const qty = Number(item.quantity) || 0;
                         if (!item.productId || qty === 0) return;
                         batchOps.push({
-                            type: 'set',
+                            type: 'update',
                             ref: db.collection('products').doc(item.productId),
                             data: {
-                                stockByShop: {
-                                    [shopId]: firebase.firestore.FieldValue.increment(-qty)
-                                },
+                                [`stockByShop.${shopId}`]: firebase.firestore.FieldValue.increment(-qty),
                                 updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-                            },
-                            options: { merge: true }
+                            }
                         });
                         pendingLocalDeltas.push({ productId: item.productId, shopId, delta: -qty });
 
@@ -11257,7 +11645,7 @@
                             shopName: selectedShopName,
                             reportDate: parseLocalDateInput(reqDate, false),
                             reason: lossReason || 'Daily Loss Record',
-                            items: items,
+                            items: resolvedCurrentItems,
                             totalValue: totalAmount,
                             updatedAt: firebase.firestore.FieldValue.serverTimestamp()
                         }
@@ -11267,19 +11655,16 @@
                     const reportRef = db.collection('lossReports').doc();
                     const refNo = `LSS-${getLocalCompactDateString(now)}-${Math.floor(Math.random() * 1000)}`;
 
-                    items.forEach(item => {
+                    resolvedCurrentItems.forEach(item => {
                         const qty = Number(item.quantity) || 0;
                         if (!item.productId || qty === 0) return;
                         batchOps.push({
-                            type: 'set',
+                            type: 'update',
                             ref: db.collection('products').doc(item.productId),
                             data: {
-                                stockByShop: {
-                                    [shopId]: firebase.firestore.FieldValue.increment(-qty)
-                                },
+                                [`stockByShop.${shopId}`]: firebase.firestore.FieldValue.increment(-qty),
                                 updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-                            },
-                            options: { merge: true }
+                            }
                         });
                         pendingLocalDeltas.push({ productId: item.productId, shopId, delta: -qty });
 
@@ -11313,7 +11698,7 @@
                             shopName: selectedShopName,
                             reportDate: parseLocalDateInput(reqDate, false),
                             reason: lossReason || 'Daily Loss Record',
-                            items: items,
+                            items: resolvedCurrentItems,
                             totalValue: totalAmount,
                             reportedBy: userProfile.name,
                             reportedByUid: userProfile.uid,
@@ -11346,7 +11731,10 @@
                     });
                 }
 
-                setModalInfo({ show: true, title: 'Success', message: lossReportId ? 'Loss report updated successfully.' : 'Loss report submitted and stock deducted successfully.' });
+                const skipNote = skippedDeletedReversals > 0
+                    ? ` (${skippedDeletedReversals} deleted catalog item(s) safely skipped without creating ghosts.)`
+                    : '';
+                setModalInfo({ show: true, title: 'Success', message: (lossReportId ? 'Loss report updated successfully.' : 'Loss report submitted and stock deducted successfully.') + skipNote });
                 resetForm();
                 
                 setTimeout(() => {
@@ -11355,7 +11743,15 @@
 
             } catch (error) {
                 console.error("Error saving loss report:", error);
-                setModalInfo({ show: true, title: 'Error', message: 'Failed to submit loss report. Local stock was not changed.', isError: true });
+                const isNotFound = error?.code === 'not-found' || /no document to update/i.test(error?.message || '');
+                setModalInfo({
+                    show: true,
+                    title: isNotFound ? 'Deleted Product Blocked' : 'Error',
+                    message: isNotFound
+                        ? 'One or more products were deleted from Cloud Firestore. No ghost product was created—please remove missing items and try again.'
+                        : 'Failed to submit loss report. Local stock was not changed.',
+                    isError: true
+                });
             } finally {
                 setIsSaving(false);
             }
@@ -11372,21 +11768,41 @@
                 return;
             }
 
-            setIsSaving(true);
+            // Phase 3 Ghost Guard: Resolve stale product IDs (auto-remap re-imported codes) & block deleted items on submit
+            const missingCatalogItems = [];
+            const sanitizedPoItems = items.map(item => {
+                const liveId = window.SolarisSmartProductEngine?.resolveExistingProductId
+                    ? window.SolarisSmartProductEngine.resolveExistingProductId(item.productId, item.code, item.barcode)
+                    : (productMap.has(item.productId) ? item.productId : '');
+                const liveProd = liveId ? productMap.get(liveId) : null;
+                if (!liveProd) {
+                    missingCatalogItems.push(`• ${item.name || item.code || 'Unknown Item'} (${item.code || 'No Code'})`);
+                }
+                return {
+                    productId: liveId || item.productId || '',
+                    code: liveProd?.code || item.code || '',
+                    barcode: liveProd?.barcode || item.barcode || '',
+                    name: item.name || '',
+                    vendorName: item.vendorName || '',
+                    cost: parseFloat(item.cost) || 0,
+                    cb4: parseFloat(item.cb4 ?? item.cost) || 0,
+                    price: parseFloat(item.price) || 0,
+                    quantity: parseInt(item.quantity, 10) || 1,
+                    note: item.note || ''
+                };
+            });
 
-            // Sanitize items so no `undefined` property can break Firestore serialization
-            const sanitizedPoItems = items.map(item => ({
-                productId: item.productId || '',
-                code: item.code || '',
-                barcode: item.barcode || '',
-                name: item.name || '',
-                vendorName: item.vendorName || '',
-                cost: parseFloat(item.cost) || 0,
-                cb4: parseFloat(item.cb4 ?? item.cost) || 0,
-                price: parseFloat(item.price) || 0,
-                quantity: parseInt(item.quantity, 10) || 1,
-                note: item.note || ''
-            }));
+            if (status === 'submitted' && missingCatalogItems.length > 0) {
+                setModalInfo({
+                    show: true,
+                    title: 'Deleted Product Detected',
+                    message: `Cannot submit PO because these item(s) no longer exist in Product List (remove them first to prevent ghost products):\n${missingCatalogItems.join('\n')}`,
+                    isError: true
+                });
+                return;
+            }
+
+            setIsSaving(true);
 
             const poData = {
                 poNumber,
@@ -12778,6 +13194,25 @@
             return { productMap: byId, productByCodeMap: byCode };
         }, [products]);
 
+        // Phase 3 Ghost Guard: Resolves stale/re-imported PO item IDs to the live catalog product via code or barcode
+        const resolveLiveProduct = useCallback((item) => {
+            if (!item) return { resolvedId: '', product: null, wasRemapped: false };
+            const direct = item.productId ? productMap.get(item.productId) : null;
+            if (direct && (!window.SolarisSmartProductEngine?.isGhostProductDoc || !window.SolarisSmartProductEngine.isGhostProductDoc(direct))) {
+                return { resolvedId: direct.id, product: direct, wasRemapped: false };
+            }
+            const remappedId = window.SolarisSmartProductEngine?.resolveExistingProductId
+                ? window.SolarisSmartProductEngine.resolveExistingProductId(item.productId, item.code, item.barcode)
+                : (String(item.code || '').trim() ? (productByCodeMap.get(String(item.code || '').trim())?.id || '') : '');
+            if (remappedId) {
+                const remappedProd = productMap.get(remappedId) || null;
+                if (remappedProd) {
+                    return { resolvedId: remappedId, product: remappedProd, wasRemapped: remappedId !== item.productId };
+                }
+            }
+            return { resolvedId: '', product: null, wasRemapped: false };
+        }, [productMap, productByCodeMap]);
+
         // Ref to track which PO ID has been initialized to prevent overwriting user input on re-renders
         const initializedPoIdRef = useRef(null);
 
@@ -13114,7 +13549,7 @@
             if (!validateAuditHeader()) return;
 
             setIsSubmitting(true);
-            const itemsToSave = prepareItemsForSave();
+            const rawItemsToSave = prepareItemsForSave();
             const rate = parseFloat(exchangeRate);
             const isReAudit = poDataToAudit.status === 'audited';
 
@@ -13123,18 +13558,24 @@
                 const shop = shops.find(s => s.id === poDataToAudit.shopId);
                 const isShopStockManaged = shop ? shop.manageStock !== false : true;
 
-                const resolveItemProductId = (item) => {
-                    if (item?.productId) return item.productId;
-                    const cleanCode = String(item?.code || '').trim();
-                    return cleanCode ? (productByCodeMap.get(cleanCode)?.id || '') : '';
-                };
+                // Phase 3 Ghost Guard: Remap stale/re-imported item IDs to live catalog products
+                const itemsToSave = rawItemsToSave.map(item => {
+                    const { resolvedId, product } = resolveLiveProduct(item);
+                    return {
+                        ...item,
+                        productId: resolvedId || item.productId || '',
+                        code: product?.code || item.code || '',
+                        barcode: product?.barcode || item.barcode || null
+                    };
+                });
 
                 // O(1) map of previously audited quantities by resolved productId for re-audit diffs & removal reversals
                 const prevItemQtyMap = new Map();
                 const prevItemMetaMap = new Map();
                 if (isReAudit) {
                     (poDataToAudit.items || []).forEach(prevItem => {
-                        const prevId = resolveItemProductId(prevItem);
+                        const { resolvedId } = resolveLiveProduct(prevItem);
+                        const prevId = resolvedId || prevItem?.productId || '';
                         if (!prevId) return;
                         const prevQty = Math.max(0, parseFloat(prevItem.auditedQty) || 0);
                         prevItemQtyMap.set(prevId, (prevItemQtyMap.get(prevId) || 0) + prevQty);
@@ -13142,16 +13583,44 @@
                     });
                 }
 
+                // Phase 3 Ghost Guard: Verify live existence in Cloud Firestore BEFORE writing stock or cost updates
+                const candidateIds = Array.from(new Set([
+                    ...itemsToSave.filter(i => i.productId && (Math.max(0, parseFloat(i.auditedQty) || 0) > 0 || (isReAudit && prevItemQtyMap.has(i.productId)))).map(i => i.productId),
+                    ...Array.from(prevItemQtyMap.keys())
+                ]));
+
+                const verifiedProductIds = window.SolarisSmartProductEngine?.fetchVerifiedExistingProductIds
+                    ? await window.SolarisSmartProductEngine.fetchVerifiedExistingProductIds(candidateIds)
+                    : new Set(candidateIds.filter(id => productMap.has(id)));
+
+                // Block completing audit if any active item with Rec. QTY > 0 was deleted from Cloud Firestore
+                const missingActiveItems = itemsToSave.filter(item => {
+                    const audQty = Math.max(0, parseFloat(item.auditedQty) || 0);
+                    return audQty > 0 && (!item.productId || !verifiedProductIds.has(item.productId));
+                });
+
+                if (missingActiveItems.length > 0) {
+                    const missingLabels = missingActiveItems.map(i => `• ${i.name || i.code || 'Unknown Item'} (${i.code || 'No Code'})`).join('\n');
+                    setModalInfo({
+                        show: true,
+                        title: 'Ghost Product Guard Blocked Audit',
+                        message: `The following product(s) no longer exist in Cloud Firestore and were NOT auto-created as ghost items:\n${missingLabels}\n\nPlease remove them from the audit (or set Rec. QTY to 0) and try again.`,
+                        isError: true
+                    });
+                    setIsSubmitting(false);
+                    return;
+                }
+
                 const batchOps = [];
                 const localStockUpdates = [];
                 const localCostUpdates = [];
                 const handledPrevIds = new Set();
+                let skippedDeletedReversals = 0;
 
                 itemsToSave.forEach(item => {
-                    const resolvedProductId = resolveItemProductId(item);
+                    const resolvedProductId = item.productId || '';
                     if (!resolvedProductId) return;
 
-                    const productRef = db.collection("products").doc(resolvedProductId);
                     const newAuditedQty = Math.max(0, parseFloat(item.auditedQty) || 0);
                     let qtyChange = newAuditedQty;
 
@@ -13162,6 +13631,14 @@
                         handledPrevIds.add(resolvedProductId);
                         qtyChange = newAuditedQty - prevQty;
                     }
+
+                    // Safely skip product updates for deleted items with Rec. QTY = 0 (never resurrect as ghost)
+                    if (!verifiedProductIds.has(resolvedProductId)) {
+                        if (qtyChange !== 0) skippedDeletedReversals += 1;
+                        return;
+                    }
+
+                    const productRef = db.collection("products").doc(resolvedProductId);
 
                     // Cost Update Logic
                     let newCostPerUnit = 0;
@@ -13176,12 +13653,10 @@
                     const currentLiveCost = currentProduct ? (parseFloat(currentProduct.cost) || 0) : 0;
                     const hasCostChange = newCostPerUnit > 0 && Math.abs(newCostPerUnit - currentLiveCost) > 0.01;
 
-                    // Build a single merge-safe product update payload for stock + cost
+                    // Phase 3 Ghost Guard: Strictly use batch.update() with dot-notation (NEVER set(..., { merge: true }))
                     const productPatch = {};
                     if (isShopStockManaged && poDataToAudit.shopId && qtyChange !== 0) {
-                        productPatch.stockByShop = {
-                            [poDataToAudit.shopId]: firebase.firestore.FieldValue.increment(qtyChange)
-                        };
+                        productPatch[`stockByShop.${poDataToAudit.shopId}`] = firebase.firestore.FieldValue.increment(qtyChange);
                         localStockUpdates.push({ productId: resolvedProductId, qtyChange });
                     }
                     if (hasCostChange) {
@@ -13191,12 +13666,13 @@
 
                     if (Object.keys(productPatch).length > 0) {
                         productPatch.updatedAt = firebase.firestore.FieldValue.serverTimestamp();
-                        batchOps.push({ ref: productRef, data: productPatch, options: { merge: true } });
+                        batchOps.push({ type: 'update', ref: productRef, data: productPatch });
                     }
 
                     if (qtyChange !== 0) {
                         const movementRef = db.collection("productMovement").doc();
                         batchOps.push({
+                            type: 'set',
                             ref: movementRef,
                             data: {
                                 productId: resolvedProductId,
@@ -13215,6 +13691,7 @@
                     if (hasCostChange) {
                         const historyRef = db.collection("costHistory").doc();
                         batchOps.push({
+                            type: 'set',
                             ref: historyRef,
                             data: {
                                 productId: resolvedProductId, poNumber: poDataToAudit.poNumber,
@@ -13227,28 +13704,31 @@
                     }
                 });
 
-                // Re-Audit Removal Reversal: Subtract previously added stock for any items removed during re-audit
+                // Re-Audit Removal Reversal: Subtract previously added stock ONLY for verified existing products
                 if (isReAudit) {
                     prevItemQtyMap.forEach((prevQty, prevProdId) => {
                         if (handledPrevIds.has(prevProdId) || prevQty <= 0) return;
+                        if (!verifiedProductIds.has(prevProdId)) {
+                            skippedDeletedReversals += 1;
+                            return;
+                        }
                         const prevMeta = prevItemMetaMap.get(prevProdId) || productMap.get(prevProdId) || {};
                         const reversalDelta = -prevQty;
 
                         if (isShopStockManaged && poDataToAudit.shopId) {
                             batchOps.push({
+                                type: 'update',
                                 ref: db.collection("products").doc(prevProdId),
                                 data: {
-                                    stockByShop: {
-                                        [poDataToAudit.shopId]: firebase.firestore.FieldValue.increment(reversalDelta)
-                                    },
+                                    [`stockByShop.${poDataToAudit.shopId}`]: firebase.firestore.FieldValue.increment(reversalDelta),
                                     updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-                                },
-                                options: { merge: true }
+                                }
                             });
                             localStockUpdates.push({ productId: prevProdId, qtyChange: reversalDelta });
                         }
 
                         batchOps.push({
+                            type: 'set',
                             ref: db.collection("productMovement").doc(),
                             data: {
                                 productId: prevProdId,
@@ -13268,6 +13748,7 @@
 
                 // Append PO header status update on the final batch so partial failure never marks PO audited
                 batchOps.push({
+                    type: 'set',
                     ref: poRef,
                     data: {
                         status: 'audited',
@@ -13290,7 +13771,8 @@
                     const chunk = batchOps.slice(i, i + CHUNK_SIZE);
                     const batch = db.batch();
                     chunk.forEach(op => {
-                        if (op.options) batch.set(op.ref, op.data, op.options);
+                        if (op.type === 'update') batch.update(op.ref, op.data);
+                        else if (op.options) batch.set(op.ref, op.data, op.options);
                         else batch.set(op.ref, op.data);
                     });
                     await batch.commit();
@@ -13311,17 +13793,28 @@
                     window.SolarisCollectionMutator.notify("purchaseOrders");
                 }
 
+                const skipNote = skippedDeletedReversals > 0
+                    ? ` (${skippedDeletedReversals} deleted catalog item(s) safely skipped without creating ghosts.)`
+                    : '';
                 setModalInfo({
                     show: true,
                     title: 'Audit Completed',
-                    message: isReAudit
+                    message: (isReAudit
                         ? 'Audit corrections have been saved and Multi-Shop stock/cost updated.'
-                        : 'PO Audit approved & completed! Multi-Shop stock and product costs have been updated.'
+                        : 'PO Audit approved & completed! Multi-Shop stock and product costs have been updated.') + skipNote
                 });
                 setPage('inventory', { activeTab: 'audited-po' });
             } catch (error) {
                 console.error("Error completing audit:", error);
-                setModalInfo({ show: true, title: 'Error', message: error?.message || 'Failed to complete PO audit. Local stock was not modified.', isError: true });
+                const isNotFound = error?.code === 'not-found' || /no document to update/i.test(error?.message || '');
+                setModalInfo({
+                    show: true,
+                    title: isNotFound ? 'Deleted Product Blocked' : 'Error',
+                    message: isNotFound
+                        ? 'One or more products were deleted from Cloud Firestore. No ghost product was created—please remove missing items (or set Rec. QTY to 0) and try again.'
+                        : (error?.message || 'Failed to complete PO audit. Local stock was not modified.'),
+                    isError: true
+                });
             } finally {
                 setIsSubmitting(false);
             }
@@ -13517,6 +14010,7 @@
                         </thead>
                         <tbody className="divide-y divide-slate-700">
                             {auditedItems.map((item, idx) => {
+                                const { product: liveCatalogProduct, wasRemapped } = resolveLiveProduct(item);
                                 const audQty = Math.max(0, parseFloat(item.auditedQty) || 0);
                                 const rate = Math.max(0, parseFloat(exchangeRate) || 0);
                                 let costPerUnit = 0;
@@ -13530,10 +14024,22 @@
                                 const checkUp = (Number(item.originalCost) || 0) - costPerUnit;
 
                                 return (
-                                    <tr key={`${item.productId}_${idx}`} className="hover:bg-slate-700/40">
+                                    <tr key={`${item.productId}_${idx}`} className={!liveCatalogProduct ? 'bg-red-950/25 hover:bg-red-950/35' : 'hover:bg-slate-700/40'}>
                                         <td className="px-2 py-2 text-xs text-slate-400">{idx + 1}</td>
                                         <td className="px-2 py-2 text-xs sm:text-sm">
-                                            <div className="font-bold text-slate-200">{item.name}</div>
+                                            <div className="font-bold text-slate-200 flex items-center gap-1.5 flex-wrap">
+                                                <span>{item.name}</span>
+                                                {!liveCatalogProduct && (
+                                                    <span className="px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 border border-red-500/40 text-[10px] font-bold uppercase" title="Product no longer exists in Product List. Remove it or set Rec. QTY to 0.">
+                                                        Deleted in Catalog
+                                                    </span>
+                                                )}
+                                                {wasRemapped && (
+                                                    <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-[10px] font-bold uppercase" title="Auto-matched to live product by code/barcode">
+                                                        ID Remapped
+                                                    </span>
+                                                )}
+                                            </div>
                                             <div className="text-[11px] font-mono text-slate-400">{item.code}{item.barcode ? ` • ${item.barcode}` : ''}</div>
                                             {item.auditNote && <div className="text-[10px] italic text-amber-300 mt-0.5">Note: {item.auditNote}</div>}
                                         </td>
@@ -13786,69 +14292,116 @@
             setDeleteTarget(null);
 
             try {
-                const batch = db.batch();
-                batch.delete(db.collection('lossReports').doc(target.id));
-
                 const targetShop = (shops || []).find(s => s.id === target.shopId);
                 const shouldRestoreStock = !!target.shopId && (!targetShop || targetShop.manageStock !== false);
                 const restoredDeltas = [];
+                const batchOps = [];
+                let skippedDeletedItems = 0;
 
-                if (shouldRestoreStock && Array.isArray(target.items)) {
-                    target.items.forEach(item => {
+                if (shouldRestoreStock && Array.isArray(target.items) && target.items.length > 0) {
+                    // Phase 3 Ghost Guard: Resolve stale IDs & verify live Firestore existence before restoring stock
+                    const resolvedItems = target.items.map(item => {
+                        const liveId = window.SolarisSmartProductEngine?.resolveExistingProductId
+                            ? window.SolarisSmartProductEngine.resolveExistingProductId(item.productId, item.code, item.barcode)
+                            : (item.productId || '');
+                        return { ...item, resolvedProductId: liveId || item.productId || '' };
+                    });
+
+                    const candidateIds = Array.from(new Set(
+                        resolvedItems.filter(i => i.resolvedProductId && (Number(i.quantity) || 0) > 0).map(i => i.resolvedProductId)
+                    ));
+
+                    const verifiedProductIds = window.SolarisSmartProductEngine?.fetchVerifiedExistingProductIds
+                        ? await window.SolarisSmartProductEngine.fetchVerifiedExistingProductIds(candidateIds)
+                        : new Set(candidateIds);
+
+                    resolvedItems.forEach(item => {
                         const qty = Number(item.quantity) || 0;
-                        if (!item.productId || qty <= 0) return;
+                        const prodId = item.resolvedProductId;
+                        if (!prodId || qty <= 0) return;
 
-                        // Restore written-off stock merge-safely
-                        const prodRef = db.collection('products').doc(item.productId);
-                        batch.set(prodRef, {
-                            stockByShop: {
-                                [target.shopId]: firebase.firestore.FieldValue.increment(qty)
-                            },
-                            updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-                        }, { merge: true });
-                        restoredDeltas.push({ productId: item.productId, qty });
+                        if (!verifiedProductIds.has(prodId)) {
+                            skippedDeletedItems += 1;
+                            return;
+                        }
+
+                        // Phase 3 Ghost Guard: Strictly use batch.update() with dot-notation (NEVER set(..., { merge: true }))
+                        batchOps.push({
+                            type: 'update',
+                            ref: db.collection('products').doc(prodId),
+                            data: {
+                                [`stockByShop.${target.shopId}`]: firebase.firestore.FieldValue.increment(qty),
+                                updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                            }
+                        });
+                        restoredDeltas.push({ productId: prodId, qty });
 
                         // Record audit reversal in productMovement
-                        const moveRef = db.collection('productMovement').doc();
-                        batch.set(moveRef, {
-                            productId: item.productId,
-                            productCode: item.code || '',
-                            productName: item.name || '',
-                            type: 'Loss Delete Reversal',
-                            reason: 'Loss Report Deleted — Stock Restored',
-                            quantityChange: qty,
-                            from: 'Written Off',
-                            to: target.shopName || targetShop?.name || 'Shop',
-                            referenceNo: `${target.reportNo || target.id} (DEL)`,
-                            performedBy: userProfile?.name || 'Admin',
-                            timestamp: firebase.firestore.FieldValue.serverTimestamp()
+                        batchOps.push({
+                            type: 'set',
+                            ref: db.collection('productMovement').doc(),
+                            data: {
+                                productId: prodId,
+                                productCode: item.code || '',
+                                productName: item.name || '',
+                                type: 'Loss Delete Reversal',
+                                reason: 'Loss Report Deleted — Stock Restored',
+                                quantityChange: qty,
+                                from: 'Written Off',
+                                to: target.shopName || targetShop?.name || 'Shop',
+                                referenceNo: `${target.reportNo || target.id} (DEL)`,
+                                performedBy: userProfile?.name || 'Admin',
+                                timestamp: firebase.firestore.FieldValue.serverTimestamp()
+                            }
                         });
                     });
                 }
 
-                await batch.commit();
+                // Append loss report deletion to the final batch
+                batchOps.push({
+                    type: 'delete',
+                    ref: db.collection('lossReports').doc(target.id)
+                });
 
-                // Sync restored stock into IndexedDB & RAM product cache immediately
+                const CHUNK_SIZE = 400;
+                for (let i = 0; i < batchOps.length; i += CHUNK_SIZE) {
+                    const chunk = batchOps.slice(i, i + CHUNK_SIZE);
+                    const batch = db.batch();
+                    chunk.forEach(op => {
+                        if (op.type === 'update') batch.update(op.ref, op.data);
+                        else if (op.type === 'delete') batch.delete(op.ref);
+                        else batch.set(op.ref, op.data);
+                    });
+                    await batch.commit();
+                }
+
+                // Sync restored stock into IndexedDB & RAM product cache ONLY AFTER commit succeeds
                 if (window.SolarisSmartProductEngine) {
                     restoredDeltas.forEach(({ productId, qty }) => {
                         window.SolarisSmartProductEngine.applyLocalStockDelta(productId, target.shopId, qty);
                     });
                 }
 
+                const skippedMsg = skippedDeletedItems > 0
+                    ? ` (${skippedDeletedItems} deleted product(s) safely skipped without creating ghosts.)`
+                    : '';
                 setModalInfo({
                     show: true,
                     title: 'Loss Report Deleted',
-                    message: restoredDeltas.length > 0
+                    message: (restoredDeltas.length > 0
                         ? `Deleted ${target.reportNo || 'loss report'} and restored stock for ${restoredDeltas.length} item(s).`
-                        : `Deleted ${target.reportNo || 'loss report'} successfully.`,
+                        : `Deleted ${target.reportNo || 'loss report'} successfully.`) + skippedMsg,
                     isError: false
                 });
             } catch (err) {
                 console.error('Failed to delete loss report:', err);
+                const isNotFound = err?.code === 'not-found' || /no document to update/i.test(err?.message || '');
                 setModalInfo({
                     show: true,
-                    title: 'Delete Error',
-                    message: err?.message || 'Failed to delete loss report and restore stock.',
+                    title: isNotFound ? 'Deleted Product Blocked' : 'Delete Error',
+                    message: isNotFound
+                        ? 'One or more products were deleted from Cloud Firestore. No ghost product was created—please retry deleting the loss report.'
+                        : (err?.message || 'Failed to delete loss report and restore stock.'),
                     isError: true
                 });
             } finally {
@@ -15693,9 +16246,37 @@
             const fromShop = shopMap.get(fromShopId);
             const toShop = shopMap.get(toShopId);
 
+            // Phase 2: Resolve live product IDs (auto-remap re-imported codes) & block deleted catalog items on submit
+            const missingCatalogItems = [];
+            const resolvedDraftItems = items.map(item => {
+                const liveId = window.SolarisSmartProductEngine?.resolveExistingProductId
+                    ? window.SolarisSmartProductEngine.resolveExistingProductId(item.productId, item.code, item.barcode)
+                    : (productMap.has(item.productId) ? item.productId : '');
+                const liveProd = liveId ? productMap.get(liveId) : null;
+                if (!liveProd) {
+                    missingCatalogItems.push(`• ${item.name || item.code || 'Unknown Item'} (${item.code || 'No Code'})`);
+                }
+                return {
+                    ...item,
+                    productId: liveId || item.productId || '',
+                    code: liveProd?.code || item.code || '',
+                    barcode: liveProd?.barcode || item.barcode || ''
+                };
+            });
+
+            if (status === 'active' && missingCatalogItems.length > 0) {
+                setModalInfo({
+                    show: true,
+                    title: 'Deleted Product Detected',
+                    message: `Cannot submit transfer because these item(s) no longer exist in Product List (remove them first to prevent ghost products):\n${missingCatalogItems.join('\n')}`,
+                    isError: true
+                });
+                return;
+            }
+
             if (fromShop && fromShop.manageStock !== false) {
                 const stockIssues = [];
-                items.forEach(item => {
+                resolvedDraftItems.forEach(item => {
                     const liveProd = productMap.get(item.productId);
                     const physicalStock = Number(liveProd?.stockByShop?.[fromShopId]) || 0;
                     const committedStock = demandedStock[item.productId] || 0;
@@ -15718,7 +16299,7 @@
 
             setIsSaving(true);
             try {
-                const normalizedItems = items.map(item => {
+                const normalizedItems = resolvedDraftItems.map(item => {
                     const reqQty = Number(item.requestedQty ?? item.quantity) || 0;
                     const recQty = Number(item.receivedQty ?? item.quantity ?? reqQty) || 0;
                     return {
@@ -16022,6 +16603,25 @@
             return new Map(shops.map(s => [s.id, s]));
         }, [shops]);
 
+        // Phase 2: Resolves stale/re-imported transfer item IDs to the live catalog product via code or barcode
+        const resolveLiveProduct = useCallback((item) => {
+            if (!item) return { resolvedId: '', product: null, wasRemapped: false };
+            const direct = item.productId ? productMap.get(item.productId) : null;
+            if (direct && (!window.SolarisSmartProductEngine?.isGhostProductDoc || !window.SolarisSmartProductEngine.isGhostProductDoc(direct))) {
+                return { resolvedId: direct.id, product: direct, wasRemapped: false };
+            }
+            const remappedId = window.SolarisSmartProductEngine?.resolveExistingProductId
+                ? window.SolarisSmartProductEngine.resolveExistingProductId(item.productId, item.code, item.barcode)
+                : '';
+            if (remappedId) {
+                const remappedProd = productMap.get(remappedId) || null;
+                if (remappedProd) {
+                    return { resolvedId: remappedId, product: remappedProd, wasRemapped: remappedId !== item.productId };
+                }
+            }
+            return { resolvedId: '', product: null, wasRemapped: false };
+        }, [productMap]);
+
         const fromShopId = transferData.fromShopId;
 
         // Calculate stock committed by OTHER active transfers (excluding this transfer)
@@ -16036,12 +16636,16 @@
                 if (transfer.fromShopId === fromShopId) {
                     (transfer.items || []).forEach(item => {
                         const qty = Number(item.receivedQty ?? item.quantity ?? item.requestedQty) || 0;
-                        demand[item.productId] = (demand[item.productId] || 0) + qty;
+                        const { resolvedId } = resolveLiveProduct(item);
+                        const key = resolvedId || item.productId;
+                        if (key) {
+                            demand[key] = (demand[key] || 0) + qty;
+                        }
                     });
                 }
             });
             return demand;
-        }, [activeTransfers, fromShopId, transferData.id]);
+        }, [activeTransfers, fromShopId, transferData.id, resolveLiveProduct]);
 
         useEffect(() => {
             if (!transferData?.items) return;
@@ -16051,19 +16655,20 @@
                 setItems(transferData.items.map(item => {
                     const reqQty = Math.max(0, Number(item.requestedQty ?? item.quantity) || 0);
                     const recQty = Math.max(0, Number(item.receivedQty ?? item.quantity ?? reqQty) || 0);
+                    const { product: liveProd } = resolveLiveProduct(item);
                     return {
                         ...item,
                         requestedQty: reqQty,
                         receivedQty: recQty,
                         quantity: recQty,
-                        barcode: item.barcode || (productMap.get(item.productId)?.barcode || '')
+                        barcode: item.barcode || (liveProd?.barcode || '')
                     };
                 }));
                 initializedTransferIdRef.current = transferData.id;
             } else if (productMap.size > 0) {
                 // 2. Soft-update missing metadata (like barcode) when background products finish loading
                 setItems(prevItems => prevItems.map(prevItem => {
-                    const p = productMap.get(prevItem.productId);
+                    const { product: p } = resolveLiveProduct(prevItem);
                     if (!p) return prevItem;
                     const newBarcode = prevItem.barcode || p.barcode || '';
                     if (newBarcode !== prevItem.barcode) {
@@ -16072,7 +16677,7 @@
                     return prevItem;
                 }));
             }
-        }, [transferData, productMap]);
+        }, [transferData, productMap, resolveLiveProduct]);
 
         const handleQtyChange = (index, newQty) => {
             const parsedVal = newQty === '' ? '' : Math.max(0, Number(newQty) || 0);
@@ -16084,8 +16689,12 @@
             const sanitizedItems = items.map(item => {
                 const reqQty = Math.max(0, Number(item.requestedQty ?? item.quantity) || 0);
                 const recQty = item.receivedQty === '' || item.quantity === '' ? 0 : Math.max(0, Number(item.receivedQty ?? item.quantity) || 0);
+                const { resolvedId, product } = resolveLiveProduct(item);
                 return {
                     ...item,
+                    productId: resolvedId || item.productId || '',
+                    code: product?.code || item.code || '',
+                    barcode: product?.barcode || item.barcode || '',
                     requestedQty: reqQty,
                     receivedQty: recQty,
                     quantity: recQty
@@ -16117,26 +16726,36 @@
 
         const handleValidate = () => {
             const validationErrors = [];
+            const remappedNotes = [];
+            const skippedDeletedZeroQty = [];
             const fromShopObj = shopMap.get(fromShopId);
             const shouldCheckStock = !fromShopObj || fromShopObj.manageStock !== false;
 
             items.forEach((item) => {
-                const product = productMap.get(item.productId);
-                if (!product) {
-                    validationErrors.push(`Product "${item.name}" could not be found.`);
-                    return; 
-                }
-
                 const receivedQty = Number(item.receivedQty ?? item.quantity) || 0;
                 if (receivedQty < 0) {
                     validationErrors.push(`- ${item.name}: Received quantity cannot be negative.`);
                     return;
                 }
 
+                const { resolvedId, product, wasRemapped } = resolveLiveProduct(item);
+                if (!product || !resolvedId) {
+                    if (receivedQty > 0) {
+                        validationErrors.push(`- ${item.name} (${item.code || 'No Code'}): Deleted from Product List. Set Rec.QTY to 0 to skip this item.`);
+                    } else {
+                        skippedDeletedZeroQty.push(item.name || item.code || 'Unknown');
+                    }
+                    return;
+                }
+
+                if (wasRemapped) {
+                    remappedNotes.push(`${item.name} (${item.code})`);
+                }
+
                 if (!shouldCheckStock) return;
 
                 const physicalStock = Number(product.stockByShop?.[fromShopId]) || 0;
-                const committedForOtherTransfers = committedByOtherTransfers[item.productId] || 0;
+                const committedForOtherTransfers = committedByOtherTransfers[resolvedId] || 0;
                 const availableStock = physicalStock - committedForOtherTransfers;
 
                 if (receivedQty > availableStock) {
@@ -16148,15 +16767,22 @@
                 setModalInfo({
                     show: true,
                     title: 'Validation Failed',
-                    message: `Please check product lines again. Insufficient stock for:\n${validationErrors.join('\n')}`,
+                    message: `Please check product lines again:\n${validationErrors.join('\n')}`,
                     isError: true
                 });
                 setIsValidated(false);
             } else {
+                const extraNotes = [];
+                if (remappedNotes.length > 0) {
+                    extraNotes.push(`Auto-matched ${remappedNotes.length} re-imported product(s) by code.`);
+                }
+                if (skippedDeletedZeroQty.length > 0) {
+                    extraNotes.push(`${skippedDeletedZeroQty.length} deleted catalog item(s) have Rec.QTY = 0 and will be skipped safely.`);
+                }
                 setModalInfo({
                     show: true,
                     title: 'Validation Successful',
-                    message: 'All items have sufficient stock and are ready to be transferred.',
+                    message: `All active items are verified in the live catalog and have sufficient stock.${extraNotes.length > 0 ? '\n' + extraNotes.join(' ') : ''}`,
                     isError: false
                 });
                 setIsValidated(true);
@@ -16182,19 +16808,54 @@
                 const sanitizedItems = items.map(item => {
                     const reqQty = Math.max(0, Number(item.requestedQty ?? item.quantity) || 0);
                     const recQty = item.receivedQty === '' || item.quantity === '' ? 0 : Math.max(0, Number(item.receivedQty ?? item.quantity) || 0);
+                    const { resolvedId, product } = resolveLiveProduct(item);
                     return {
                         ...item,
+                        productId: resolvedId || item.productId || '',
+                        code: product?.code || item.code || '',
+                        barcode: product?.barcode || item.barcode || '',
                         requestedQty: reqQty,
                         receivedQty: recQty,
                         quantity: recQty
                     };
                 });
 
-                const newTotalAmount = sanitizedItems.reduce((sum, item) => sum + ((item.receivedQty || 0) * (item.cost || 0)), 0);
                 const fromShopObj = shopMap.get(transferData.fromShopId);
                 const toShopObj = shopMap.get(transferData.toShopId);
                 const manageFromStock = !fromShopObj || fromShopObj.manageStock !== false;
                 const manageToStock = !toShopObj || toShopObj.manageStock !== false;
+
+                // Phase 2 Ghost Guard: Verify every candidate productId exists in live Firestore BEFORE writing stock
+                const candidateItemsWithQty = sanitizedItems.filter(item => item.productId && (item.receivedQty || 0) > 0);
+                const candidateIds = candidateItemsWithQty.map(item => item.productId);
+                const verifiedProductIds = window.SolarisSmartProductEngine?.fetchVerifiedExistingProductIds
+                    ? await window.SolarisSmartProductEngine.fetchVerifiedExistingProductIds(candidateIds)
+                    : new Set(candidateIds.filter(id => productMap.has(id)));
+
+                const verifiedItemsWithQty = [];
+                const skippedMissingItems = [];
+                candidateItemsWithQty.forEach(item => {
+                    if (verifiedProductIds.has(item.productId)) {
+                        verifiedItemsWithQty.push(item);
+                    } else {
+                        skippedMissingItems.push(item);
+                    }
+                });
+
+                if (skippedMissingItems.length > 0) {
+                    const missingLabels = skippedMissingItems.map(i => `- ${i.name || i.code || i.productId}`).join('\n');
+                    setIsValidated(false);
+                    setModalInfo({
+                        show: true,
+                        title: 'Ghost Product Guard Blocked Transfer',
+                        message: `The following product(s) no longer exist in Cloud Firestore and were NOT auto-created as ghost items:\n${missingLabels}\n\nSet their Rec.QTY to 0 and click Validate again to complete the remaining items.`,
+                        isError: true
+                    });
+                    setLoading(false);
+                    return;
+                }
+
+                const newTotalAmount = sanitizedItems.reduce((sum, item) => sum + ((item.receivedQty || 0) * (item.cost || 0)), 0);
 
                 const transferCompletionPayload = {
                     status: 'done',
@@ -16204,39 +16865,37 @@
                     updatedAt: firebase.firestore.FieldValue.serverTimestamp()
                 };
 
-                const itemsWithQty = sanitizedItems.filter(item => item.productId && (item.receivedQty || 0) > 0);
                 const pendingLocalDeltas = [];
 
                 // Chunk item writes into batches of 200 items (<= 401 writes/batch, safely under Firestore's 500-write limit)
                 const CHUNK_SIZE = 200;
-                if (itemsWithQty.length === 0) {
+                if (verifiedItemsWithQty.length === 0) {
                     const batch = db.batch();
                     batch.set(transferRef, transferCompletionPayload, { merge: true });
                     await batch.commit();
                 } else {
-                    const totalChunks = Math.ceil(itemsWithQty.length / CHUNK_SIZE);
+                    const totalChunks = Math.ceil(verifiedItemsWithQty.length / CHUNK_SIZE);
                     for (let c = 0; c < totalChunks; c++) {
-                        const chunk = itemsWithQty.slice(c * CHUNK_SIZE, (c + 1) * CHUNK_SIZE);
+                        const chunk = verifiedItemsWithQty.slice(c * CHUNK_SIZE, (c + 1) * CHUNK_SIZE);
                         const batch = db.batch();
 
                         chunk.forEach(item => {
                             const productRef = db.collection("products").doc(item.productId);
                             const receivedQty = item.receivedQty || 0;
-                            const stockPatch = {};
+                            const updatePatch = {};
 
-                            if (manageFromStock) {
-                                stockPatch[transferData.fromShopId] = firebase.firestore.FieldValue.increment(-receivedQty);
+                            // Phase 2 Ghost Guard: Strictly use batch.update() with dot-notation (NEVER set(..., { merge: true }))
+                            if (manageFromStock && transferData.fromShopId) {
+                                updatePatch[`stockByShop.${transferData.fromShopId}`] = firebase.firestore.FieldValue.increment(-receivedQty);
                                 pendingLocalDeltas.push({ productId: item.productId, shopId: transferData.fromShopId, delta: -receivedQty });
                             }
-                            if (manageToStock) {
-                                stockPatch[transferData.toShopId] = firebase.firestore.FieldValue.increment(receivedQty);
+                            if (manageToStock && transferData.toShopId && transferData.toShopId !== transferData.fromShopId) {
+                                updatePatch[`stockByShop.${transferData.toShopId}`] = firebase.firestore.FieldValue.increment(receivedQty);
                                 pendingLocalDeltas.push({ productId: item.productId, shopId: transferData.toShopId, delta: receivedQty });
                             }
-                            if (Object.keys(stockPatch).length > 0) {
-                                batch.set(productRef, {
-                                    stockByShop: stockPatch,
-                                    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-                                }, { merge: true });
+                            if (Object.keys(updatePatch).length > 0) {
+                                updatePatch.updatedAt = firebase.firestore.FieldValue.serverTimestamp();
+                                batch.update(productRef, updatePatch);
                             }
 
                             const movementRef = db.collection("productMovement").doc();
@@ -16278,10 +16937,14 @@
 
             } catch (error) {
                 console.error("Error completing transfer:", error);
+                const isNotFound = error?.code === 'not-found' || /no document to update/i.test(error?.message || '');
+                setIsValidated(false);
                 setModalInfo({
                     show: true,
-                    title: 'Error',
-                    message: 'An error occurred while completing the transfer. Stock was not updated locally.',
+                    title: isNotFound ? 'Deleted Product Blocked' : 'Error',
+                    message: isNotFound
+                        ? 'One or more products were deleted from Cloud Firestore. No ghost product was created—please click Validate again to review missing items.'
+                        : 'An error occurred while completing the transfer. Stock was not updated locally.',
                     isError: true
                 });
             } finally {
@@ -16486,19 +17149,31 @@
                     </thead>
                     <tbody className="divide-y divide-slate-700">
                         {items.map((item, index) => {
-                            const product = productMap.get(item.productId);
+                            const { resolvedId, product, wasRemapped } = resolveLiveProduct(item);
                             const physicalStock = Number(product?.stockByShop?.[fromShopId]) || 0;
-                            const committedForOtherTransfers = committedByOtherTransfers[item.productId] || 0;
+                            const committedForOtherTransfers = committedByOtherTransfers[resolvedId || item.productId] || 0;
                             const availableStock = physicalStock - committedForOtherTransfers;
                             const reqQty = item.requestedQty ?? transferData.items[index]?.requestedQty ?? transferData.items[index]?.quantity ?? 0;
 
                             return (
-                                <tr key={index}>
+                                <tr key={index} className={!product ? 'bg-red-950/25' : ''}>
                                     <td className="px-2 py-2 text-sm text-slate-300">{item.code}</td>
                                     <td className="px-2 py-2 text-sm text-slate-300">{item.barcode || ''}</td>
-                                    <td className="px-2 py-2 text-sm text-slate-300">{item.name}</td>
-                                    <td className={`px-2 py-2 text-sm text-center font-bold ${availableStock > 0 ? 'text-green-400' : 'text-red-400'}`} title={`On Hand: ${physicalStock} | Committed to other transfers: ${committedForOtherTransfers}`}>
-                                        {product ? availableStock : '...'}
+                                    <td className="px-2 py-2 text-sm text-slate-300">
+                                        <span>{item.name}</span>
+                                        {!product && (
+                                            <span className="ml-2 px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 border border-red-500/40 text-[10px] font-bold uppercase">
+                                                Deleted in Catalog
+                                            </span>
+                                        )}
+                                        {wasRemapped && (
+                                            <span className="ml-2 px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-[10px] font-bold uppercase" title="Auto-matched to live product by code/barcode">
+                                                ID Remapped
+                                            </span>
+                                        )}
+                                    </td>
+                                    <td className={`px-2 py-2 text-sm text-center font-bold ${!product ? 'text-red-400' : availableStock > 0 ? 'text-green-400' : 'text-red-400'}`} title={product ? `On Hand: ${physicalStock} | Committed to other transfers: ${committedForOtherTransfers}` : 'Product no longer exists in Product List'}>
+                                        {product ? availableStock : 'Missing'}
                                     </td>
                                     <td className="px-2 py-2 text-sm text-center text-slate-400">{reqQty}</td>
                                     <td className="px-2 py-2 text-sm text-center">
@@ -20043,26 +20718,21 @@
                     editedBy: userProfile?.name || 'Admin'
                 };
 
-                // 1. Update Local Sales Store & UI state immediately (0ms)
-                const mergedSaleForLocal = {
-                    ...origSale,
-                    ...updatedFields,
-                    updatedAt: new Date().toISOString()
+                // Phase 4A Ghost Guard: Resolve stale/re-imported product IDs and verify live Firestore existence before writing stock
+                const resolveSaleItemProductId = (item) => {
+                    if (!item) return '';
+                    if (window.SolarisSmartProductEngine?.resolveExistingProductId) {
+                        return window.SolarisSmartProductEngine.resolveExistingProductId(item.productId, item.code, item.barcode) || item.productId || '';
+                    }
+                    return item.productId || '';
                 };
-                if (window.SolarisLocalSalesStore) {
-                    window.SolarisLocalSalesStore.recordSale(mergedSaleForLocal);
-                }
-                setRawCloudSales(prev => prev.map(s => s.id === origSale.id ? mergedSaleForLocal : s));
-                const rangeKey = `${startDate}__${endDate}`;
-                if (salesRangeCacheRef.current.has(rangeKey)) {
-                    salesRangeCacheRef.current.set(rangeKey, salesRangeCacheRef.current.get(rangeKey).map(s => s.id === origSale.id ? mergedSaleForLocal : s));
-                }
-                setLocalSalesVersion(v => v + 1);
 
-                // 2. Sync Stock & Shift differences in Firestore Batch
                 const batch = db.batch();
                 const saleRef = db.collection('sales').doc(origSale.id);
                 batch.set(saleRef, updatedFields, { merge: true });
+
+                const pendingLocalStockDeltas = [];
+                let skippedDeletedProducts = 0;
 
                 const targetShop = shopMap.get(origSale.shopId);
                 if (targetShop?.manageStock !== false && origSale.shopId) {
@@ -20072,29 +20742,38 @@
 
                     if (oldWasActive) {
                         (origSale.items || []).forEach(i => {
-                            if (i.productId) qtyDiffByProduct[i.productId] = (qtyDiffByProduct[i.productId] || 0) + (Number(i.quantity) || 0);
+                            const resolvedId = resolveSaleItemProductId(i);
+                            if (resolvedId) qtyDiffByProduct[resolvedId] = (qtyDiffByProduct[resolvedId] || 0) + (Number(i.quantity) || 0);
                         });
                     }
                     if (newIsActive) {
                         sanitizedItems.forEach(i => {
-                            if (i.productId) qtyDiffByProduct[i.productId] = (qtyDiffByProduct[i.productId] || 0) - (Number(i.quantity) || 0);
+                            const resolvedId = resolveSaleItemProductId(i);
+                            if (resolvedId) qtyDiffByProduct[resolvedId] = (qtyDiffByProduct[resolvedId] || 0) - (Number(i.quantity) || 0);
                         });
                     }
 
-                    Object.entries(qtyDiffByProduct).forEach(([prodId, stockDelta]) => {
-                        if (stockDelta !== 0) {
-                            const prodRef = db.collection('products').doc(prodId);
-                            batch.set(prodRef, {
-                                stockByShop: {
-                                    [origSale.shopId]: firebase.firestore.FieldValue.increment(stockDelta)
-                                },
-                                updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-                            }, { merge: true });
-                            if (window.SolarisSmartProductEngine) {
-                                window.SolarisSmartProductEngine.applyLocalStockDelta(prodId, origSale.shopId, stockDelta);
+                    const nonZeroEntries = Object.entries(qtyDiffByProduct).filter(([, delta]) => delta !== 0);
+                    if (nonZeroEntries.length > 0) {
+                        const candidateIds = nonZeroEntries.map(([prodId]) => prodId);
+                        const verifiedProductIds = window.SolarisSmartProductEngine?.fetchVerifiedExistingProductIds
+                            ? await window.SolarisSmartProductEngine.fetchVerifiedExistingProductIds(candidateIds)
+                            : new Set(candidateIds.filter(id => productMap.has(id)));
+
+                        nonZeroEntries.forEach(([prodId, stockDelta]) => {
+                            if (!verifiedProductIds.has(prodId)) {
+                                skippedDeletedProducts += 1;
+                                return;
                             }
-                        }
-                    });
+                            const prodRef = db.collection('products').doc(prodId);
+                            // Phase 4A Ghost Guard: Strict batch.update() dot-notation (NEVER set(..., { merge: true }))
+                            batch.update(prodRef, {
+                                [`stockByShop.${origSale.shopId}`]: firebase.firestore.FieldValue.increment(stockDelta),
+                                updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                            });
+                            pendingLocalStockDeltas.push({ prodId, stockDelta });
+                        });
+                    }
                 }
 
                 // Adjust shift totals if linked to a shift (supports Cash, KHQR & Split Cash + KHQR)
@@ -20122,15 +20801,48 @@
                     }
                 }
 
-                await batch.commit().catch(err => {
-                    console.warn("Sale edit cloud sync warning:", err?.code || err?.message);
-                });
+                await batch.commit();
+
+                // Apply local stock deltas & local sales ledger ONLY AFTER Firestore batch commit succeeds
+                if (window.SolarisSmartProductEngine && pendingLocalStockDeltas.length > 0) {
+                    pendingLocalStockDeltas.forEach(({ prodId, stockDelta }) => {
+                        window.SolarisSmartProductEngine.applyLocalStockDelta(prodId, origSale.shopId, stockDelta);
+                    });
+                }
+
+                const mergedSaleForLocal = {
+                    ...origSale,
+                    ...updatedFields,
+                    updatedAt: new Date().toISOString()
+                };
+                if (window.SolarisLocalSalesStore) {
+                    window.SolarisLocalSalesStore.recordSale(mergedSaleForLocal);
+                }
+                setRawCloudSales(prev => prev.map(s => s.id === origSale.id ? mergedSaleForLocal : s));
+                const rangeKey = `${startDate}__${endDate}`;
+                if (salesRangeCacheRef.current.has(rangeKey)) {
+                    salesRangeCacheRef.current.set(rangeKey, salesRangeCacheRef.current.get(rangeKey).map(s => s.id === origSale.id ? mergedSaleForLocal : s));
+                }
+                setLocalSalesVersion(v => v + 1);
 
                 setEditingSale(null);
-                setModal({ type: 'message', data: { title: 'Receipt Updated', message: `Receipt #${origSale.receiptNo} has been updated successfully.` } });
+                const skipNote = skippedDeletedProducts > 0
+                    ? ` (${skippedDeletedProducts} deleted catalog item(s) safely skipped without creating ghosts.)`
+                    : '';
+                setModal({ type: 'message', data: { title: 'Receipt Updated', message: `Receipt #${origSale.receiptNo} has been updated successfully.${skipNote}` } });
             } catch (err) {
                 console.error("Failed to update sale:", err);
-                setModal({ type: 'message', data: { title: 'Update Error', message: err.message || 'Failed to update receipt.', isError: true } });
+                const isNotFound = err?.code === 'not-found' || /no document to update/i.test(err?.message || '');
+                setModal({
+                    type: 'message',
+                    data: {
+                        title: isNotFound ? 'Deleted Product Blocked' : 'Update Error',
+                        message: isNotFound
+                            ? 'One or more products on this receipt were deleted from Cloud Firestore. No ghost product was created—please retry saving.'
+                            : (err.message || 'Failed to update receipt.'),
+                        isError: true
+                    }
+                });
             } finally {
                 setIsSavingSaleEdit(false);
             }
@@ -20153,42 +20865,55 @@
             const targetSale = deletingSale;
 
             try {
-                // 1. Remove from Local Sales Store (RAM + deferred disk) & UI state immediately
-                if (window.SolarisLocalSalesStore) {
-                    window.SolarisLocalSalesStore.deleteSale(targetSale.id);
-                }
-                setRawCloudSales(prev => prev.filter(s => s.id !== targetSale.id));
-                const rangeKey = `${startDate}__${endDate}`;
-                if (salesRangeCacheRef.current.has(rangeKey)) {
-                    salesRangeCacheRef.current.set(rangeKey, salesRangeCacheRef.current.get(rangeKey).filter(s => s.id !== targetSale.id));
-                }
-                setLocalSalesVersion(v => v + 1);
-                setDeletingSale(null);
+                // Phase 4A Ghost Guard: Resolve stale/re-imported product IDs and verify live Firestore existence before restoring stock
+                const resolveSaleItemProductId = (item) => {
+                    if (!item) return '';
+                    if (window.SolarisSmartProductEngine?.resolveExistingProductId) {
+                        return window.SolarisSmartProductEngine.resolveExistingProductId(item.productId, item.code, item.barcode) || item.productId || '';
+                    }
+                    return item.productId || '';
+                };
 
-                // 2. Restore Stock, Shift Totals, and Customer Points in Firestore if the sale was not already voided
                 const batch = db.batch();
                 const saleRef = db.collection('sales').doc(targetSale.id);
                 batch.delete(saleRef);
 
+                const pendingLocalRestores = [];
+                let skippedDeletedProducts = 0;
+
                 if (targetSale.status !== 'void') {
                     const targetShop = shopMap.get(targetSale.shopId);
                     if (targetShop?.manageStock !== false && targetSale.shopId) {
+                        const qtyRestoreByProduct = {};
                         (targetSale.items || []).forEach(item => {
-                            if (!item.productId) return;
+                            const resolvedId = resolveSaleItemProductId(item);
                             const qty = Number(item.quantity) || 0;
-                            if (qty > 0) {
-                                const prodRef = db.collection('products').doc(item.productId);
-                                batch.set(prodRef, {
-                                    stockByShop: {
-                                        [targetSale.shopId]: firebase.firestore.FieldValue.increment(qty)
-                                    },
-                                    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-                                }, { merge: true });
-                                if (window.SolarisSmartProductEngine) {
-                                    window.SolarisSmartProductEngine.applyLocalStockDelta(item.productId, targetSale.shopId, qty);
-                                }
+                            if (resolvedId && qty > 0) {
+                                qtyRestoreByProduct[resolvedId] = (qtyRestoreByProduct[resolvedId] || 0) + qty;
                             }
                         });
+
+                        const restoreEntries = Object.entries(qtyRestoreByProduct);
+                        if (restoreEntries.length > 0) {
+                            const candidateIds = restoreEntries.map(([prodId]) => prodId);
+                            const verifiedProductIds = window.SolarisSmartProductEngine?.fetchVerifiedExistingProductIds
+                                ? await window.SolarisSmartProductEngine.fetchVerifiedExistingProductIds(candidateIds)
+                                : new Set(candidateIds.filter(id => productMap.has(id)));
+
+                            restoreEntries.forEach(([prodId, qty]) => {
+                                if (!verifiedProductIds.has(prodId)) {
+                                    skippedDeletedProducts += 1;
+                                    return;
+                                }
+                                const prodRef = db.collection('products').doc(prodId);
+                                // Phase 4A Ghost Guard: Strict batch.update() dot-notation (NEVER set(..., { merge: true }))
+                                batch.update(prodRef, {
+                                    [`stockByShop.${targetSale.shopId}`]: firebase.firestore.FieldValue.increment(qty),
+                                    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                                });
+                                pendingLocalRestores.push({ prodId, qty });
+                            });
+                        }
                     }
 
                     if (targetSale.shiftId) {
@@ -20218,14 +20943,43 @@
                     }
                 }
 
-                await batch.commit().catch(err => {
-                    console.warn("Sale delete cloud sync warning:", err?.code || err?.message);
-                });
+                await batch.commit();
 
-                setModal({ type: 'message', data: { title: 'Receipt Deleted', message: `Receipt #${targetSale.receiptNo} was deleted and stock/shift totals were adjusted.` } });
+                // Apply local stock restores & remove from local sales ledger ONLY AFTER Firestore batch commit succeeds
+                if (window.SolarisSmartProductEngine && pendingLocalRestores.length > 0) {
+                    pendingLocalRestores.forEach(({ prodId, qty }) => {
+                        window.SolarisSmartProductEngine.applyLocalStockDelta(prodId, targetSale.shopId, qty);
+                    });
+                }
+
+                if (window.SolarisLocalSalesStore) {
+                    window.SolarisLocalSalesStore.deleteSale(targetSale.id);
+                }
+                setRawCloudSales(prev => prev.filter(s => s.id !== targetSale.id));
+                const rangeKey = `${startDate}__${endDate}`;
+                if (salesRangeCacheRef.current.has(rangeKey)) {
+                    salesRangeCacheRef.current.set(rangeKey, salesRangeCacheRef.current.get(rangeKey).filter(s => s.id !== targetSale.id));
+                }
+                setLocalSalesVersion(v => v + 1);
+                setDeletingSale(null);
+
+                const skipNote = skippedDeletedProducts > 0
+                    ? ` (${skippedDeletedProducts} deleted catalog item(s) safely skipped without creating ghosts.)`
+                    : '';
+                setModal({ type: 'message', data: { title: 'Receipt Deleted', message: `Receipt #${targetSale.receiptNo} was deleted and stock/shift totals were adjusted.${skipNote}` } });
             } catch (err) {
                 console.error("Failed to delete sale:", err);
-                setModal({ type: 'message', data: { title: 'Delete Error', message: err.message || 'Failed to delete receipt.', isError: true } });
+                const isNotFound = err?.code === 'not-found' || /no document to update/i.test(err?.message || '');
+                setModal({
+                    type: 'message',
+                    data: {
+                        title: isNotFound ? 'Deleted Product Blocked' : 'Delete Error',
+                        message: isNotFound
+                            ? 'One or more products on this receipt were deleted from Cloud Firestore. No ghost product was created—please retry deleting.'
+                            : (err.message || 'Failed to delete receipt.'),
+                        isError: true
+                    }
+                });
             } finally {
                 setIsDeletingSale(false);
             }
