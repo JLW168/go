@@ -34381,8 +34381,8 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
 
     const ShopManagement = () => {
         const { shops, loading } = useData();
-        // FIX: Added mappedShop, contactNo, latitude, longitude, per-branch discountPin, and b2cPlatform to the initial form state
-        const initialFormState = { name: '', location: '', contactNo: '', mappedShop: '', latitude: '', longitude: '', discountPin: '', manageStock: true, b2cPlatform: false, floatCash: '', saleMargin: 0 };
+        // FIX: Added mappedShop, contactNo, telegramLink, latitude, longitude, per-branch discountPin, and b2cPlatform to the initial form state
+        const initialFormState = { name: '', location: '', contactNo: '', telegramLink: '', mappedShop: '', latitude: '', longitude: '', discountPin: '', manageStock: true, b2cPlatform: false, floatCash: '', saleMargin: 0 };
         const [formData, setFormData] = useState(initialFormState);
         const [editId, setEditId] = useState(null);
         const [modal, setModal] = useState({ type: null, data: null });
@@ -34395,11 +34395,12 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
         const filteredShops = useMemo(() => {
             if (!searchTerm) return shops;
             const lower = searchTerm.toLowerCase();
-            // FIX: Search now also filters by mappedShop and contactNo
+            // FIX: Search now also filters by mappedShop, contactNo, and telegramLink
             return shops.filter(s =>
                 s.name.toLowerCase().includes(lower) ||
                 (s.location && s.location.toLowerCase().includes(lower)) ||
                 (s.contactNo && String(s.contactNo).toLowerCase().includes(lower)) ||
+                (s.telegramLink && String(s.telegramLink).toLowerCase().includes(lower)) ||
                 (s.mappedShop && s.mappedShop.toLowerCase().includes(lower))
             );
         }, [shops, searchTerm]);
@@ -34441,7 +34442,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
         };
     
         const resetForm = () => { setFormData(initialFormState); setEditId(null); setShowShopModal(false); setShowDiscountPin(false); setIsGettingGps(false); setGpsStatus({ type: '', text: '' }); };
-        const handleEdit = (shop) => { setEditId(shop.id); setFormData({ ...initialFormState, ...shop, contactNo: shop.contactNo || '', manageStock: shop.manageStock !== false, b2cPlatform: Boolean(shop.b2cPlatform), discountPin: shop.discountPin || '', floatCash: shop.floatCash || '', saleMargin: shop.saleMargin || 0 }); setShowDiscountPin(false); setGpsStatus({ type: '', text: '' }); setShowShopModal(true); };
+        const handleEdit = (shop) => { setEditId(shop.id); setFormData({ ...initialFormState, ...shop, contactNo: shop.contactNo || '', telegramLink: shop.telegramLink || '', manageStock: shop.manageStock !== false, b2cPlatform: Boolean(shop.b2cPlatform), discountPin: shop.discountPin || '', floatCash: shop.floatCash || '', saleMargin: shop.saleMargin || 0 }); setShowDiscountPin(false); setGpsStatus({ type: '', text: '' }); setShowShopModal(true); };
         const handleAddNew = () => { setFormData(initialFormState); setEditId(null); setShowDiscountPin(false); setGpsStatus({ type: '', text: '' }); setShowShopModal(true); };
     
         const handleDelete = (id) => {
@@ -34467,6 +34468,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
             const dataToSave = { 
                 ...formData, 
                 contactNo: String(formData.contactNo || '').trim(),
+                telegramLink: String(formData.telegramLink || '').trim(),
                 manageStock: formData.manageStock !== false,
                 b2cPlatform: Boolean(formData.b2cPlatform),
                 discountPin: cleanPin,
@@ -34515,6 +34517,35 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                                             <i className="fas fa-map-marker-alt text-emerald-400 mr-1.5"></i>Address / Location
                                         </label>
                                         <input type="text" name="location" value={formData.location} onChange={handleInputChange} placeholder="Street, District, City" className="w-full bg-slate-700 text-white px-3 py-2 rounded-xl border border-slate-600 focus:border-blue-500 outline-none text-sm" />
+                                    </div>
+
+                                    {/* Telegram Link (Optional — for future feature integrations) */}
+                                    <div className="sm:col-span-2">
+                                        <label className="block text-xs sm:text-sm font-medium text-slate-300 mb-1">
+                                            <i className="fab fa-telegram-plane text-sky-400 mr-1.5"></i>Telegram Link <span className="text-slate-500 font-normal">(Optional)</span>
+                                        </label>
+                                        <div className="flex items-center gap-2">
+                                            <input
+                                                type="url"
+                                                name="telegramLink"
+                                                value={formData.telegramLink}
+                                                onChange={handleInputChange}
+                                                placeholder="https://t.me/your_shop_contact"
+                                                className="w-full bg-slate-700 text-white px-3 py-2 rounded-xl border border-slate-600 focus:border-sky-500 outline-none text-sm font-mono"
+                                            />
+                                            {formData.telegramLink && /^https?:\/\//i.test(formData.telegramLink.trim()) && (
+                                                <a
+                                                    href={formData.telegramLink.trim()}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    className="px-3 py-2 rounded-xl bg-sky-600/20 hover:bg-sky-600 text-sky-300 hover:text-white border border-sky-500/40 text-xs font-bold transition flex items-center gap-1.5 shrink-0"
+                                                    title="Test Telegram Link"
+                                                >
+                                                    <i className="fas fa-external-link-alt"></i>
+                                                    <span className="hidden sm:inline">Test</span>
+                                                </a>
+                                            )}
+                                        </div>
                                     </div>
 
                                     {/* GPS Coordinates */}
@@ -34618,6 +34649,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Shop Name</th>
                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Code</th>
                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Contact No</th>
+                                        <th className="px-4 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Telegram</th>
                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Location</th>
                                         <th className="px-4 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Margin</th>
                                         <th className="px-4 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Stock</th>
@@ -34639,6 +34671,22 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                                                     </span>
                                                 ) : (
                                                     <span className="text-slate-500">-</span>
+                                                )}
+                                            </td>
+                                            <td className="px-4 py-3 text-center">
+                                                {shop.telegramLink ? (
+                                                    <a
+                                                        href={/^https?:\/\//i.test(shop.telegramLink.trim()) ? shop.telegramLink.trim() : `https://${shop.telegramLink.trim()}`}
+                                                        target="_blank"
+                                                        rel="noopener noreferrer"
+                                                        className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-sky-500/15 hover:bg-sky-600 text-sky-300 hover:text-white border border-sky-500/35 transition"
+                                                        title={shop.telegramLink}
+                                                    >
+                                                        <i className="fab fa-telegram-plane text-[10px]"></i>
+                                                        <span>Link</span>
+                                                    </a>
+                                                ) : (
+                                                    <span className="text-slate-500 text-xs">-</span>
                                                 )}
                                             </td>
                                             <td className="px-4 py-3 text-sm text-slate-400 max-w-[200px] truncate">{shop.location || '-'}</td>
@@ -35505,19 +35553,16 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                             )}
                         </div>
                     </div>
-                    <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                        <span className="text-[11px] font-mono text-slate-400 flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-slate-900/80 border border-slate-700/80">
-                            {isAnySyncing ? (
-                                <><i className="fas fa-spinner fa-spin text-blue-400"></i> Syncing</>
-                            ) : (
-                                <><span className="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> Live</>
-                            )}
-                        </span>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                        {isAnySyncing && (
+                            <i className="fas fa-spinner fa-spin text-xs text-blue-400" title="Syncing live data..."></i>
+                        )}
                         {badgeText && (
-                            <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                            <span className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border whitespace-nowrap ${
                                 isGlobal
                                     ? 'bg-blue-500/15 text-blue-300 border-blue-500/35'
-                                    : 'bg-slate-900/80 text-slate-300 border-slate-700'
+                                    : 'bg-slate-800 text-slate-300 border-slate-700'
                             }`}>
                                 {badgeText}
                             </span>
@@ -35525,18 +35570,18 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                     </div>
                 </div>
 
-                {/* Top Section: Sale Summary (Full Width with Inline Total Sales & Cash/Bank Txns) */}
-                <div className={`${secPadCls} border-b border-slate-700/75 space-y-2.5`}>
-                    <div className="flex items-center justify-between gap-2">
+                {/* Top Section: Sale Summary (Full Width with Integrated Cash/Bank Trx) */}
+                <div className={`${secPadCls} border-b border-slate-700/75 space-y-2.5 shrink-0`}>
+                    <div className="flex items-center justify-between gap-1.5">
                         <button
                             type="button"
                             disabled={!canOpenSales}
                             onClick={() => triggerDrillDown('sales-report', { activeTab: 'summary' })}
                             className={`flex items-center gap-1.5 group min-w-0 ${canOpenSales ? 'cursor-pointer' : 'cursor-default'}`}
-                            title={canOpenSales ? `Open Sale Summary for ${title}` : 'Sale Summary'}
+                            title={canOpenSales ? 'Open Sale Summary Report' : 'Sale Summary'}
                         >
                             <span className="w-6 h-6 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 flex items-center justify-center text-[11px] shrink-0">
-                                <i className="fas fa-cash-register"></i>
+                                <i className="fas fa-chart-line"></i>
                             </span>
                             <h4 className="text-xs font-black uppercase tracking-wider text-emerald-300 group-hover:text-emerald-200 transition truncate">
                                 Sale Summary
@@ -35548,17 +35593,17 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                         {salesLoading && <i className="fas fa-spinner fa-spin text-xs text-emerald-400 shrink-0"></i>}
                     </div>
 
-                    {/* Row 1: Inline Total Sales & Transactions (Total + Cash/Bank Txns) */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {/* Row 1: Consolidated Total Sales & Total Trx Header */}
+                    <div className="bg-slate-900/60 px-3 py-2.5 rounded-xl border border-slate-700/60 flex items-center justify-between gap-2 min-w-0">
                         <button
                             type="button"
                             disabled={!canOpenSales}
                             onClick={() => triggerDrillDown('sales-report', { activeTab: 'summary' })}
-                            className={`w-full bg-slate-900/60 px-3 py-2 rounded-xl border border-slate-700/60 flex items-center justify-between gap-2 min-w-0 ${saleInteractiveCls}`}
+                            className={`flex-1 min-w-0 flex items-baseline gap-2 ${canOpenSales ? 'cursor-pointer hover:opacity-90 transition text-left' : 'cursor-default text-left'}`}
                             title={canOpenSales ? `View Sale Summary: ៛${khrFormatter.format(Math.round(metrics.totalSales))}` : undefined}
                         >
                             <span className={labelCls}>Total Sales</span>
-                            <span className={`${numberCls} text-emerald-400 truncate`}>
+                            <span className="text-base sm:text-lg font-black font-mono text-emerald-400 truncate leading-tight">
                                 ៛{khrFormatter.format(Math.round(metrics.totalSales))}
                             </span>
                         </button>
@@ -35567,56 +35612,78 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                             type="button"
                             disabled={!canOpenSales}
                             onClick={() => triggerDrillDown('sales-report', { activeTab: 'details' })}
-                            className={`w-full bg-slate-900/60 px-3 py-2 rounded-xl border border-slate-700/60 flex items-center justify-between gap-2 min-w-0 ${saleInteractiveCls}`}
-                            title={canOpenSales ? `Total Transactions: ${metrics.transactions} (Cash: ${metrics.cashTxns}, Bank: ${metrics.bankTxns})` : undefined}
+                            className={`px-2.5 py-1 rounded-lg bg-slate-800/80 border border-slate-700/80 flex items-center gap-1.5 shrink-0 ${canOpenSales ? 'cursor-pointer hover:bg-slate-700/80 hover:border-slate-600 active:scale-95 transition' : 'cursor-default'}`}
+                            title={canOpenSales ? `View all ${metrics.transactions} transactions${metrics.splitCount > 0 ? ` (includes ${metrics.splitCount} split bill${metrics.splitCount > 1 ? 's' : ''})` : ''}` : undefined}
                         >
-                            <span className={labelCls}>Txns (Cash / Bank)</span>
-                            <span className="flex items-center gap-1.5 shrink-0 font-mono">
-                                <span className={`${numberCls} text-emerald-300`} title="Cash Transactions">
-                                    {khrFormatter.format(metrics.cashTxns)}
-                                </span>
-                                <span className="text-xs text-slate-500 font-bold">/</span>
-                                <span className={`${numberCls} text-sky-300`} title="Bank (KHQR) Transactions">
-                                    {khrFormatter.format(metrics.bankTxns)}
-                                </span>
-                                <span className="text-xs text-slate-500">({khrFormatter.format(metrics.transactions)})</span>
+                            <i className="fas fa-receipt text-[10px] text-blue-400"></i>
+                            <span className="text-xs font-black font-mono text-slate-100">
+                                {khrFormatter.format(metrics.transactions)} Trx
                             </span>
+                            {metrics.splitCount > 0 && (
+                                <span className="text-[10px] font-mono font-bold text-purple-300 pl-1 border-l border-slate-700">
+                                    {metrics.splitCount} Split
+                                </span>
+                            )}
                         </button>
                     </div>
 
-                    {/* Row 2: Payment Breakdown (Cash & Bank) with Txns count + Ratio Bar */}
+                    {/* Row 2: Integrated Cash & Bank Cards (Amount + Trx Count + Share %) + Ratio Bar */}
                     <div className="space-y-1.5">
                         <div className="grid grid-cols-2 gap-2">
                             <button
                                 type="button"
                                 disabled={!canOpenSales}
-                                onClick={() => triggerDrillDown('sales-report', { activeTab: 'summary' })}
-                                className={`w-full bg-slate-900/50 px-3 py-2 rounded-xl flex items-center justify-between gap-1.5 min-w-0 ${saleInteractiveCls}`}
-                                title={canOpenSales ? `Cash Payments: ៛${khrFormatter.format(Math.round(metrics.cashAmount))} • ${metrics.cashTxns} txns (${cashPct}%)` : undefined}
+                                onClick={() => triggerDrillDown('sales-report', { activeTab: 'details' })}
+                                className={`w-full bg-slate-900/50 border border-emerald-500/20 hover:border-emerald-500/40 px-3 py-2.5 rounded-xl flex flex-col gap-1.5 min-w-0 ${saleInteractiveCls}`}
+                                title={canOpenSales ? `Cash Payments: ៛${khrFormatter.format(Math.round(metrics.cashAmount))} across ${metrics.cashTxns} Trx (${cashPct}%)` : undefined}
                             >
-                                <span className={`${labelCls} flex items-center gap-1.5`}>
-                                    <i className="fas fa-money-bill-wave text-emerald-400 text-[10px] shrink-0"></i>
-                                    <span className="truncate">Cash</span>
-                                </span>
-                                <span className={`${numberCls} text-emerald-300 truncate`}>
-                                    ៛{khrFormatter.format(Math.round(metrics.cashAmount))}
-                                </span>
+                                <div className="w-full flex items-center justify-between gap-1.5 min-w-0">
+                                    <span className={`${labelCls} flex items-center gap-1.5`}>
+                                        <i className="fas fa-money-bill-wave text-emerald-400 text-[10px] shrink-0"></i>
+                                        <span className="truncate">Cash</span>
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-mono font-bold text-emerald-300 shrink-0">
+                                        {khrFormatter.format(metrics.cashTxns)} Trx
+                                    </span>
+                                </div>
+                                <div className="w-full flex items-baseline justify-between gap-1.5 min-w-0">
+                                    <span className="text-sm sm:text-base font-black font-mono text-emerald-300 truncate leading-tight">
+                                        ៛{khrFormatter.format(Math.round(metrics.cashAmount))}
+                                    </span>
+                                    {paymentTotal > 0 && (
+                                        <span className="text-[10px] font-mono font-semibold text-slate-400 shrink-0">
+                                            {cashPct}%
+                                        </span>
+                                    )}
+                                </div>
                             </button>
 
                             <button
                                 type="button"
                                 disabled={!canOpenSales}
-                                onClick={() => triggerDrillDown('sales-report', { activeTab: 'summary' })}
-                                className={`w-full bg-slate-900/50 px-3 py-2 rounded-xl flex items-center justify-between gap-1.5 min-w-0 ${saleInteractiveCls}`}
-                                title={canOpenSales ? `Bank (KHQR) Payments: ៛${khrFormatter.format(Math.round(metrics.bankAmount))} • ${metrics.bankTxns} txns (${bankPct}%)` : undefined}
+                                onClick={() => triggerDrillDown('sales-report', { activeTab: 'details' })}
+                                className={`w-full bg-slate-900/50 border border-sky-500/20 hover:border-sky-500/40 px-3 py-2.5 rounded-xl flex flex-col gap-1.5 min-w-0 ${saleInteractiveCls}`}
+                                title={canOpenSales ? `Bank (KHQR) Payments: ៛${khrFormatter.format(Math.round(metrics.bankAmount))} across ${metrics.bankTxns} Trx (${bankPct}%)` : undefined}
                             >
-                                <span className={`${labelCls} flex items-center gap-1.5`}>
-                                    <i className="fas fa-university text-sky-400 text-[10px] shrink-0"></i>
-                                    <span className="truncate">Bank</span>
-                                </span>
-                                <span className={`${numberCls} text-sky-300 truncate`}>
-                                    ៛{khrFormatter.format(Math.round(metrics.bankAmount))}
-                                </span>
+                                <div className="w-full flex items-center justify-between gap-1.5 min-w-0">
+                                    <span className={`${labelCls} flex items-center gap-1.5`}>
+                                        <i className="fas fa-university text-sky-400 text-[10px] shrink-0"></i>
+                                        <span className="truncate">Bank</span>
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded-md bg-sky-500/15 border border-sky-500/30 text-[10px] font-mono font-bold text-sky-300 shrink-0">
+                                        {khrFormatter.format(metrics.bankTxns)} Trx
+                                    </span>
+                                </div>
+                                <div className="w-full flex items-baseline justify-between gap-1.5 min-w-0">
+                                    <span className="text-sm sm:text-base font-black font-mono text-sky-300 truncate leading-tight">
+                                        ៛{khrFormatter.format(Math.round(metrics.bankAmount))}
+                                    </span>
+                                    {paymentTotal > 0 && (
+                                        <span className="text-[10px] font-mono font-semibold text-slate-400 shrink-0">
+                                            {bankPct}%
+                                        </span>
+                                    )}
+                                </div>
                             </button>
                         </div>
 
