@@ -1071,9 +1071,11 @@
                 if (!force && !this.enabled) return false;
                 const amtNum = this.normalizeAmount(amount);
                 if (amtNum <= 0) return false;
-                const dedupeKey = trxId ? String(trxId).trim() : `${currency}_${amtNum}`;
+
+                const cleanCurrency = String(currency || 'KHR').toUpperCase() === 'USD' ? 'USD' : 'KHR';
+                const dedupeKey = trxId ? `${trxId}_${amtNum}_${cleanCurrency}` : `${amtNum}_${cleanCurrency}`;
                 const now = Date.now();
-                if (!force && dedupeKey && this._lastAnnouncedKey === dedupeKey && (now - this._lastAnnouncedAt) < 10000) {
+                if (!force && this._lastAnnouncedKey === dedupeKey && (now - this._lastAnnouncedAt) < 12000) {
                     return false;
                 }
                 this._lastAnnouncedKey = dedupeKey;
@@ -1085,21 +1087,31 @@
                 this.lastError = '';
                 this.notify();
 
-                const segments = this.lang === 'both'
-                    ? [
-                        { lang: 'km', text: this.formatSpokenText(amtNum, currency, 'km') },
-                        { lang: 'en', text: this.formatSpokenText(amtNum, currency, 'en') }
-                    ]
-                    : [{ lang: this.lang, text: this.formatSpokenText(amtNum, currency, this.lang) }];
-
                 try {
+                    const segments = this.lang === 'both'
+                        ? [
+                            { text: this.formatSpokenText(amtNum, cleanCurrency, 'km'), lang: 'km' },
+                            { text: this.formatSpokenText(amtNum, cleanCurrency, 'en'), lang: 'en' }
+                        ]
+                        : [{ text: this.formatSpokenText(amtNum, cleanCurrency, this.lang), lang: this.lang }];
+
+                    let spokeAny = false;
                     for (let i = 0; i < segments.length; i++) {
                         if (token !== this._playbackToken) break;
-                        await this._speakSegment(segments[i].text, segments[i].lang, token);
+                        const ok = await this._speakSegment(segments[i].text, segments[i].lang, token);
+                        if (ok) spokeAny = true;
+                        if (i < segments.length - 1 && token === this._playbackToken) {
+                            await new Promise(resolve => {
+                                this._sequenceTimer = setTimeout(() => {
+                                    this._sequenceTimer = null;
+                                    resolve();
+                                }, 180);
+                            });
+                        }
                     }
-                    return true;
+                    return spokeAny;
                 } catch (err) {
-                    this.lastError = err?.message || 'Voice playback failed';
+                    this.lastError = err?.message || 'Voice announcement failed';
                     return false;
                 } finally {
                     if (token === this._playbackToken) {
@@ -1111,7 +1123,12 @@
 
             testVoice() {
                 this.unlockAudio();
-                return this.announcePayment({ amount: 10000, currency: 'KHR', trxId: `test_${Date.now()}`, force: true });
+                return this.announcePayment({
+                    amount: 15000,
+                    currency: 'KHR',
+                    trxId: `test_${Date.now()}`,
+                    force: true
+                });
             },
 
             init() {
@@ -1124,30 +1141,20 @@
                         window.speechSynthesis.onvoiceschanged = () => this.refreshVoices();
                     } catch (e) {}
                 }
-                const unlockOnGesture = () => {
-                    this.unlockAudio();
-                    if (this.audioUnlocked) {
-                        window.removeEventListener('pointerdown', unlockOnGesture);
-                        window.removeEventListener('touchstart', unlockOnGesture);
-                        window.removeEventListener('click', unlockOnGesture);
-                        window.removeEventListener('keydown', unlockOnGesture);
-                    }
-                };
-                window.addEventListener('pointerdown', unlockOnGesture, { passive: true });
-                window.addEventListener('touchstart', unlockOnGesture, { passive: true });
-                window.addEventListener('click', unlockOnGesture, { passive: true });
-                window.addEventListener('keydown', unlockOnGesture, { passive: true });
+                const unlockOnce = () => this.unlockAudio();
+                window.addEventListener('pointerdown', unlockOnce, { passive: true, once: true });
+                window.addEventListener('keydown', unlockOnce, { passive: true, once: true });
             }
         };
         window.SolarisVoiceAnnouncer.init();
 
-        // 1-Tap Silent Thermal Printer Engine (Pure-Canvas Khmer-Safe Renderer + ESC/POS GS v 0 + RawBT Bridge)
+        // Sunmi / RawBT 1-Tap Silent Thermal Printer Engine (Khmer Unicode 1-Bit Raster + QR + Auto-Cut)
         window.SolarisThermalPrinter = {
             STORAGE_KEY: 'solaris_pos_thermal_printer_v1',
             settings: {
                 enabled: true,
                 autoPrintOnSale: false,
-                paperWidthMm: 80, // 80mm (576px) or 58mm (384px)
+                paperWidthMm: 80,
                 openDrawer: false,
                 cutPaper: true
             },
@@ -1179,30 +1186,39 @@
                 try {
                     const raw = JSON.parse(localStorage.getItem(this.STORAGE_KEY) || 'null');
                     if (raw && typeof raw === 'object') {
-                        if (typeof raw.enabled === 'boolean') this.settings.enabled = raw.enabled;
-                        if (typeof raw.autoPrintOnSale === 'boolean') this.settings.autoPrintOnSale = raw.autoPrintOnSale;
-                        if (raw.paperWidthMm === 58 || raw.paperWidthMm === 80) this.settings.paperWidthMm = raw.paperWidthMm;
-                        if (typeof raw.openDrawer === 'boolean') this.settings.openDrawer = raw.openDrawer;
-                        if (typeof raw.cutPaper === 'boolean') this.settings.cutPaper = raw.cutPaper;
+                        this.settings = {
+                            enabled: raw.enabled !== undefined ? Boolean(raw.enabled) : true,
+                            autoPrintOnSale: Boolean(raw.autoPrintOnSale),
+                            paperWidthMm: Number(raw.paperWidthMm) === 58 ? 58 : 80,
+                            openDrawer: Boolean(raw.openDrawer),
+                            cutPaper: raw.cutPaper !== undefined ? Boolean(raw.cutPaper) : true
+                        };
                     }
                 } catch (e) {}
             },
 
             saveSettings(patch = {}) {
-                this.settings = {
-                    ...this.settings,
-                    ...patch,
-                    paperWidthMm: (patch.paperWidthMm === 58 || patch.paperWidthMm === 80)
-                        ? patch.paperWidthMm
-                        : this.settings.paperWidthMm
-                };
+                if (patch && typeof patch === 'object') {
+                    const next = { ...this.settings, ...patch };
+                    next.paperWidthMm = Number(next.paperWidthMm) === 58 ? 58 : 80;
+                    next.enabled = next.enabled !== false;
+                    next.autoPrintOnSale = Boolean(next.autoPrintOnSale);
+                    next.openDrawer = Boolean(next.openDrawer);
+                    next.cutPaper = next.cutPaper !== false;
+                    this.settings = next;
+                }
                 try {
                     localStorage.setItem(this.STORAGE_KEY, JSON.stringify(this.settings));
                 } catch (e) {}
                 this.notify();
             },
 
-            getPaperDotsWidth() {
+            getPaperDotsWidth(paperSizeOverride) {
+                if (paperSizeOverride !== undefined && paperSizeOverride !== null && paperSizeOverride !== '') {
+                    const norm = String(paperSizeOverride).trim().toLowerCase();
+                    if (norm === '58' || norm === '58mm' || norm === '57' || norm === '57mm') return 384;
+                    if (norm === '80' || norm === '80mm') return 576;
+                }
                 return this.settings.paperWidthMm === 58 ? 384 : 576;
             },
 
@@ -1211,12 +1227,43 @@
                 return n.toLocaleString('en-US');
             },
 
-            // Render a receipt object onto a crisp 1-bit-friendly monochrome Canvas (supports Khmer Unicode)
+            _formatDateTime(ts) {
+                try {
+                    let d = null;
+                    if (!ts) d = new Date();
+                    else if (ts instanceof Date) d = ts;
+                    else if (typeof ts.toDate === 'function') d = ts.toDate();
+                    else if (typeof ts.seconds === 'number') d = new Date(ts.seconds * 1000);
+                    else if (typeof ts._seconds === 'number') d = new Date(ts._seconds * 1000);
+                    else d = new Date(ts);
+                    if (!d || isNaN(d.getTime())) d = new Date();
+                    const pad = (n) => String(n).padStart(2, '0');
+                    let h = d.getHours();
+                    const ampm = h >= 12 ? 'PM' : 'AM';
+                    h = h % 12 || 12;
+                    return `${pad(d.getDate())}-${pad(d.getMonth() + 1)}-${String(d.getFullYear()).slice(-2)} ${pad(h)}:${pad(d.getMinutes())} ${ampm}`;
+                } catch (e) {
+                    return '';
+                }
+            },
+
+            // Render a receipt object onto a crisp 1-bit-friendly monochrome Canvas (supports Khmer Unicode + QR)
             renderReceiptCanvas(saleData = {}, shopMeta = {}) {
-                const width = this.getPaperDotsWidth();
-                const padX = 16;
+                const width = this.getPaperDotsWidth(shopMeta.paperSize);
+                const is58mm = width <= 384;
+                const padX = is58mm ? 10 : 16;
                 const innerW = width - padX * 2;
                 const fontFamily = "'Noto Sans Khmer', 'Leelawadee UI', Arial, sans-serif";
+
+                const titleFontPx = is58mm ? 24 : 28;
+                const titleLineH = is58mm ? 30 : 34;
+                const subFontPx = is58mm ? 16 : 18;
+                const subLineH = is58mm ? 21 : 24;
+                const bodyFontPx = is58mm ? 17 : 19;
+                const metaFontPx = is58mm ? 15 : 17;
+                const itemFontPx = is58mm ? 18 : 21;
+                const itemLineH = is58mm ? 23 : 27;
+                const totalFontPx = is58mm ? 21 : 24;
 
                 const shopTitle = String(
                     shopMeta.title || saleData.shopName || 'POS TERMINAL'
@@ -1226,6 +1273,13 @@
                 const footerNote = String(
                     shopMeta.footerText || 'Thank you for your purchase!\nNo Refund Policy – All sales are final.'
                 ).trim();
+
+                // 5 dynamic receipt field switches (default true for backward compatibility)
+                const showInvoiceNumber = shopMeta.showInvoiceNumber !== undefined ? Boolean(shopMeta.showInvoiceNumber) : true;
+                const showDateTime = shopMeta.showDateTime !== undefined ? Boolean(shopMeta.showDateTime) : true;
+                const showStaffId = shopMeta.showStaffId !== undefined ? Boolean(shopMeta.showStaffId) : true;
+                const showTerminalName = shopMeta.showTerminalName !== undefined ? Boolean(shopMeta.showTerminalName) : true;
+                const showCustomerDetails = shopMeta.showCustomerDetails !== undefined ? Boolean(shopMeta.showCustomerDetails) : true;
 
                 const items = Array.isArray(saleData.items) ? saleData.items : [];
                 const subtotal = Number(saleData.subtotal) || items.reduce(
@@ -1271,21 +1325,53 @@
                     return lines;
                 };
 
-                const titleLines = wrapLines(shopTitle, innerW, 28, 900);
-                const addrLines = shopAddress ? wrapLines(shopAddress, innerW, 18, 500) : [];
-                const phoneLines = shopPhone ? wrapLines(`Tel: ${shopPhone}`, innerW, 18, 500) : [];
-                const footerLines = wrapLines(footerNote, innerW, 18, 500);
+                const titleLines = wrapLines(shopTitle, innerW, titleFontPx, 900);
+                const addrLines = shopAddress ? wrapLines(shopAddress, innerW, subFontPx, 500) : [];
+                const phoneLines = shopPhone ? wrapLines(`Tel: ${shopPhone}`, innerW, subFontPx, 500) : [];
+                const footerLines = wrapLines(footerNote, innerW, subFontPx, 500);
 
-                let estimatedH = 190;
-                estimatedH += titleLines.length * 34;
-                estimatedH += addrLines.length * 24;
-                estimatedH += phoneLines.length * 24;
+                // Prepare synchronous 1-bit bottom QR code if qrUrl is configured
+                const qrUrl = String(shopMeta.qrUrl || '').trim();
+                let qrObj = null;
+                let qrDrawSize = 0;
+                let qrCaptionLines = [];
+                if (qrUrl && typeof window.qrcode === 'function') {
+                    try {
+                        const qr = window.qrcode(0, 'M');
+                        qr.addData(qrUrl);
+                        qr.make();
+                        qrObj = qr;
+                        const modCount = qr.getModuleCount();
+                        const quiet = 4;
+                        const targetPx = is58mm ? 168 : 210;
+                        const cellSize = Math.max(2, Math.floor(targetPx / (modCount + quiet * 2)));
+                        qrDrawSize = cellSize * (modCount + quiet * 2);
+                        qrCaptionLines = wrapLines(qrUrl, innerW, is58mm ? 13 : 15, 500);
+                    } catch (e) {
+                        qrObj = null;
+                    }
+                }
+
+                const metaRowEstimate =
+                    (showInvoiceNumber ? 1 : 0) +
+                    (showDateTime ? 1 : 0) +
+                    (showStaffId ? 1 : 0) +
+                    (showTerminalName ? 1 : 0) +
+                    (showCustomerDetails ? 1 : 0);
+
+                let estimatedH = 220 + (metaRowEstimate * Math.round(metaFontPx * 1.45));
+                estimatedH += titleLines.length * titleLineH;
+                estimatedH += addrLines.length * subLineH;
+                estimatedH += phoneLines.length * subLineH;
                 for (let i = 0; i < items.length; i++) {
                     const it = items[i];
-                    const nameLines = wrapLines(it.name || 'Item', innerW - 130, 21, 700);
-                    estimatedH += nameLines.length * 26 + 24 + (it.note ? 20 : 0);
+                    const nameLines = wrapLines(it.name || 'Item', Math.max(60, innerW - (is58mm ? 96 : 130)), itemFontPx, 700);
+                    estimatedH += nameLines.length * itemLineH + 26 + (it.note ? 22 : 0);
                 }
-                estimatedH += footerLines.length * 24 + 160;
+                estimatedH += footerLines.length * subLineH + 180;
+                if (qrObj && qrDrawSize > 0) {
+                    estimatedH += qrDrawSize + 36 + (qrCaptionLines.length * (is58mm ? 18 : 22));
+                }
 
                 const canvas = document.createElement('canvas');
                 canvas.width = width;
@@ -1313,7 +1399,7 @@
                     y += 12;
                 };
 
-                const drawRow = (leftText, rightText, fontPx = 20, bold = false) => {
+                const drawRow = (leftText, rightText, fontPx = bodyFontPx, bold = false) => {
                     ctx.font = `${bold ? 800 : 600} ${fontPx}px ${fontFamily}`;
                     ctx.textAlign = 'left';
                     const rStr = String(rightText || '');
@@ -1335,26 +1421,44 @@
                 // Header block
                 ctx.textAlign = 'center';
                 for (let i = 0; i < titleLines.length; i++) {
-                    ctx.font = `900 28px ${fontFamily}`;
+                    ctx.font = `900 ${titleFontPx}px ${fontFamily}`;
                     ctx.fillText(titleLines[i], width / 2, y);
-                    y += 34;
+                    y += titleLineH;
                 }
                 for (let i = 0; i < addrLines.length; i++) {
-                    ctx.font = `500 18px ${fontFamily}`;
+                    ctx.font = `500 ${subFontPx}px ${fontFamily}`;
                     ctx.fillText(addrLines[i], width / 2, y);
-                    y += 24;
+                    y += subLineH;
                 }
                 for (let i = 0; i < phoneLines.length; i++) {
-                    ctx.font = `500 18px ${fontFamily}`;
+                    ctx.font = `500 ${subFontPx}px ${fontFamily}`;
                     ctx.fillText(phoneLines[i], width / 2, y);
-                    y += 24;
+                    y += subLineH;
                 }
                 ctx.textAlign = 'left';
 
-                drawDashedRule();
-                drawRow(`Receipt: ${saleData.receiptNo || 'PAID'}`, saleData.paymentMethod || 'Cash', 19, true);
-                if (saleData.cashierName) {
-                    drawRow(`Cashier: ${saleData.cashierName}`, '', 17, false);
+                // Dynamic 5-field metadata block
+                if (showInvoiceNumber || showDateTime || showStaffId || showTerminalName || showCustomerDetails) {
+                    drawDashedRule();
+                    if (showInvoiceNumber) {
+                        drawRow(`Invoice: ${saleData.receiptNo || 'PAID'}`, saleData.paymentMethod || 'Cash', bodyFontPx, true);
+                    }
+                    if (showDateTime) {
+                        const dtStr = this._formatDateTime(saleData.timestamp || saleData.createdAt);
+                        if (dtStr) drawRow('Date:', dtStr, metaFontPx, false);
+                    }
+                    if (showStaffId) {
+                        drawRow('Staff:', String(saleData.cashierName || 'Cashier'), metaFontPx, false);
+                    }
+                    if (showTerminalName) {
+                        drawRow('Terminal:', String(saleData.deviceName || 'POS-01'), metaFontPx, false);
+                    }
+                    if (showCustomerDetails) {
+                        const custStr = saleData.customerName
+                            ? `${saleData.customerName}${saleData.customerPhone ? ` (${saleData.customerPhone})` : ''}`
+                            : 'Walk-in';
+                        drawRow('Customer:', custStr, metaFontPx, false);
+                    }
                 }
 
                 drawDashedRule();
@@ -1367,9 +1471,9 @@
                     const lineTotal = unitPrice * qty;
                     const priceStr = `៛${this._fmtNum(lineTotal)}`;
 
-                    ctx.font = `700 21px ${fontFamily}`;
+                    ctx.font = `700 ${itemFontPx}px ${fontFamily}`;
                     const priceW = ctx.measureText(priceStr).width;
-                    const wrappedName = wrapLines(it.name || 'Item', Math.max(60, innerW - priceW - 12), 21, 700);
+                    const wrappedName = wrapLines(it.name || 'Item', Math.max(60, innerW - priceW - 12), itemFontPx, 700);
                     for (let n = 0; n < wrappedName.length; n++) {
                         ctx.textAlign = 'left';
                         ctx.fillText(wrappedName[n], padX, y);
@@ -1377,61 +1481,100 @@
                             ctx.textAlign = 'right';
                             ctx.fillText(priceStr, width - padX, y);
                         }
-                        y += 27;
+                        y += itemLineH;
                     }
 
                     ctx.textAlign = 'left';
-                    ctx.font = `500 17px ${fontFamily}`;
+                    ctx.font = `500 ${metaFontPx}px ${fontFamily}`;
                     ctx.fillText(`${qty} × ៛${this._fmtNum(unitPrice)}`, padX + 8, y);
-                    y += 22;
+                    y += Math.round(metaFontPx * 1.28);
 
                     if (it.note) {
-                        ctx.font = `500 16px ${fontFamily}`;
+                        ctx.font = `500 ${Math.max(14, metaFontPx - 1)}px ${fontFamily}`;
                         ctx.fillText(`Note: ${it.note}`, padX + 8, y);
-                        y += 20;
+                        y += Math.round(metaFontPx * 1.2);
                     }
                 }
 
                 drawDashedRule();
 
                 // Totals
-                drawRow('Subtotal:', `៛${this._fmtNum(subtotal)}`, 19, false);
+                drawRow('Subtotal:', `៛${this._fmtNum(subtotal)}`, bodyFontPx, false);
                 if (deliveryFee > 0) {
-                    drawRow('Delivery Fee:', `+៛${this._fmtNum(deliveryFee)}`, 19, false);
+                    drawRow('Delivery Fee:', `+៛${this._fmtNum(deliveryFee)}`, bodyFontPx, false);
                 }
                 if (discount > 0) {
-                    drawRow('Discount:', `-៛${this._fmtNum(discount)}`, 19, false);
+                    drawRow('Discount:', `-៛${this._fmtNum(discount)}`, bodyFontPx, false);
                 }
                 if (voidCreditApplied > 0) {
-                    drawRow(`Void Credit (${saleData.linkedVoidReceiptNo || 'Void'}):`, `-៛${this._fmtNum(voidCreditApplied)}`, 18, false);
+                    drawRow(`Void Credit (${saleData.linkedVoidReceiptNo || 'Void'}):`, `-៛${this._fmtNum(voidCreditApplied)}`, metaFontPx, false);
                 }
                 drawRow(
                     voidCreditApplied > 0 ? 'NET COLLECTED:' : 'TOTAL:',
                     `៛${this._fmtNum(grandTotal)}`,
-                    24,
+                    totalFontPx,
                     true
                 );
-                drawRow('USD Equiv:', `$${(grandTotal / exchangeRate).toFixed(2)}`, 18, false);
+                drawRow('USD Equiv:', `$${(grandTotal / exchangeRate).toFixed(2)}`, metaFontPx, false);
 
                 if (String(saleData.paymentMethod || '').toLowerCase() === 'cash' && Number(saleData.amountTendered) > 0) {
-                    drawRow('Tendered:', `៛${this._fmtNum(saleData.amountTendered)}`, 18, false);
+                    drawRow('Tendered:', `៛${this._fmtNum(saleData.amountTendered)}`, metaFontPx, false);
                     if (Number(saleData.changeDue) > 0) {
-                        drawRow('Change:', `៛${this._fmtNum(saleData.changeDue)}`, 19, true);
+                        drawRow('Change:', `៛${this._fmtNum(saleData.changeDue)}`, bodyFontPx, true);
                     }
                 }
                 if (saleData.abaApv) {
-                    drawRow('ABA APV:', String(saleData.abaApv), 18, true);
+                    drawRow('ABA APV:', String(saleData.abaApv), metaFontPx, true);
                 }
 
                 drawDashedRule();
 
                 ctx.textAlign = 'center';
                 for (let i = 0; i < footerLines.length; i++) {
-                    ctx.font = `500 18px ${fontFamily}`;
+                    ctx.font = `500 ${subFontPx}px ${fontFamily}`;
                     ctx.fillText(footerLines[i] || ' ', width / 2, y);
-                    y += 24;
+                    y += subLineH;
                 }
                 ctx.textAlign = 'left';
+
+                // Optional bottom QR code (pure 1-bit monochrome modules for razor-sharp thermal printing)
+                if (qrObj && qrDrawSize > 0) {
+                    y += 10;
+                    const modCount = qrObj.getModuleCount();
+                    const quiet = 4;
+                    const cellSize = Math.max(2, Math.floor(qrDrawSize / (modCount + quiet * 2)));
+                    const actualSize = cellSize * (modCount + quiet * 2);
+                    const startX = Math.floor((width - actualSize) / 2);
+
+                    ctx.fillStyle = '#FFFFFF';
+                    ctx.fillRect(startX, y, actualSize, actualSize);
+                    ctx.fillStyle = '#000000';
+                    for (let r = 0; r < modCount; r++) {
+                        for (let c = 0; c < modCount; c++) {
+                            if (qrObj.isDark(r, c)) {
+                                ctx.fillRect(
+                                    startX + (c + quiet) * cellSize,
+                                    y + (r + quiet) * cellSize,
+                                    cellSize,
+                                    cellSize
+                                );
+                            }
+                        }
+                    }
+                    y += actualSize + 8;
+
+                    if (qrCaptionLines.length > 0) {
+                        const capFontPx = is58mm ? 13 : 15;
+                        const capLineH = is58mm ? 17 : 20;
+                        ctx.textAlign = 'center';
+                        ctx.font = `500 ${capFontPx}px ${fontFamily}`;
+                        for (let i = 0; i < qrCaptionLines.length; i++) {
+                            ctx.fillText(qrCaptionLines[i], width / 2, y);
+                            y += capLineH;
+                        }
+                        ctx.textAlign = 'left';
+                    }
+                }
 
                 // Trim bottom whitespace with clean margin
                 const finalHeight = Math.min(canvas.height, y + 24);
@@ -1542,6 +1685,8 @@
                     return { ok: false, skipped: true, error: 'Silent thermal print is disabled' };
                 }
                 try {
+                    const effectiveDots = this.getPaperDotsWidth(shopMeta.paperSize);
+                    const effectiveMm = effectiveDots <= 384 ? 58 : 80;
                     const canvas = this.renderReceiptCanvas(saleData, shopMeta);
                     const escBytes = this.buildEscPosRasterBytes(canvas, {
                         openDrawer: options.openDrawer !== undefined ? Boolean(options.openDrawer) : this.settings.openDrawer,
@@ -1550,7 +1695,7 @@
                     const res = this.dispatchToRawBT(escBytes);
                     if (res.ok) {
                         this.lastError = '';
-                        this.lastStatus = `Sent (${this.settings.paperWidthMm}mm • ${Math.max(1, Math.round(res.bytesLength / 1024))} KB)`;
+                        this.lastStatus = `Sent (${effectiveMm}mm • ${Math.max(1, Math.round(res.bytesLength / 1024))} KB)`;
                         this.notify();
                     } else {
                         this.lastError = res.error || 'Silent print failed';
@@ -1954,6 +2099,12 @@
         html[data-resolved-theme="daylight"] input::placeholder,
         html[data-resolved-theme="daylight"] textarea::placeholder {
             color: #94a3b8;
+        }
+
+        /* Keep thermal receipt preview stage cleanly contrasted against white paper in Daylight mode */
+        html[data-resolved-theme="daylight"] [data-thermal-stage="true"] {
+            background-color: #e2e8f0 !important;
+            border-color: #cbd5e1 !important;
         }
 
         /* Proportional scaling for pixel-sized POS catalog, cart & UI micro-labels */
@@ -2598,6 +2749,127 @@
         if (!shopId || shopId === 'ALL' || shopId === 'All') return basePrice;
         const custom = Number(product?.priceByShop?.[shopId]);
         return custom > 0 ? custom : basePrice;
+    };
+
+    // Shared Receipt Template Defaults & Layered Resolver (100% Back Office Parity)
+    const DEFAULT_RECEIPT_TEMPLATE = {
+        paperSize: '80mm',
+        headerName: '',
+        shopAddress: '',
+        phone: '',
+        showStaffId: true,
+        showTerminalName: true,
+        showInvoiceNumber: true,
+        showCustomerDetails: true,
+        showDateTime: true,
+        footerText: 'Thank you for your purchase!\nNo Refund Policy – All sales are final.',
+        qrUrl: '',
+        qrCaption: ''
+    };
+
+    const normalizeReceiptPaperSize = (rawSize) => {
+        const s = String(rawSize || '').trim().toLowerCase();
+        if (s === '57mm' || s === '58mm' || s === '57' || s === '58') return '58mm';
+        return '80mm';
+    };
+
+    const hasShopReceiptOverride = (shop = null, systemConfig = null) => {
+        const shopId = String(shop?.id || '').trim();
+        if (!shopId) return false;
+        const mapTpl = systemConfig?.receiptTemplatesByShop?.[shopId];
+        const docTpl = shop?.receiptTemplate;
+        return Boolean(
+            (mapTpl && typeof mapTpl === 'object' && Object.keys(mapTpl).length > 0) ||
+            (docTpl && typeof docTpl === 'object' && Object.keys(docTpl).length > 0)
+        );
+    };
+
+    // Resolution order:
+    // DEFAULT_RECEIPT_TEMPLATE -> system/config.receiptTemplate (Global)
+    //   -> system/config.receiptTemplatesByShop[shopId] -> shops/<shopId>.receiptTemplate
+    const resolveReceiptTemplate = (shop = null, systemConfig = null) => {
+        const shopId = String(shop?.id || '').trim();
+        const globalTpl = (systemConfig?.receiptTemplate && typeof systemConfig.receiptTemplate === 'object')
+            ? systemConfig.receiptTemplate
+            : {};
+        const shopMapTpl = (shopId && systemConfig?.receiptTemplatesByShop?.[shopId] && typeof systemConfig.receiptTemplatesByShop[shopId] === 'object')
+            ? systemConfig.receiptTemplatesByShop[shopId]
+            : {};
+        const shopDocTpl = (shop?.receiptTemplate && typeof shop.receiptTemplate === 'object')
+            ? shop.receiptTemplate
+            : {};
+
+        const layers = [globalTpl, shopMapTpl, shopDocTpl];
+
+        const pickString = (keys, fallback = '', allowEmptyOverride = false) => {
+            for (let i = layers.length - 1; i >= 0; i--) {
+                const layer = layers[i];
+                for (let k = 0; k < keys.length; k++) {
+                    const key = keys[k];
+                    const val = layer?.[key];
+                    if (typeof val === 'string') {
+                        const trimmed = val.trim();
+                        if (trimmed !== '' || allowEmptyOverride) return trimmed;
+                    }
+                }
+            }
+            return fallback;
+        };
+
+        const pickBool = (key, fallback = true) => {
+            for (let i = layers.length - 1; i >= 0; i--) {
+                const val = layers[i]?.[key];
+                if (typeof val === 'boolean') return val;
+            }
+            return fallback;
+        };
+
+        const rawPaperSize = pickString(['paperSize'], DEFAULT_RECEIPT_TEMPLATE.paperSize);
+
+        return {
+            paperSize: normalizeReceiptPaperSize(rawPaperSize),
+            headerName: pickString(
+                ['headerName', 'headerTitle'],
+                String(shop?.brandingName || shop?.name || systemConfig?.appName || 'POS Terminal').trim()
+            ),
+            shopAddress: pickString(
+                ['shopAddress', 'address', 'location'],
+                String(shop?.address || shop?.location || '').trim()
+            ),
+            phone: pickString(['phone'], String(shop?.phone || '').trim()),
+            showStaffId: pickBool('showStaffId', DEFAULT_RECEIPT_TEMPLATE.showStaffId),
+            showTerminalName: pickBool('showTerminalName', DEFAULT_RECEIPT_TEMPLATE.showTerminalName),
+            showInvoiceNumber: pickBool('showInvoiceNumber', DEFAULT_RECEIPT_TEMPLATE.showInvoiceNumber),
+            showCustomerDetails: pickBool('showCustomerDetails', DEFAULT_RECEIPT_TEMPLATE.showCustomerDetails),
+            showDateTime: pickBool('showDateTime', DEFAULT_RECEIPT_TEMPLATE.showDateTime),
+            footerText: pickString(['footerText'], DEFAULT_RECEIPT_TEMPLATE.footerText),
+            qrUrl: pickString(['qrUrl'], DEFAULT_RECEIPT_TEMPLATE.qrUrl, true),
+            qrCaption: pickString(['qrCaption'], DEFAULT_RECEIPT_TEMPLATE.qrCaption, true),
+            hasBranchOverride: hasShopReceiptOverride(shop, systemConfig)
+        };
+    };
+
+    // Shared Thermal Printer Metadata Builder (Single Source of Truth for ReceiptModal, Auto-Print & Test Slip)
+    const buildThermalShopMeta = (shop = null, systemConfig = null, extra = {}) => {
+        const tpl = resolveReceiptTemplate(shop, systemConfig);
+        const safeExtra = (extra && typeof extra === 'object') ? extra : {};
+        const { fallbackTitle, exchangeRate: extraRate, ...restExtra } = safeExtra;
+        return {
+            title: tpl.headerName || fallbackTitle || shop?.brandingName || shop?.name || systemConfig?.appName || 'POS Terminal',
+            address: tpl.shopAddress || '',
+            phone: tpl.phone || '',
+            footerText: tpl.footerText || DEFAULT_RECEIPT_TEMPLATE.footerText,
+            paperSize: tpl.paperSize || '80mm',
+            qrUrl: tpl.qrUrl || '',
+            qrCaption: tpl.qrCaption || '',
+            showStaffId: tpl.showStaffId,
+            showTerminalName: tpl.showTerminalName,
+            showInvoiceNumber: tpl.showInvoiceNumber,
+            showCustomerDetails: tpl.showCustomerDetails,
+            showDateTime: tpl.showDateTime,
+            exchangeRate: Math.max(100, Number(extraRate || shop?.khqrConfig?.exchangeRate) || 4000),
+            ...restExtra
+        };
     };
 
     // Shared Split Bill Payment Breakdown Utility (Single Source of Truth — 100% Parity with Main Application)
@@ -5951,15 +6223,55 @@
                 if (cached && typeof cached === 'object') {
                     return {
                         appName: localStorage.getItem('solaris_cached_app_name') || 'POS Terminal',
+                        receiptTemplate: null,
+                        receiptTemplatesByShop: {},
                         ...cached
                     };
                 }
             } catch (e) {}
             return {
                 appName: localStorage.getItem('solaris_cached_app_name') || 'POS Terminal',
+                receiptTemplate: null,
                 receiptTemplatesByShop: {}
             };
         });
+
+        // Atomic merger for system_settings/config (POS) & system/config (Back Office receipt templates)
+        const applySystemConfigPatch = useCallback((docData, source = 'system_settings') => {
+            if (!docData || typeof docData !== 'object') return;
+            setSystemConfig(prev => {
+                const prevMap = (prev?.receiptTemplatesByShop && typeof prev.receiptTemplatesByShop === 'object')
+                    ? prev.receiptTemplatesByShop
+                    : {};
+                const incomingMap = (docData.receiptTemplatesByShop && typeof docData.receiptTemplatesByShop === 'object')
+                    ? docData.receiptTemplatesByShop
+                    : null;
+
+                let nextCfg;
+                if (source === 'backoffice_system') {
+                    nextCfg = {
+                        ...prev,
+                        ...(docData.receiptTemplate !== undefined ? { receiptTemplate: docData.receiptTemplate } : {}),
+                        ...(incomingMap ? { receiptTemplatesByShop: incomingMap } : {})
+                    };
+                } else {
+                    nextCfg = {
+                        ...prev,
+                        ...docData,
+                        appName: docData.appName || prev?.appName || localStorage.getItem('solaris_cached_app_name') || 'POS Terminal',
+                        receiptTemplate: prev?.receiptTemplate ?? docData.receiptTemplate ?? null,
+                        receiptTemplatesByShop: incomingMap ? { ...incomingMap, ...prevMap } : prevMap
+                    };
+                }
+
+                if (nextCfg.appName) {
+                    document.title = `${nextCfg.appName} — POS Terminal`;
+                    try { localStorage.setItem('solaris_cached_app_name', nextCfg.appName); } catch (e) {}
+                }
+                try { localStorage.setItem('solaris_cached_system_config_v1', JSON.stringify(nextCfg)); } catch (e) {}
+                return nextCfg;
+            });
+        }, []);
 
         // 0ms Offline-Safe Local Cache Hydration (Zero Firestore calls until Firebase Auth is confirmed)
         useEffect(() => {
@@ -6004,20 +6316,18 @@
 
             const unsubCfg = db.collection('system_settings').doc('config').onSnapshot(doc => {
                 if (!doc.exists) return;
-                const d = doc.data() || {};
-                const nextCfg = {
-                    appName: d.appName || localStorage.getItem('solaris_cached_app_name') || 'POS Terminal',
-                    receiptTemplatesByShop: {},
-                    ...d
-                };
-                setSystemConfig(nextCfg);
-                if (nextCfg.appName) {
-                    document.title = `${nextCfg.appName} — POS Terminal`;
-                    try { localStorage.setItem('solaris_cached_app_name', nextCfg.appName); } catch (e) {}
-                }
-                try { localStorage.setItem('solaris_cached_system_config_v1', JSON.stringify(nextCfg)); } catch (e) {}
+                applySystemConfigPatch(doc.data() || {}, 'system_settings');
             }, (err) => {
                 window.SolarisSyncEngine?.reportListenerError?.('system_settings/config', err);
+            });
+
+            // Live Back Office receipt template sync (system/config)
+            const unsubSysCfg = db.collection('system').doc('config').onSnapshot(doc => {
+                if (!doc.exists) return;
+                applySystemConfigPatch(doc.data() || {}, 'backoffice_system');
+                if (!doc.metadata?.fromCache) window.SolarisSyncEngine?.markCloudSynced?.();
+            }, (err) => {
+                window.SolarisSyncEngine?.reportListenerError?.('system/config', err);
             });
 
             // Stagger secondary listeners so 2GB RAM devices render the terminal immediately without GC/CPU thrashing
@@ -6073,9 +6383,9 @@
                 cancelled = true;
                 clearTimeout(staggerTimer);
                 window.SolarisSmartProductEngine.stop();
-                unsubVendors(); unsubShops(); unsubDevices(); unsubCust(); unsubLoyalty(); unsubCfg();
+                unsubVendors(); unsubShops(); unsubDevices(); unsubCust(); unsubLoyalty(); unsubCfg(); unsubSysCfg();
             };
-        }, [authUid]);
+        }, [authUid, applySystemConfigPatch]);
 
         // Live Sync Pull Refresher for Shops, Config, Vendors, Devices, Customers & Loyalty Rules
         useEffect(() => {
@@ -6088,9 +6398,10 @@
                 }
             };
             return window.SolarisSyncEngine.registerRefresher('coreData', async () => {
-                const [shopsRes, cfgRes, vendorsRes, devicesRes, custRes, loyaltyRes] = await Promise.allSettled([
+                const [shopsRes, cfgRes, sysCfgRes, vendorsRes, devicesRes, custRes, loyaltyRes] = await Promise.allSettled([
                     fetchServerFirst(db.collection('shops')),
                     fetchServerFirst(db.collection('system_settings').doc('config')),
+                    fetchServerFirst(db.collection('system').doc('config')),
                     fetchServerFirst(db.collection('vendors')),
                     fetchServerFirst(db.collection('devices')),
                     fetchServerFirst(db.collection('customers')),
@@ -6111,18 +6422,10 @@
                     window.SolarisKHQREngine.syncAllowedShops(list);
                 }
                 if (cfgRes.status === 'fulfilled' && cfgRes.value?.exists) {
-                    const d = cfgRes.value.data() || {};
-                    const nextCfg = {
-                        appName: d.appName || localStorage.getItem('solaris_cached_app_name') || 'POS Terminal',
-                        receiptTemplatesByShop: {},
-                        ...d
-                    };
-                    setSystemConfig(nextCfg);
-                    if (nextCfg.appName) {
-                        document.title = `${nextCfg.appName} — POS Terminal`;
-                        try { localStorage.setItem('solaris_cached_app_name', nextCfg.appName); } catch (e) {}
-                    }
-                    try { localStorage.setItem('solaris_cached_system_config_v1', JSON.stringify(nextCfg)); } catch (e) {}
+                    applySystemConfigPatch(cfgRes.value.data() || {}, 'system_settings');
+                }
+                if (sysCfgRes.status === 'fulfilled' && sysCfgRes.value?.exists) {
+                    applySystemConfigPatch(sysCfgRes.value.data() || {}, 'backoffice_system');
                 }
                 if (vendorsRes.status === 'fulfilled' && vendorsRes.value) {
                     const list = vendorsRes.value.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -6147,7 +6450,7 @@
                 }
 
                 return {
-                    ok: shopsRes.status === 'fulfilled' || cfgRes.status === 'fulfilled',
+                    ok: shopsRes.status === 'fulfilled' || cfgRes.status === 'fulfilled' || sysCfgRes.status === 'fulfilled',
                     shopsCount,
                     vendorsCount,
                     customersCount,
@@ -6155,7 +6458,7 @@
                     loyaltyRulesCount
                 };
             });
-        }, [authUid]);
+        }, [authUid, applySystemConfigPatch]);
 
         const forceLiveSync = useCallback(async (options = { fullReconcile: false }) => {
             if (window.SolarisSyncEngine?.forceBidirectionalSync) {
@@ -7814,7 +8117,7 @@
         );
     });
 
-    const POSHeader = ({ userProfile, activeShop, activeShift, otherOpenShifts = [], skipReceiptModal = true, onToggleSkipReceipt, onOpenSyncModal, onOpenInstallModal, onOpenShiftModal, onOpenHistoryModal, onOpenDailyReportModal, onOpenBankAutoSumModal, onOpenKhqrSimulatorModal, b2cCounts = null, onOpenB2CModal }) => {
+    const POSHeader = ({ userProfile, activeShop, activeShift, otherOpenShifts = [], skipReceiptModal = true, onToggleSkipReceipt, onOpenSyncModal, onOpenInstallModal, onOpenShiftModal, onOpenHistoryModal, onOpenDailyReportModal, onOpenBankAutoSumModal, onOpenKhqrSimulatorModal, onOpenReceiptTemplateModal, b2cCounts = null, onOpenB2CModal }) => {
         const { systemConfig, products } = useData();
         const [syncState, setSyncState] = useState(() => window.SolarisSyncEngine?.getState() || { isOnline: true, isSyncing: false, pendingWrites: 0, queuedRetries: 0, lastCloudSyncMs: 0 });
         const [isFs, setIsFs] = useState(() => !!(document.fullscreenElement || document.webkitFullscreenElement));
@@ -8286,7 +8589,25 @@
                                         </span>
                                     </button>
 
-                                    {/* 5. Customer Display (External Link) */}
+                                    {/* 5. Receipt Template Config. (Admin Only) */}
+                                    {isAdminUser(userProfile) && (
+                                        <button
+                                            type="button"
+                                            onClick={() => { setShowUserMenu(false); typeof onOpenReceiptTemplateModal === 'function' && onOpenReceiptTemplateModal(); }}
+                                            className="w-full px-3 py-2 rounded-xl hover:bg-slate-800 text-slate-200 text-xs font-bold flex items-center justify-between gap-2 transition text-left"
+                                            title="Configure Global & Branch Receipt Templates (Admin Only)"
+                                        >
+                                            <span className="flex items-center gap-2.5 min-w-0">
+                                                <i className="fas fa-receipt text-amber-400 w-4 text-center"></i>
+                                                <span className="truncate">Receipt Template Config.</span>
+                                            </span>
+                                            <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase shrink-0 bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                                                ADMIN
+                                            </span>
+                                        </button>
+                                    )}
+
+                                    {/* 6. Customer Display (External Link) */}
                                     <a
                                         href={customerDisplayUrl}
                                         target="_blank"
@@ -8343,11 +8664,12 @@
                                                         if (isTestingThermal || !window.SolarisThermalPrinter?.printTestPage) return;
                                                         setIsTestingThermal(true);
                                                         try {
-                                                            await window.SolarisThermalPrinter.printTestPage({
-                                                                title: activeShop?.brandingName || activeShop?.name || systemConfig?.appName || 'POS TERMINAL',
-                                                                cashierName: displayName,
-                                                                exchangeRate: Math.max(100, Number(activeShop?.khqrConfig?.exchangeRate) || 4000)
-                                                            });
+                                                            await window.SolarisThermalPrinter.printTestPage(
+                                                                buildThermalShopMeta(activeShop, systemConfig, {
+                                                                    cashierName: displayName,
+                                                                    exchangeRate: Math.max(100, Number(activeShop?.khqrConfig?.exchangeRate) || 4000)
+                                                                })
+                                                            );
                                                         } finally {
                                                             setIsTestingThermal(false);
                                                         }
@@ -8801,14 +9123,29 @@
             }
         }, []);
 
+        const shop = useMemo(
+            () => (saleData?.shopId ? (shops.find(s => s.id === saleData.shopId) || null) : null),
+            [shops, saleData?.shopId]
+        );
+        const tpl = useMemo(
+            () => resolveReceiptTemplate(shop, systemConfig),
+            [shop, systemConfig]
+        );
+        const qrUrl = tpl.qrUrl || '';
+        const receiptQrDataUrl = useMemo(() => {
+            const cleanUrl = String(qrUrl || '').trim();
+            if (!cleanUrl || !window.SolarisKHQREngine?.renderInstantQRDataURL) return '';
+            return window.SolarisKHQREngine.renderInstantQRDataURL(cleanUrl, 220, 4, 'M');
+        }, [qrUrl]);
+
         if (!saleData) return null;
 
-        const shop = shops.find(s => s.id === saleData.shopId) || {};
-        const tpl = systemConfig?.receiptTemplatesByShop?.[saleData.shopId] || {};
-        const shopTitle = tpl.headerTitle || shop.brandingName || shop.name || saleData.shopName || systemConfig?.appName || 'POS Terminal';
-        const shopAddress = tpl.address || shop.address || '';
-        const shopPhone = tpl.phone || shop.phone || '';
-        const footerNote = tpl.footerText || 'Thank you for your purchase!\nNo Refund Policy – All sales are final.';
+        const shopTitle = tpl.headerName || saleData.shopName || systemConfig?.appName || 'POS Terminal';
+        const shopAddress = tpl.shopAddress || '';
+        const shopPhone = tpl.phone || '';
+        const footerNote = tpl.footerText || DEFAULT_RECEIPT_TEMPLATE.footerText;
+        const paperSize = tpl.paperSize || '80mm';
+        const is58mm = paperSize === '58mm';
         const exchangeRate = Math.max(100, Number(saleData.exchangeRate || shop?.khqrConfig?.exchangeRate) || 4000);
         const split = getSalePaymentSplit(saleData);
         const discountAmt = Number(saleData.discount) || 0;
@@ -8822,22 +9159,30 @@
         const handlePrint = () => {
             try {
                 const content = receiptRef.current?.innerHTML || '';
-                const win = window.open('', 'POS_Receipt_Print', 'width=360,height=640');
+                const pageWidth = is58mm ? '58mm' : '80mm';
+                const pageMargin = is58mm ? '2mm' : '4mm';
+                const bodyWidth = is58mm ? '50mm' : '72mm';
+                const bodyPad = is58mm ? '4px' : '8px';
+                const baseFontPx = is58mm ? '10.5px' : '12px';
+                const win = window.open('', 'POS_Receipt_Print', `width=${is58mm ? 300 : 360},height=640`);
                 if (!win) {
                     window.print();
                     return;
                 }
                 win.document.write(`<!DOCTYPE html><html><head><title>Receipt ${saleData.receiptNo || ''}</title><style>
-                    @page { size: 80mm auto; margin: 4mm; }
-                    body { font-family: 'Noto Sans Khmer', ui-monospace, SFMono-Regular, Menlo, monospace; color: #0f172a; margin: 0; padding: 8px; width: 72mm; font-size: 12px; }
+                    @page { size: ${pageWidth} auto; margin: ${pageMargin}; }
+                    body { font-family: 'Noto Sans Khmer', ui-monospace, SFMono-Regular, Menlo, monospace; color: #0f172a; margin: 0; padding: ${bodyPad}; width: ${bodyWidth}; font-size: ${baseFontPx}; }
                     .text-center { text-align: center; } .text-right { text-align: right; }
                     .font-bold, .font-black { font-weight: 700; }
                     .border-dashed { border-style: dashed; border-color: #94a3b8; }
                     .border-t { border-top: 1px dashed #94a3b8; } .border-b { border-bottom: 1px dashed #94a3b8; }
                     .flex { display: flex; justify-content: space-between; gap: 6px; }
                     .my-2 { margin: 8px 0; } .py-2 { padding: 8px 0; } .pt-2 { padding-top: 8px; } .pb-2 { padding-bottom: 8px; }
-                    .text-xs { font-size: 11px; } .text-sm { font-size: 12px; } .text-base { font-size: 14px; } .text-lg { font-size: 16px; }
+                    .text-xs { font-size: ${is58mm ? '10px' : '11px'}; } .text-sm { font-size: ${is58mm ? '11px' : '12px'}; } .text-base { font-size: ${is58mm ? '12.5px' : '14px'}; } .text-lg { font-size: ${is58mm ? '14px' : '16px'}; }
                     .whitespace-pre-line { white-space: pre-line; }
+                    .receipt-qr-wrap { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding-top: 6px; text-align: center; }
+                    .receipt-qr-img { width: ${is58mm ? '76px' : '96px'}; height: ${is58mm ? '76px' : '96px'}; display: block; object-fit: contain; margin: 0 auto; }
+                    .receipt-qr-url { margin-top: 4px; font-size: ${is58mm ? '8px' : '9px'}; color: #475569; word-break: break-all; max-width: 100%; }
                 </style></head><body>${content}</body></html>`);
                 win.document.close();
                 win.focus();
@@ -8858,18 +9203,15 @@
             try {
                 const res = await engine.printReceiptSilent(
                     saleData,
-                    {
-                        title: shopTitle,
-                        address: shopAddress,
-                        phone: shopPhone,
-                        footerText: footerNote,
+                    buildThermalShopMeta(shop, systemConfig, {
+                        fallbackTitle: saleData.shopName,
                         exchangeRate
-                    },
+                    }),
                     { force: true }
                 );
                 if (res && res.ok) {
                     const kb = Math.max(1, Math.round((Number(res.bytesLength) || 0) / 1024));
-                    const mm = engine.settings?.paperWidthMm || 80;
+                    const mm = is58mm ? 58 : 80;
                     setSilentPrintStatus({ ok: true, text: `Sent to Sunmi / RawBT (${mm}mm • ${kb} KB)` });
                 } else {
                     setSilentPrintStatus({ ok: false, text: res?.error || 'Silent print failed. Check RawBT.' });
@@ -8931,11 +9273,19 @@
                             </button>
                         </div>
                     )}
-                    <div ref={receiptRef} className="bg-white text-slate-900 rounded-xl p-4 font-mono text-xs shadow-inner space-y-2.5">
+                    <div
+                        ref={receiptRef}
+                        style={{ backgroundColor: '#ffffff', color: '#0f172a' }}
+                        className={`bg-white text-slate-900 rounded-xl font-mono shadow-inner transition-all ${
+                            is58mm
+                                ? 'w-full max-w-[245px] mx-auto p-3 text-[11px] space-y-2'
+                                : 'w-full p-4 text-xs space-y-2.5'
+                        }`}
+                    >
                         <div className="text-center border-b border-dashed border-slate-300 pb-2.5">
-                            <div className="text-base font-black uppercase tracking-wide">{shopTitle}</div>
-                            {shopAddress && <div className="text-[11px] text-slate-600 mt-0.5">{shopAddress}</div>}
-                            {shopPhone && <div className="text-[11px] text-slate-600">Tel: {shopPhone}</div>}
+                            <div className={`${is58mm ? 'text-sm' : 'text-base'} font-black uppercase tracking-wide`}>{shopTitle}</div>
+                            {shopAddress && <div className={`${is58mm ? 'text-[10px]' : 'text-[11px]'} text-slate-600 mt-0.5 whitespace-pre-line`}>{shopAddress}</div>}
+                            {shopPhone && <div className={`${is58mm ? 'text-[10px]' : 'text-[11px]'} text-slate-600`}>Tel: {shopPhone}</div>}
                             {saleData.status === 'void' && (
                                 <div className="mt-1.5 inline-block px-2 py-0.5 bg-red-100 text-red-700 font-black rounded text-[10px]">
                                     VOIDED RECEIPT
@@ -8957,6 +9307,44 @@
                                 </div>
                             )}
                         </div>
+
+                        {(tpl.showInvoiceNumber || tpl.showDateTime || tpl.showStaffId || tpl.showTerminalName || tpl.showCustomerDetails) && (
+                            <div className={`space-y-0.5 border-b border-dashed border-slate-300 pb-2 ${is58mm ? 'text-[10px]' : 'text-[11px]'}`}>
+                                {tpl.showInvoiceNumber && (
+                                    <div className="flex justify-between gap-2">
+                                        <span className="text-slate-500">Invoice:</span>
+                                        <span className="font-bold">{saleData.receiptNo || 'PAID'}</span>
+                                    </div>
+                                )}
+                                {tpl.showDateTime && (
+                                    <div className="flex justify-between gap-2">
+                                        <span className="text-slate-500">Date:</span>
+                                        <span className="text-right">{safeFormatDateTime(saleData.timestamp || saleData.createdAt, 'Just now')}</span>
+                                    </div>
+                                )}
+                                {tpl.showStaffId && (
+                                    <div className="flex justify-between gap-2">
+                                        <span className="text-slate-500">Staff:</span>
+                                        <span className="truncate">{saleData.cashierName || 'Cashier'}</span>
+                                    </div>
+                                )}
+                                {tpl.showTerminalName && (
+                                    <div className="flex justify-between gap-2">
+                                        <span className="text-slate-500">Terminal:</span>
+                                        <span className="truncate">{saleData.deviceName || 'POS-01'}</span>
+                                    </div>
+                                )}
+                                {tpl.showCustomerDetails && (
+                                    <div className="flex justify-between gap-2">
+                                        <span className="text-slate-500">Customer:</span>
+                                        <span className="truncate">
+                                            {saleData.customerName || 'Walk-in'}
+                                            {saleData.customerPhone ? ` (${saleData.customerPhone})` : ''}
+                                        </span>
+                                    </div>
+                                )}
+                            </div>
+                        )}
 
                         <div className="space-y-1.5 border-b border-dashed border-slate-300 pb-2">
                             {(saleData.items || []).map((item, idx) => (
@@ -9042,6 +9430,19 @@
                         <div className="text-center text-[11px] text-slate-500 border-t border-dashed border-slate-300 pt-2 whitespace-pre-line leading-relaxed">
                             {footerNote}
                         </div>
+
+                        {receiptQrDataUrl && (
+                            <div className="receipt-qr-wrap flex flex-col items-center pt-1.5">
+                                <img
+                                    src={receiptQrDataUrl}
+                                    alt="Receipt QR Code"
+                                    className={`receipt-qr-img ${is58mm ? 'w-20 h-20' : 'w-24 h-24'} object-contain block`}
+                                />
+                                <div className="receipt-qr-url mt-1 text-[9px] text-slate-500 truncate max-w-full">
+                                    {qrUrl}
+                                </div>
+                            </div>
+                        )}
                     </div>
                 </ModalBody>
                 <ModalFooter>
@@ -9067,6 +9468,744 @@
                         Done
                     </button>
                 </ModalFooter>
+            </Modal>
+        );
+    };
+
+    // --- PHASE 2: Receipt Template Configuration Modal (Editor + Live Thermal Preview) ---
+    const ReceiptTemplateConfigModal = ({ show, onClose, userProfile, activeShop }) => {
+        const { shops, systemConfig, devices, currentDeviceId } = useData();
+        const [selectedShopId, setSelectedShopId] = useState('All');
+        const [form, setForm] = useState(() => ({ ...DEFAULT_RECEIPT_TEMPLATE }));
+        const [previewPayMode, setPreviewPayMode] = useState('cash'); // 'cash' | 'bank'
+        const [saving, setSaving] = useState(false);
+        const [feedback, setFeedback] = useState(null); // { type: 'success' | 'error', text: string }
+        const feedbackTimerRef = useRef(null);
+
+        const sortedShops = useMemo(
+            () => [...(shops || [])].sort((a, b) => String(a?.name || '').localeCompare(String(b?.name || ''))),
+            [shops]
+        );
+
+        const selectedShopObj = useMemo(
+            () => (selectedShopId === 'All' ? null : (sortedShops.find(s => s.id === selectedShopId) || null)),
+            [selectedShopId, sortedShops]
+        );
+
+        const activeDeviceName = useMemo(() => {
+            const dev = (devices || []).find(d => d.id === currentDeviceId);
+            return dev?.name || 'POS-01';
+        }, [devices, currentDeviceId]);
+
+        const buildFormForScope = useCallback((scopeId) => {
+            const targetShop = scopeId === 'All'
+                ? null
+                : ((shops || []).find(s => s.id === scopeId) || null);
+            const resolved = resolveReceiptTemplate(targetShop, systemConfig);
+            return {
+                paperSize: resolved.paperSize,
+                headerName: resolved.headerName,
+                shopAddress: resolved.shopAddress,
+                phone: resolved.phone,
+                showStaffId: resolved.showStaffId,
+                showTerminalName: resolved.showTerminalName,
+                showInvoiceNumber: resolved.showInvoiceNumber,
+                showCustomerDetails: resolved.showCustomerDetails,
+                showDateTime: resolved.showDateTime,
+                footerText: resolved.footerText,
+                qrUrl: resolved.qrUrl,
+                qrCaption: resolved.qrCaption
+            };
+        }, [shops, systemConfig]);
+
+        // Initialize scope to activeShop (or Global) when modal opens
+        useEffect(() => {
+            if (!show) return;
+            const initialScope = activeShop?.id ? activeShop.id : 'All';
+            setSelectedShopId(initialScope);
+            setForm(buildFormForScope(initialScope));
+            setFeedback(null);
+        }, [show, activeShop?.id]);
+
+        // Re-hydrate form when user switches scope (Global <-> specific branch)
+        const handleScopeChange = (nextScopeId) => {
+            setSelectedShopId(nextScopeId);
+            setForm(buildFormForScope(nextScopeId));
+            setFeedback(null);
+        };
+
+        useEffect(() => () => {
+            if (feedbackTimerRef.current) {
+                clearTimeout(feedbackTimerRef.current);
+                feedbackTimerRef.current = null;
+            }
+        }, []);
+
+        const showInlineFeedback = useCallback((type, text) => {
+            setFeedback({ type, text });
+            if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+            feedbackTimerRef.current = setTimeout(() => {
+                feedbackTimerRef.current = null;
+                setFeedback(null);
+            }, 4500);
+        }, []);
+
+        const updateField = (key, value) => {
+            setForm(prev => ({ ...prev, [key]: value }));
+        };
+
+        const handleCopyGlobalToBranch = () => {
+            const globalVals = buildFormForScope('All');
+            setForm(prev => ({
+                ...prev,
+                ...globalVals,
+                headerName: globalVals.headerName || selectedShopObj?.brandingName || selectedShopObj?.name || prev.headerName,
+                shopAddress: globalVals.shopAddress || selectedShopObj?.address || selectedShopObj?.location || prev.shopAddress,
+                phone: globalVals.phone || selectedShopObj?.phone || prev.phone
+            }));
+            showInlineFeedback('success', 'Loaded Global template values into editor. Tap Save Template to apply.');
+        };
+
+        const handleSaveTemplate = async (e) => {
+            if (e && typeof e.preventDefault === 'function') e.preventDefault();
+            if (saving) return;
+            setSaving(true);
+            setFeedback(null);
+
+            try {
+                const nowIso = new Date().toISOString();
+                const cleanHeader = String(form.headerName || '').trim();
+                const cleanAddress = String(form.shopAddress || '').trim();
+                const cleanPhone = String(form.phone || '').trim();
+                const cleanFooter = String(form.footerText || '').trim();
+                const cleanQrUrl = String(form.qrUrl || '').trim();
+                const cleanQrCaption = String(form.qrCaption || '').trim();
+
+                const templatePayload = {
+                    paperSize: normalizeReceiptPaperSize(form.paperSize),
+                    headerName: cleanHeader,
+                    headerTitle: cleanHeader,
+                    shopAddress: cleanAddress,
+                    address: cleanAddress,
+                    phone: cleanPhone,
+                    showStaffId: Boolean(form.showStaffId),
+                    showTerminalName: Boolean(form.showTerminalName),
+                    showInvoiceNumber: Boolean(form.showInvoiceNumber),
+                    showCustomerDetails: Boolean(form.showCustomerDetails),
+                    showDateTime: Boolean(form.showDateTime),
+                    footerText: cleanFooter,
+                    qrUrl: cleanQrUrl,
+                    qrCaption: cleanQrCaption,
+                    updatedAt: nowIso,
+                    updatedBy: userProfile?.name || userProfile?.email || 'Admin',
+                    updatedByUid: userProfile?.uid || ''
+                };
+
+                if (selectedShopId === 'All') {
+                    await window.SolarisSyncEngine.trackWrite('Save Global Receipt Template', () =>
+                        db.collection('system').doc('config').set({
+                            receiptTemplate: templatePayload,
+                            updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                        }, { merge: true })
+                    );
+                    showInlineFeedback('success', 'Global receipt template saved and synced with Back Office.');
+                } else {
+                    const batch = db.batch();
+                    batch.set(db.collection('system').doc('config'), {
+                        receiptTemplatesByShop: {
+                            [selectedShopId]: templatePayload
+                        },
+                        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                    }, { merge: true });
+
+                    batch.set(db.collection('shops').doc(selectedShopId), {
+                        receiptTemplate: templatePayload,
+                        ...(cleanHeader ? { brandingName: cleanHeader } : {}),
+                        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                    }, { merge: true });
+
+                    await window.SolarisSyncEngine.trackWrite(
+                        `Save Receipt Template (${selectedShopObj?.name || selectedShopId})`,
+                        () => batch.commit()
+                    );
+                    showInlineFeedback('success', `Saved branch override for ${selectedShopObj?.name || 'selected shop'} and synced with Back Office.`);
+                }
+            } catch (err) {
+                console.error('[ReceiptTemplateConfigModal] Save failed:', err);
+                showInlineFeedback('error', err?.message || 'Failed to save receipt template. Please check connection and permissions.');
+            } finally {
+                setSaving(false);
+            }
+        };
+
+        const previewQrDataUrl = useMemo(() => {
+            const url = String(form.qrUrl || '').trim();
+            if (!url || !window.SolarisKHQREngine?.renderInstantQRDataURL) return '';
+            return window.SolarisKHQREngine.renderInstantQRDataURL(url, 220, 4, 'M');
+        }, [form.qrUrl]);
+
+        const previewNowStr = useMemo(() => safeFormatDateTime(Date.now()), [show, previewPayMode]);
+        const is58mm = form.paperSize === '58mm';
+        const previewWidthPx = is58mm ? 245 : 315;
+        const sampleExchangeRate = Math.max(100, Number(selectedShopObj?.khqrConfig?.exchangeRate || activeShop?.khqrConfig?.exchangeRate) || 4000);
+        const sampleSubtotal = 38000;
+        const sampleGrandTotal = 38000;
+        const hasBranchOverride = useMemo(
+            () => hasShopReceiptOverride(selectedShopObj, systemConfig),
+            [selectedShopObj, systemConfig]
+        );
+
+        const dynamicFieldToggles = [
+            { key: 'showInvoiceNumber', label: 'Invoice Number', icon: 'fa-hashtag', desc: 'Print receipt / invoice number' },
+            { key: 'showDateTime', label: 'Date & Time', icon: 'fa-clock', desc: 'Print transaction timestamp' },
+            { key: 'showStaffId', label: 'Cashier / Staff', icon: 'fa-user-tag', desc: 'Print cashier name on slip' },
+            { key: 'showTerminalName', label: 'Terminal Name', icon: 'fa-desktop', desc: 'Print POS terminal / device ID' },
+            { key: 'showCustomerDetails', label: 'Customer Details', icon: 'fa-address-card', desc: 'Print customer name & phone' }
+        ];
+
+        if (!show) return null;
+
+        return (
+            <Modal show={show} onClose={onClose} maxWidth="max-w-5xl" zIndexClass="z-[235]">
+                <ModalHeader title="Receipt Template Config." onClose={onClose} />
+                <form onSubmit={handleSaveTemplate} className="flex flex-col flex-1 min-h-0">
+                    <ModalBody>
+                        {feedback && (
+                            <div className={`mb-4 px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-between gap-2 animate-fade-in-up ${
+                                feedback.type === 'error'
+                                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                                    : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                            }`}>
+                                <span className="flex items-center gap-2 min-w-0">
+                                    <i className={`fas ${feedback.type === 'error' ? 'fa-exclamation-triangle text-rose-400' : 'fa-check-circle text-emerald-400'} shrink-0`}></i>
+                                    <span className="break-words">{feedback.text}</span>
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => setFeedback(null)}
+                                    className="text-slate-400 hover:text-white shrink-0"
+                                    aria-label="Dismiss notification"
+                                >
+                                    <i className="fas fa-times text-[10px]"></i>
+                                </button>
+                            </div>
+                        )}
+
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                            {/* LEFT COLUMN: Configuration Form Controls */}
+                            <div className="lg:col-span-7 space-y-4">
+                                {/* 1. Branch Scope Selector */}
+                                <div className="bg-slate-900/75 border border-slate-700 rounded-2xl p-3.5 space-y-2.5">
+                                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                                        <label htmlFor="receipt-tpl-scope" className="text-xs font-black uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                                            <i className="fas fa-store text-blue-400"></i>
+                                            <span>Template Scope</span>
+                                        </label>
+                                        <div className="flex items-center gap-1.5">
+                                            {selectedShopId === 'All' ? (
+                                                <span className="px-2 py-0.5 rounded-md bg-blue-500/15 border border-blue-500/35 text-blue-300 text-[10px] font-black uppercase">
+                                                    Global Default
+                                                </span>
+                                            ) : (
+                                                <>
+                                                    <span className={`px-2 py-0.5 rounded-md border text-[10px] font-black uppercase ${
+                                                        hasBranchOverride
+                                                            ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                                            : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                                                    }`}>
+                                                        {hasBranchOverride ? 'Branch Override Active' : 'Inheriting Global'}
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        onClick={handleCopyGlobalToBranch}
+                                                        className="px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-600 text-[10px] font-bold transition"
+                                                        title="Load Global template settings into this branch form"
+                                                    >
+                                                        Load Global
+                                                    </button>
+                                                </>
+                                            )}
+                                        </div>
+                                    </div>
+                                    <div className="relative">
+                                        <select
+                                            id="receipt-tpl-scope"
+                                            value={selectedShopId}
+                                            onChange={(e) => handleScopeChange(e.target.value)}
+                                            className="w-full bg-slate-800 text-white font-bold pl-3.5 pr-9 py-2.5 rounded-xl border border-slate-600 focus:border-blue-500 outline-none text-xs sm:text-sm cursor-pointer appearance-none"
+                                        >
+                                            <option value="All">Global Template (Default — All Branches)</option>
+                                            {sortedShops.map(s => {
+                                                const hasOv = hasShopReceiptOverride(s, systemConfig);
+                                                return (
+                                                    <option key={s.id} value={s.id}>
+                                                        {s.name}{s.id === activeShop?.id ? ' (Current Terminal)' : ''}{hasOv ? ' ★' : ''}
+                                                    </option>
+                                                );
+                                            })}
+                                        </select>
+                                        <i className="fas fa-chevron-down text-[10px] text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+                                    </div>
+                                    <p className="text-[11px] text-slate-400">
+                                        {selectedShopId === 'All'
+                                            ? 'Applies as the default receipt layout across all branches unless overridden.'
+                                            : `Overrides the Global template specifically for ${selectedShopObj?.name || 'this branch'} and syncs directly to Back Office.`}
+                                    </p>
+                                </div>
+
+                                {/* 2. Thermal Paper Size Toggle */}
+                                <div className="bg-slate-900/75 border border-slate-700 rounded-2xl p-3.5 space-y-2.5">
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="text-xs font-black uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                                            <i className="fas fa-scroll text-amber-400"></i>
+                                            <span>Thermal Paper Width</span>
+                                        </span>
+                                        <span className="text-[10.5px] font-mono text-slate-400">
+                                            {is58mm ? '384 dots (57/58mm)' : '576 dots (80mm)'}
+                                        </span>
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-2">
+                                        {[
+                                            { id: '80mm', title: '80mm Width', sub: 'Standard Counter Thermal' },
+                                            { id: '58mm', title: '57mm / 58mm Width', sub: 'Compact Handheld / Sunmi' }
+                                        ].map(opt => {
+                                            const active = form.paperSize === opt.id;
+                                            return (
+                                                <button
+                                                    key={opt.id}
+                                                    type="button"
+                                                    onClick={() => updateField('paperSize', opt.id)}
+                                                    className={`p-2.5 rounded-xl border text-left transition ${
+                                                        active
+                                                            ? 'bg-blue-600/20 border-blue-400 text-white shadow'
+                                                            : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:bg-slate-800'
+                                                    }`}
+                                                >
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <span className="text-xs font-black">{opt.title}</span>
+                                                        <span className={`w-4 h-4 rounded-full border flex items-center justify-center text-[9px] ${
+                                                            active ? 'bg-blue-500 border-blue-300 text-white' : 'border-slate-500 text-transparent'
+                                                        }`}>
+                                                            <i className="fas fa-check"></i>
+                                                        </span>
+                                                    </div>
+                                                    <div className="text-[10px] text-slate-400 mt-0.5">{opt.sub}</div>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+
+                                {/* 3. Header Branding, Address & Phone */}
+                                <div className="bg-slate-900/75 border border-slate-700 rounded-2xl p-3.5 space-y-3">
+                                    <div className="text-xs font-black uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                                        <i className="fas fa-heading text-emerald-400"></i>
+                                        <span>Header Branding &amp; Location</span>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                        <div>
+                                            <label className="block text-[11px] font-bold text-slate-300 mb-1">Branding / Header Name</label>
+                                            <input
+                                                type="text"
+                                                value={form.headerName}
+                                                onChange={(e) => updateField('headerName', e.target.value)}
+                                                placeholder="e.g. Solaris Coffee — Main Branch"
+                                                className="w-full bg-slate-800 text-white px-3 py-2 rounded-xl border border-slate-600 focus:border-blue-500 outline-none text-xs sm:text-sm font-bold"
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="block text-[11px] font-bold text-slate-300 mb-1">Contact Phone (Optional)</label>
+                                            <input
+                                                type="text"
+                                                value={form.phone}
+                                                onChange={(e) => updateField('phone', e.target.value)}
+                                                placeholder="e.g. 012 345 678"
+                                                className="w-full bg-slate-800 text-white px-3 py-2 rounded-xl border border-slate-600 focus:border-blue-500 outline-none text-xs sm:text-sm font-mono"
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-[11px] font-bold text-slate-300 mb-1">Shop Location / Address</label>
+                                        <textarea
+                                            rows={2}
+                                            value={form.shopAddress}
+                                            onChange={(e) => updateField('shopAddress', e.target.value)}
+                                            placeholder="Street address, city, or branch location..."
+                                            className="w-full bg-slate-800 text-white px-3 py-2 rounded-xl border border-slate-600 focus:border-blue-500 outline-none text-xs resize-none"
+                                        />
+                                    </div>
+                                </div>
+
+                                {/* 4. 5 Dynamic Receipt Field Switches */}
+                                <div className="bg-slate-900/75 border border-slate-700 rounded-2xl p-3.5 space-y-2.5">
+                                    <div className="text-xs font-black uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                                        <i className="fas fa-sliders-h text-indigo-400"></i>
+                                        <span>Dynamic Receipt Fields</span>
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                        {dynamicFieldToggles.map(item => {
+                                            const checked = Boolean(form[item.key]);
+                                            return (
+                                                <button
+                                                    key={item.key}
+                                                    type="button"
+                                                    role="switch"
+                                                    aria-checked={checked}
+                                                    onClick={() => updateField(item.key, !checked)}
+                                                    className={`px-3 py-2 rounded-xl border text-left flex items-center justify-between gap-2 transition ${
+                                                        checked
+                                                            ? 'bg-emerald-500/10 border-emerald-500/40 text-white'
+                                                            : 'bg-slate-800/70 border-slate-700 text-slate-400 hover:text-slate-200'
+                                                    }`}
+                                                >
+                                                    <div className="flex items-center gap-2 min-w-0">
+                                                        <i className={`fas ${item.icon} text-xs w-4 text-center shrink-0 ${checked ? 'text-emerald-400' : 'text-slate-500'}`}></i>
+                                                        <div className="min-w-0">
+                                                            <div className="text-xs font-bold truncate">{item.label}</div>
+                                                            <div className="text-[10px] text-slate-400 truncate">{item.desc}</div>
+                                                        </div>
+                                                    </div>
+                                                    <span className={`px-2 py-0.5 rounded-md text-[10px] font-black border shrink-0 ${
+                                                        checked
+                                                            ? 'bg-emerald-600 text-white border-emerald-400'
+                                                            : 'bg-slate-900 text-slate-400 border-slate-700'
+                                                    }`}>
+                                                        {checked ? 'ON' : 'OFF'}
+                                                    </span>
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+
+                                {/* 5. Footer Text & QR Web Address */}
+                                <div className="bg-slate-900/75 border border-slate-700 rounded-2xl p-3.5 space-y-3">
+                                    <div className="text-xs font-black uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                                        <i className="fas fa-qrcode text-sky-400"></i>
+                                        <span>Footer Message &amp; QR Code</span>
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-[11px] font-bold text-slate-300 mb-1">Footer Text</label>
+                                        <textarea
+                                            rows={3}
+                                            value={form.footerText}
+                                            onChange={(e) => updateField('footerText', e.target.value)}
+                                            placeholder="Thank you for your purchase!&#10;No Refund Policy – All sales are final."
+                                            className="w-full bg-slate-800 text-white px-3 py-2 rounded-xl border border-slate-600 focus:border-blue-500 outline-none text-xs resize-none"
+                                        />
+                                    </div>
+
+                                    <div>
+                                        <div className="flex items-center justify-between mb-1">
+                                            <label className="text-[11px] font-bold text-slate-300">Hosting Web Address (Bottom QR Code)</label>
+                                            {form.qrUrl && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => updateField('qrUrl', '')}
+                                                    className="text-[10px] font-bold text-rose-400 hover:underline"
+                                                >
+                                                    Clear QR
+                                                </button>
+                                            )}
+                                        </div>
+                                        <input
+                                            type="url"
+                                            value={form.qrUrl}
+                                            onChange={(e) => updateField('qrUrl', e.target.value)}
+                                            placeholder="https://your-shop-menu-or-website.com"
+                                            className="w-full bg-slate-800 text-sky-300 px-3 py-2 rounded-xl border border-slate-600 focus:border-sky-500 outline-none text-xs font-mono"
+                                        />
+                                        <p className="text-[10px] text-slate-400 mt-1">
+                                            Leave empty to hide the bottom QR code on printed receipts.
+                                        </p>
+                                    </div>
+
+                                    <div>
+                                        <div className="flex items-center justify-between mb-1">
+                                            <label className="text-[11px] font-bold text-slate-300">Text Under QR Code (Optional)</label>
+                                            {form.qrCaption && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => updateField('qrCaption', '')}
+                                                    className="text-[10px] font-bold text-rose-400 hover:underline"
+                                                >
+                                                    Clear Text
+                                                </button>
+                                            )}
+                                        </div>
+                                        <textarea
+                                            rows={2}
+                                            value={form.qrCaption}
+                                            onChange={(e) => updateField('qrCaption', e.target.value)}
+                                            placeholder="e.g. Scan to view our menu & promotions!"
+                                            className="w-full bg-slate-800 text-white px-3 py-2 rounded-xl border border-slate-600 focus:border-sky-500 outline-none text-xs resize-none"
+                                        />
+                                        <p className="text-[10px] text-slate-400 mt-1">
+                                            Custom words printed below the QR code. Leave empty to show only the QR code.
+                                        </p>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* RIGHT COLUMN: Live Thermal Receipt Preview (Sawtooth White Paper) */}
+                            <div className="lg:col-span-5 flex flex-col items-center space-y-3 lg:sticky lg:top-0">
+                                <div className="w-full bg-slate-900/80 border border-slate-700 rounded-2xl p-3 flex items-center justify-between gap-2 flex-wrap">
+                                    <div className="flex items-center gap-2">
+                                        <i className="fas fa-eye text-emerald-400 text-xs"></i>
+                                        <span className="text-xs font-black uppercase tracking-wider text-white">Live Preview</span>
+                                        <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-mono font-bold text-slate-300">
+                                            {form.paperSize}
+                                        </span>
+                                    </div>
+                                    <div className="inline-flex items-center bg-slate-950/80 p-0.5 rounded-xl border border-slate-700 gap-1">
+                                        <button
+                                            type="button"
+                                            onClick={() => setPreviewPayMode('cash')}
+                                            className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold transition ${
+                                                previewPayMode === 'cash'
+                                                    ? 'bg-emerald-600 text-white shadow'
+                                                    : 'text-slate-400 hover:text-white'
+                                            }`}
+                                        >
+                                            Cash
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setPreviewPayMode('bank')}
+                                            className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold transition ${
+                                                previewPayMode === 'bank'
+                                                    ? 'bg-sky-600 text-white shadow'
+                                                    : 'text-slate-400 hover:text-white'
+                                            }`}
+                                        >
+                                            Bank
+                                        </button>
+                                    </div>
+                                </div>
+
+                                {/* Thermal Paper Stage (Always crisp white bg + black ink in both Dark & Daylight themes) */}
+                                <div
+                                    data-thermal-stage="true"
+                                    className="w-full rounded-2xl bg-slate-950/75 border border-slate-800 p-4 sm:p-5 flex justify-center overflow-x-auto"
+                                >
+                                    <div
+                                        style={{ width: `${previewWidthPx}px`, maxWidth: '100%' }}
+                                        className="shrink-0 transition-all duration-200 drop-shadow-[0_12px_28px_rgba(0,0,0,0.45)]"
+                                    >
+                                        {/* Top Sawtooth Paper Edge */}
+                                        <div
+                                            aria-hidden="true"
+                                            style={{
+                                                height: '8px',
+                                                width: '100%',
+                                                backgroundImage: 'linear-gradient(135deg, transparent 50%, #ffffff 50%), linear-gradient(225deg, transparent 50%, #ffffff 50%)',
+                                                backgroundPosition: 'top left',
+                                                backgroundSize: '12px 8px',
+                                                backgroundRepeat: 'repeat-x'
+                                            }}
+                                        ></div>
+
+                                        {/* Crisp White Thermal Slip Body */}
+                                        <div
+                                            style={{
+                                                backgroundColor: '#ffffff',
+                                                color: '#000000',
+                                                fontFamily: "'Noto Sans Khmer', ui-monospace, SFMono-Regular, Menlo, monospace"
+                                            }}
+                                            className={`${is58mm ? 'px-3 py-3 text-[10px]' : 'px-4 py-3.5 text-[11px]'} space-y-2 leading-snug`}
+                                        >
+                                            {/* Header */}
+                                            <div className="text-center pb-2" style={{ borderBottom: '1px dashed #94a3b8' }}>
+                                                <div className={`${is58mm ? 'text-[13px]' : 'text-[15px]'} font-black uppercase tracking-wide break-words`} style={{ color: '#000000' }}>
+                                                    {form.headerName.trim() || selectedShopObj?.name || systemConfig?.appName || 'POS TERMINAL'}
+                                                </div>
+                                                {form.shopAddress.trim() && (
+                                                    <div className="mt-0.5 whitespace-pre-line break-words" style={{ color: '#334155', fontSize: is58mm ? '9.5px' : '10.5px' }}>
+                                                        {form.shopAddress.trim()}
+                                                    </div>
+                                                )}
+                                                {form.phone.trim() && (
+                                                    <div className="mt-0.5" style={{ color: '#334155', fontSize: is58mm ? '9.5px' : '10.5px' }}>
+                                                        Tel: {form.phone.trim()}
+                                                    </div>
+                                                )}
+                                            </div>
+
+                                            {/* Dynamic Meta Rows */}
+                                            {(form.showInvoiceNumber || form.showDateTime || form.showStaffId || form.showTerminalName || form.showCustomerDetails) && (
+                                                <div className="space-y-0.5 pb-2" style={{ borderBottom: '1px dashed #94a3b8', fontSize: is58mm ? '9.5px' : '10.5px' }}>
+                                                    {form.showInvoiceNumber && (
+                                                        <div className="flex justify-between gap-2">
+                                                            <span style={{ color: '#475569' }}>Invoice:</span>
+                                                            <span className="font-bold">POS-000000128</span>
+                                                        </div>
+                                                    )}
+                                                    {form.showDateTime && (
+                                                        <div className="flex justify-between gap-2">
+                                                            <span style={{ color: '#475569' }}>Date:</span>
+                                                            <span className="text-right">{previewNowStr}</span>
+                                                        </div>
+                                                    )}
+                                                    {form.showStaffId && (
+                                                        <div className="flex justify-between gap-2">
+                                                            <span style={{ color: '#475569' }}>Staff:</span>
+                                                            <span className="truncate">{userProfile?.name || 'Admin Cashier'}</span>
+                                                        </div>
+                                                    )}
+                                                    {form.showTerminalName && (
+                                                        <div className="flex justify-between gap-2">
+                                                            <span style={{ color: '#475569' }}>Terminal:</span>
+                                                            <span>{activeDeviceName}</span>
+                                                        </div>
+                                                    )}
+                                                    {form.showCustomerDetails && (
+                                                        <div className="flex justify-between gap-2">
+                                                            <span style={{ color: '#475569' }}>Customer:</span>
+                                                            <span className="truncate">Sokha (012 345 678)</span>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
+
+                                            {/* Sample Items */}
+                                            <div className="space-y-1.5 pb-2" style={{ borderBottom: '1px dashed #94a3b8' }}>
+                                                <div className="flex justify-between font-bold" style={{ color: '#334155', fontSize: is58mm ? '9px' : '10px' }}>
+                                                    <span>ITEM</span>
+                                                    <span>AMOUNT</span>
+                                                </div>
+                                                <div>
+                                                    <div className="flex justify-between gap-2 font-bold">
+                                                        <span className="truncate">Iced Latte (L)</span>
+                                                        <span className="shrink-0">៛24,000</span>
+                                                    </div>
+                                                    <div style={{ color: '#64748b', fontSize: is58mm ? '9px' : '10px' }}>2 × ៛12,000</div>
+                                                </div>
+                                                <div>
+                                                    <div className="flex justify-between gap-2 font-bold">
+                                                        <span className="truncate">Butter Croissant</span>
+                                                        <span className="shrink-0">៛14,000</span>
+                                                    </div>
+                                                    <div style={{ color: '#64748b', fontSize: is58mm ? '9px' : '10px' }}>1 × ៛14,000</div>
+                                                </div>
+                                            </div>
+
+                                            {/* Totals */}
+                                            <div className="space-y-0.5 pb-2" style={{ borderBottom: '1px dashed #94a3b8' }}>
+                                                <div className="flex justify-between">
+                                                    <span>Subtotal:</span>
+                                                    <span>៛{khrFormatter.format(sampleSubtotal)}</span>
+                                                </div>
+                                                <div className={`flex justify-between font-black pt-1 ${is58mm ? 'text-[12px]' : 'text-[13px]'}`}>
+                                                    <span>TOTAL:</span>
+                                                    <span>៛{khrFormatter.format(sampleGrandTotal)}</span>
+                                                </div>
+                                                <div className="flex justify-between" style={{ color: '#475569', fontSize: is58mm ? '9px' : '10px' }}>
+                                                    <span>USD Equiv ($1=៛{khrFormatter.format(sampleExchangeRate)}):</span>
+                                                    <span>${(sampleGrandTotal / sampleExchangeRate).toFixed(2)}</span>
+                                                </div>
+                                            </div>
+
+                                            {/* Payment Section (Cash vs Bank) */}
+                                            <div className="space-y-0.5 pb-2" style={{ borderBottom: '1px dashed #94a3b8', fontSize: is58mm ? '9.5px' : '10.5px' }}>
+                                                {previewPayMode === 'cash' ? (
+                                                    <>
+                                                        <div className="flex justify-between">
+                                                            <span>Payment:</span>
+                                                            <strong>Cash</strong>
+                                                        </div>
+                                                        <div className="flex justify-between">
+                                                            <span>Tendered:</span>
+                                                            <span>៛50,000</span>
+                                                        </div>
+                                                        <div className="flex justify-between font-bold">
+                                                            <span>Change:</span>
+                                                            <span>៛12,000</span>
+                                                        </div>
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <div className="flex justify-between">
+                                                            <span>Payment:</span>
+                                                            <strong>KHQR (ABA)</strong>
+                                                        </div>
+                                                        <div className="flex justify-between font-bold">
+                                                            <span>ABA APV:</span>
+                                                            <span>849201</span>
+                                                        </div>
+                                                        <div className="flex justify-between">
+                                                            <span>Status:</span>
+                                                            <strong>PAID (Verified)</strong>
+                                                        </div>
+                                                    </>
+                                                )}
+                                            </div>
+
+                                            {/* Footer & Optional QR Code */}
+                                            <div className="text-center space-y-2 pt-0.5">
+                                                {form.footerText.trim() && (
+                                                    <div className="whitespace-pre-line break-words leading-relaxed" style={{ color: '#334155', fontSize: is58mm ? '9.5px' : '10.5px' }}>
+                                                        {form.footerText.trim()}
+                                                    </div>
+                                                )}
+                                                {previewQrDataUrl && (
+                                                    <div className="flex flex-col items-center pt-1">
+                                                        <img
+                                                            src={previewQrDataUrl}
+                                                            alt="Receipt QR Preview"
+                                                            className={`${is58mm ? 'w-20 h-20' : 'w-24 h-24'} object-contain block`}
+                                                        />
+                                                        {form.qrCaption.trim() && (
+                                                            <div
+                                                                className="mt-1 whitespace-pre-line break-words text-center max-w-full leading-snug"
+                                                                style={{ color: '#334155', fontSize: is58mm ? '9px' : '10px' }}
+                                                            >
+                                                                {form.qrCaption.trim()}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        {/* Bottom Sawtooth Paper Edge */}
+                                        <div
+                                            aria-hidden="true"
+                                            style={{
+                                                height: '8px',
+                                                width: '100%',
+                                                backgroundImage: 'linear-gradient(45deg, transparent 50%, #ffffff 50%), linear-gradient(315deg, transparent 50%, #ffffff 50%)',
+                                                backgroundPosition: 'bottom left',
+                                                backgroundSize: '12px 8px',
+                                                backgroundRepeat: 'repeat-x'
+                                            }}
+                                        ></div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </ModalBody>
+
+                    <ModalFooter>
+                        <button
+                            type="button"
+                            onClick={onClose}
+                            className="px-4 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-slate-200 font-bold text-xs transition"
+                        >
+                            Close
+                        </button>
+                        <button
+                            type="submit"
+                            disabled={saving}
+                            className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-black text-xs flex items-center gap-1.5 shadow-lg shadow-blue-900/30 transition"
+                        >
+                            {saving ? <div className="loader w-3.5 h-3.5"></div> : <i className="fas fa-save"></i>}
+                            <span>{saving ? 'Saving...' : (selectedShopId === 'All' ? 'Save Global Template' : 'Save Branch Override')}</span>
+                        </button>
+                    </ModalFooter>
+                </form>
             </Modal>
         );
     };
@@ -17201,7 +18340,7 @@
     // ========================================================================
     // 10. STANDALONE POS TERMINAL WORKSPACE
     // ========================================================================
-    const POSTerminal = ({ userProfile, profileReady = true, activeShopId, setActiveShopId, activeShift, setActiveShift, otherOpenShifts = [], onPeerShiftClosed, isVirtualKeyboardEnabled, setIsVirtualKeyboardEnabled, showShiftModal, setShowShiftModal, showHistoryModal, setShowHistoryModal, showDailyReportModal, setShowDailyReportModal, showBankAutoSumModal, setShowBankAutoSumModal, showKhqrSimulatorModal, setShowKhqrSimulatorModal, showSyncModal = false, showB2CModal = false, skipReceiptModal = true, b2cCounts = null, onOpenB2CModal = null }) => {
+    const POSTerminal = ({ userProfile, profileReady = true, activeShopId, setActiveShopId, activeShift, setActiveShift, otherOpenShifts = [], onPeerShiftClosed, isVirtualKeyboardEnabled, setIsVirtualKeyboardEnabled, showShiftModal, setShowShiftModal, showHistoryModal, setShowHistoryModal, showDailyReportModal, setShowDailyReportModal, showBankAutoSumModal, setShowBankAutoSumModal, showKhqrSimulatorModal, setShowKhqrSimulatorModal, showReceiptTemplateModal = false, showSyncModal = false, showB2CModal = false, skipReceiptModal = true, b2cCounts = null, onOpenB2CModal = null }) => {
         const { products, catalogStatus, vendors, shops, devices, customers, loyaltyRules, systemConfig, currentDeviceId, forceLiveSync, authUid } = useData();
         const [searchTerm, setSearchTerm] = useState('');
         const [selectedVendor, setSelectedVendor] = useState('All');
@@ -17371,6 +18510,7 @@
             (showDailyReportModal && canViewDailySalesSummary) ||
             (showBankAutoSumModal && canOpenBankAutoSum) ||
             showKhqrSimulatorModal ||
+            showReceiptTemplateModal ||
             showQuickGroupModal ||
             showSyncModal ||
             showB2CModal
@@ -18701,14 +19841,12 @@
 
                 // Phase 3: Automatic Background Silent Thermal Print (Sunmi / RawBT) when Auto-Print is ON
                 if (window.SolarisThermalPrinter?.settings?.enabled && window.SolarisThermalPrinter?.settings?.autoPrintOnSale) {
-                    const tpl = systemConfig?.receiptTemplatesByShop?.[activeShop.id] || {};
-                    window.SolarisThermalPrinter.printReceiptSilent(saleObj, {
-                        title: tpl.headerTitle || activeShop.brandingName || activeShop.name || systemConfig?.appName || 'POS Terminal',
-                        address: tpl.address || activeShop.address || '',
-                        phone: tpl.phone || activeShop.phone || '',
-                        footerText: tpl.footerText || 'Thank you for your purchase!\nNo Refund Policy – All sales are final.',
-                        exchangeRate: paymentDetails.exchangeRate || exchangeRate
-                    }).catch(() => {});
+                    window.SolarisThermalPrinter.printReceiptSilent(
+                        saleObj,
+                        buildThermalShopMeta(activeShop, systemConfig, {
+                            exchangeRate: paymentDetails.exchangeRate || exchangeRate
+                        })
+                    ).catch(() => {});
                 }
 
                 if (isAbaVerified || ((paymentDetails.method === 'KHQR' || isSplitSale) && paymentDetails.apvRef)) {
@@ -22344,6 +23482,7 @@
         const [showDailyReportModal, setShowDailyReportModal] = useState(false);
         const [showBankAutoSumModal, setShowBankAutoSumModal] = useState(false);
         const [showKhqrSimulatorModal, setShowKhqrSimulatorModal] = useState(false);
+        const [showReceiptTemplateModal, setShowReceiptTemplateModal] = useState(false);
         const [showB2CModal, setShowB2CModal] = useState(false);
         const [b2cBusyActionId, setB2cBusyActionId] = useState('');
         const [b2cActionFeedback, setB2cActionFeedback] = useState(null);
@@ -23372,6 +24511,12 @@
                         onClose={() => setB2cReceiptSale(null)}
                     />
                 )}
+                <ReceiptTemplateConfigModal
+                    show={showReceiptTemplateModal && isAdminUser(userProfile)}
+                    onClose={() => setShowReceiptTemplateModal(false)}
+                    userProfile={userProfile}
+                    activeShop={activeShop}
+                />
                 <POSHeader
                     userProfile={userProfile}
                     activeShop={activeShop}
@@ -23390,6 +24535,11 @@
                     }}
                     onOpenBankAutoSumModal={() => setShowBankAutoSumModal(true)}
                     onOpenKhqrSimulatorModal={() => setShowKhqrSimulatorModal(true)}
+                    onOpenReceiptTemplateModal={() => {
+                        if (isAdminUser(userProfile)) {
+                            setShowReceiptTemplateModal(true);
+                        }
+                    }}
                     b2cCounts={b2cQueue.counts}
                     onOpenB2CModal={() => {
                         setB2cIncomingToast(null);
@@ -23420,6 +24570,7 @@
                     setShowBankAutoSumModal={setShowBankAutoSumModal}
                     showKhqrSimulatorModal={showKhqrSimulatorModal}
                     setShowKhqrSimulatorModal={setShowKhqrSimulatorModal}
+                    showReceiptTemplateModal={showReceiptTemplateModal}
                     showSyncModal={showSyncModal}
                     showB2CModal={showB2CModal}
                     skipReceiptModal={skipReceiptModal}
