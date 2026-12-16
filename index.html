@@ -167,6 +167,12 @@
                     <span id="login-error-text" class="leading-relaxed"></span>
                 </div>
 
+                <!-- Brute-Force Lockout Countdown Banner -->
+                <div id="login-lockout-box" class="hidden mb-5 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-300 text-xs sm:text-sm flex items-start gap-2.5 shadow-inner">
+                    <svg class="w-5 h-5 text-amber-400 flex-shrink-0 mt-0.5" viewBox="0 0 24 24" fill="currentColor"><path d="M12,1L3,5V11C3,16.55 6.84,21.74 12,23C17.16,21.74 21,16.55 21,11V5L12,1M11,7H13V13H11V7M11,15H13V17H11V15Z"/></svg>
+                    <span id="login-lockout-text" class="leading-relaxed"></span>
+                </div>
+
                 <!-- Secure Login Form -->
                 <form id="login-form" class="space-y-4">
                     <div>
@@ -231,16 +237,16 @@
                 <!-- Security Assurance Badges -->
                 <div class="mt-6 pt-5 border-t border-slate-800/90 grid grid-cols-3 gap-2 text-center">
                     <div class="px-2 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80">
-                        <div class="text-emerald-400 text-[10px] font-bold uppercase tracking-wider">Active Only</div>
-                        <div class="text-slate-500 text-[10px] mt-0.5">Role Verified</div>
+                        <div class="text-emerald-400 text-[10px] font-bold uppercase tracking-wider">Active Shield</div>
+                        <div class="text-slate-500 text-[10px] mt-0.5">Domain &amp; Lockout</div>
                     </div>
                     <div class="px-2 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80">
-                        <div class="text-blue-400 text-[10px] font-bold uppercase tracking-wider">Audit Log</div>
-                        <div class="text-slate-500 text-[10px] mt-0.5">Tracked Access</div>
+                        <div class="text-blue-400 text-[10px] font-bold uppercase tracking-wider">Zero-Dump</div>
+                        <div class="text-slate-500 text-[10px] mt-0.5">Targeted Auth</div>
                     </div>
                     <div class="px-2 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80">
-                        <div class="text-cyan-400 text-[10px] font-bold uppercase tracking-wider">Encrypted</div>
-                        <div class="text-slate-500 text-[10px] mt-0.5">Cloud Auth</div>
+                        <div class="text-cyan-400 text-[10px] font-bold uppercase tracking-wider">Auto-Lock</div>
+                        <div class="text-slate-500 text-[10px] mt-0.5">15m Idle Guard</div>
                     </div>
                 </div>
             </div>
@@ -423,11 +429,33 @@
         // Import Firebase SDKs from Google CDN (required for standalone HTML files)
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
         import { getAnalytics } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-analytics.js";
+        import { initializeAppCheck, ReCaptchaV3Provider } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app-check.js";
         import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, collection, doc, addDoc, getDoc, getDocs, setDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { getFirestore, collection, doc, addDoc, getDoc, getDocs, setDoc, query, where, limit, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
-        // Your web app's Firebase configuration
-        const firebaseConfig = {
+        // ==========================================
+        // Master Security Policy (Encapsulated inside ES Module scope)
+        // ==========================================
+        const SECURITY_POLICY = Object.freeze({
+            // Add your reCAPTCHA v3 Site Key from Firebase Console -> App Check to enforce App Check attestation
+            appCheckSiteKey: "",
+            // Authorized production hostnames (prevents unauthorized cloning/hosting)
+            allowedHosts: [
+                "jlw168.github.io",
+                "hrsm-j.firebaseapp.com",
+                "hrsm-j.web.app",
+                "localhost",
+                "127.0.0.1"
+            ],
+            // Brute-force lockout thresholds
+            maxFailedAttempts: 5,
+            lockoutDurationMs: 60 * 1000, // 60 seconds cooldown
+            // Automatic session lock after inactivity
+            idleTimeoutMs: 15 * 60 * 1000 // 15 minutes
+        });
+
+        // Firebase client configuration (kept private inside module closure; never exposed on window)
+        const firebaseConfig = Object.freeze({
             apiKey: "AIzaSyB7_pnmwHj6aOeZRTykPvNusNFYReaTY6Q",
             authDomain: "hrsm-j.firebaseapp.com",
             projectId: "hrsm-j",
@@ -435,12 +463,24 @@
             messagingSenderId: "45063715478",
             appId: "1:45063715478:web:cc2dd21b83dd195771e0b7",
             measurementId: "G-8HQDG2LTKP"
-        };
+        });
 
-        // Initialize Firebase App, Firestore, and Auth
+        // Initialize Firebase App, Firestore, and Auth (strictly private to this module)
         const app = initializeApp(firebaseConfig);
         const db = getFirestore(app);
         const auth = getAuth(app);
+
+        // Initialize Firebase App Check (reCAPTCHA v3) when a Site Key is configured
+        if (SECURITY_POLICY.appCheckSiteKey) {
+            try {
+                initializeAppCheck(app, {
+                    provider: new ReCaptchaV3Provider(SECURITY_POLICY.appCheckSiteKey),
+                    isTokenAutoRefreshEnabled: true
+                });
+            } catch (err) {
+                console.warn("Firebase App Check initialization skipped:", err);
+            }
+        }
 
         // Initialize Analytics safely (wrapped in try/catch in case blocked by browser/iframe)
         let analytics = null;
@@ -450,72 +490,162 @@
             console.warn("Firebase Analytics could not be initialized in this environment:", err);
         }
 
-        // Expose Firebase instances globally if needed by helper scripts
-        window.firebaseServices = { app, db, auth, analytics };
-
         let currentUser = null;
-        let currentEmployee = null; // Stores the verified Active employee for the session
-
-        // In-memory index cache for instant O(1) employee lookup during login
-        let employeeIndexMap = new Map();
-        let employeesCacheLoaded = false;
-        let employeesLoadPromise = null;
+        let currentEmployee = null; // Stores only sanitized Active employee info (never passwords/secrets)
 
         /**
-         * Pre-loads and indexes the `employees` collection in the background
-         * so login verification is nearly instantaneous when the user clicks Sign In.
+         * Verifies that the application is running on an authorized host
+         * (Permits sandboxed preview frames with empty/googleusercontent hosts so Preview stays functional)
          */
-        const preloadEmployees = (forceRefresh = false) => {
-            if (employeesCacheLoaded && !forceRefresh) {
-                return Promise.resolve(employeeIndexMap);
+        const verifyAuthorizedHost = () => {
+            const host = (window.location.hostname || "").toLowerCase();
+            if (!host || host.endsWith("googleusercontent.com") || host.endsWith("webcontainer.io")) {
+                return true;
             }
-            if (employeesLoadPromise && !forceRefresh) {
-                return employeesLoadPromise;
-            }
-
-            employeesLoadPromise = (async () => {
-                const authedUser = await initAuth();
-                if (!authedUser) return employeeIndexMap;
-
-                const snapshot = await getDocs(collection(db, "employees"));
-                const nextIndex = new Map();
-
-                snapshot.forEach((docSnap) => {
-                    const data = docSnap.data();
-                    const record = { id: docSnap.id, ...data };
-
-                    const candidateKeys = [
-                        docSnap.id,
-                        data.employeeId,
-                        data.empId,
-                        data.staffId,
-                        data.code,
-                        data.username,
-                        data.email,
-                        data.phone
-                    ]
-                        .filter(Boolean)
-                        .map((val) => String(val).trim().toLowerCase());
-
-                    candidateKeys.forEach((key) => {
-                        if (!nextIndex.has(key)) {
-                            nextIndex.set(key, record);
-                        }
-                    });
-                });
-
-                employeeIndexMap = nextIndex;
-                employeesCacheLoaded = true;
-                return employeeIndexMap;
-            })().catch((err) => {
-                console.warn("Background employee preload failed:", err);
-                return employeeIndexMap;
-            }).finally(() => {
-                employeesLoadPromise = null;
-            });
-
-            return employeesLoadPromise;
+            return SECURITY_POLICY.allowedHosts.some(
+                (allowed) => host === allowed || host.endsWith(`.${allowed}`)
+            );
         };
+
+        /**
+         * Targeted Zero-Exposure Employee Lookup:
+         * Queries ONLY the single matching employee record instead of downloading
+         * the entire `employees` collection into browser memory.
+         */
+        const findEmployeeSecurely = async (rawIdentifier) => {
+            const trimmed = String(rawIdentifier || "").trim();
+            const lower = trimmed.toLowerCase();
+            const upper = trimmed.toUpperCase();
+            const empCol = collection(db, "employees");
+
+            // 1. Direct document ID lookup + indexed field queries in parallel for speed & minimal exposure
+            const lookupTasks = [
+                getDoc(doc(db, "employees", trimmed)).then((snap) =>
+                    snap.exists() ? { id: snap.id, ...snap.data() } : null
+                ).catch(() => null),
+                ...["employeeId", "empId", "staffId", "code", "username", "email", "phone"].flatMap((field) => {
+                    const variants = Array.from(new Set([trimmed, lower, upper]));
+                    return variants.map((val) =>
+                        getDocs(query(empCol, where(field, "==", val), limit(1)))
+                            .then((snap) => (!snap.empty ? { id: snap.docs[0].id, ...snap.docs[0].data() } : null))
+                            .catch(() => null)
+                    );
+                })
+            ];
+
+            const results = await Promise.all(lookupTasks);
+            return results.find((rec) => rec !== null) || null;
+        };
+
+        // ==========================================
+        // Brute-Force Rate Limiting & Lockout Guard
+        // ==========================================
+        const LOCKOUT_STORAGE_KEY = "jlw_sec_lockout_v1";
+        let lockoutIntervalId = null;
+
+        const getLockoutState = () => {
+            try {
+                const raw = sessionStorage.getItem(LOCKOUT_STORAGE_KEY);
+                if (!raw) return { attempts: 0, lockedUntil: 0 };
+                const parsed = JSON.parse(raw);
+                return {
+                    attempts: Number(parsed.attempts) || 0,
+                    lockedUntil: Number(parsed.lockedUntil) || 0
+                };
+            } catch {
+                return { attempts: 0, lockedUntil: 0 };
+            }
+        };
+
+        const saveLockoutState = (state) => {
+            try {
+                sessionStorage.setItem(LOCKOUT_STORAGE_KEY, JSON.stringify(state));
+            } catch (_) {}
+        };
+
+        const resetFailedAttempts = () => {
+            saveLockoutState({ attempts: 0, lockedUntil: 0 });
+            if (lockoutIntervalId) {
+                clearInterval(lockoutIntervalId);
+                lockoutIntervalId = null;
+            }
+            const lockoutBox = document.getElementById('login-lockout-box');
+            if (lockoutBox) lockoutBox.classList.add('hidden');
+        };
+
+        const updateLockoutUI = () => {
+            const lockoutBox = document.getElementById('login-lockout-box');
+            const lockoutText = document.getElementById('login-lockout-text');
+            const submitBtn = document.getElementById('login-submit-btn');
+            const state = getLockoutState();
+            const remainingMs = state.lockedUntil - Date.now();
+
+            if (remainingMs > 0) {
+                const secondsLeft = Math.ceil(remainingMs / 1000);
+                if (lockoutText) {
+                    lockoutText.textContent = `Security Lockout Active: Too many failed attempts. Please wait ${secondsLeft}s before trying again.`;
+                }
+                if (lockoutBox) lockoutBox.classList.remove('hidden');
+                if (submitBtn) submitBtn.disabled = true;
+
+                if (!lockoutIntervalId) {
+                    lockoutIntervalId = setInterval(updateLockoutUI, 1000);
+                }
+                return true;
+            }
+
+            if (lockoutIntervalId) {
+                clearInterval(lockoutIntervalId);
+                lockoutIntervalId = null;
+            }
+            if (lockoutBox) lockoutBox.classList.add('hidden');
+            if (submitBtn) submitBtn.disabled = false;
+            return false;
+        };
+
+        const recordFailedAttempt = (attemptedId) => {
+            const state = getLockoutState();
+            const nextAttempts = state.attempts + 1;
+            if (nextAttempts >= SECURITY_POLICY.maxFailedAttempts) {
+                const lockedUntil = Date.now() + SECURITY_POLICY.lockoutDurationMs;
+                saveLockoutState({ attempts: 0, lockedUntil });
+                logUserActivity("security_bruteforce_lockout", {
+                    attemptedIdentifier: String(attemptedId || "").slice(0, 40),
+                    lockoutSeconds: SECURITY_POLICY.lockoutDurationMs / 1000
+                });
+                updateLockoutUI();
+                return true;
+            }
+            saveLockoutState({ attempts: nextAttempts, lockedUntil: 0 });
+            return false;
+        };
+
+        // ==========================================
+        // Automatic Idle Session Lock (15 Minutes)
+        // ==========================================
+        let idleTimeoutId = null;
+
+        const stopIdleMonitor = () => {
+            if (idleTimeoutId) {
+                clearTimeout(idleTimeoutId);
+                idleTimeoutId = null;
+            }
+        };
+
+        const resetIdleTimer = () => {
+            if (!currentEmployee) return;
+            stopIdleMonitor();
+            idleTimeoutId = setTimeout(() => {
+                if (currentEmployee) {
+                    logUserActivity("security_idle_auto_lock");
+                    performLogout("Session locked automatically due to inactivity. Please sign in again.");
+                }
+            }, SECURITY_POLICY.idleTimeoutMs);
+        };
+
+        ["mousemove", "keydown", "click", "touchstart"].forEach((evt) => {
+            window.addEventListener(evt, resetIdleTimer, { passive: true });
+        });
 
         /**
          * Updates the connection status badges on both the Home screen and Login Modal
@@ -588,8 +718,7 @@
             if (user) {
                 currentUser = user;
                 updateStatusBadge("Database Connected", "bg-emerald-400", false);
-                // Warm up the employee lookup cache and load saved app configuration
-                preloadEmployees();
+                // Load saved app configuration once authenticated
                 loadAppConfigFromFirestore();
             } else {
                 currentUser = null;
@@ -1196,13 +1325,24 @@
 
         /**
          * Verifies employee against Firestore `employees` collection.
-         * Uses the pre-loaded in-memory index for instant login speed.
-         * Only employees with status === "Active" are permitted to log in.
-         * Former employees ("Resigned" or "Terminated") are blocked.
+         * Enforces domain integrity, brute-force lockout, targeted zero-dump lookup,
+         * and strict Active-only status verification.
          */
         loginForm.addEventListener('submit', async (event) => {
             event.preventDefault();
             clearLoginError();
+
+            // 1. Domain Integrity Guard
+            if (!verifyAuthorizedHost()) {
+                showLoginError("Security Alert: Unauthorized domain detected. Access has been blocked.");
+                logUserActivity("security_unauthorized_domain", { host: window.location.hostname });
+                return;
+            }
+
+            // 2. Brute-Force Lockout Check
+            if (updateLockoutUI()) {
+                return;
+            }
 
             const rawIdentifier = loginIdentifierInput.value.trim();
             const rawPassword = loginPasswordInput.value.trim();
@@ -1223,24 +1363,19 @@
                     return;
                 }
 
-                // Instant lookup from pre-loaded index (or await in-flight preload)
-                await preloadEmployees(false);
-                const normalizedInput = rawIdentifier.toLowerCase();
-                let matchedDoc = employeeIndexMap.get(normalizedInput) || null;
-
-                // If not found in cache, do one fresh sync in case the employee was just added
-                if (!matchedDoc) {
-                    await preloadEmployees(true);
-                    matchedDoc = employeeIndexMap.get(normalizedInput) || null;
-                }
+                // 3. Targeted lookup (fetches only the single matching employee record)
+                const matchedDoc = await findEmployeeSecurely(rawIdentifier);
 
                 if (!matchedDoc) {
-                    showLoginError("Employee record not found. Please check your ID, email, or username.");
+                    const locked = recordFailedAttempt(rawIdentifier);
+                    if (!locked) {
+                        showLoginError("Invalid credentials. Please check your Employee ID and Password / PIN.");
+                    }
                     setLoginLoading(false);
                     return;
                 }
 
-                // Verify Password / PIN if stored on the employee document
+                // 4. Verify Password / PIN if stored on the employee document
                 const storedSecret =
                     matchedDoc.password ??
                     matchedDoc.pin ??
@@ -1250,18 +1385,20 @@
 
                 if (storedSecret !== undefined && storedSecret !== null && String(storedSecret).trim() !== "") {
                     if (String(storedSecret).trim() !== rawPassword) {
-                        showLoginError("Incorrect password or PIN. Please try again.");
+                        const locked = recordFailedAttempt(rawIdentifier);
+                        if (!locked) {
+                            showLoginError("Invalid credentials. Please check your Employee ID and Password / PIN.");
+                        }
                         setLoginLoading(false);
                         return;
                     }
                 }
 
-                // STRICT STATUS CHECK: Only `status == "Active"` is allowed to log in
+                // 5. STRICT STATUS CHECK: Only `status == "Active"` is allowed to log in
                 const empStatus = String(matchedDoc.status || "").trim();
 
                 if (empStatus === "Resigned" || empStatus === "Terminated") {
                     showLoginError(`Access Denied: Former employee accounts (${empStatus}) are not allowed to log in.`);
-                    // Non-blocking audit log
                     logUserActivity("login_blocked_former_employee", {
                         attemptedEmployeeId: matchedDoc.id,
                         employeeStatus: empStatus
@@ -1272,7 +1409,6 @@
 
                 if (empStatus !== "Active") {
                     showLoginError(`Access Denied: Your account status is "${empStatus || 'Unknown'}". Only Active employees can log in.`);
-                    // Non-blocking audit log
                     logUserActivity("login_blocked_inactive_status", {
                         attemptedEmployeeId: matchedDoc.id,
                         employeeStatus: empStatus || "Unknown"
@@ -1281,7 +1417,10 @@
                     return;
                 }
 
-                // Login Approved for Active Employee (never fall back to raw UID in UI)
+                // Clear failed attempt counter on successful authentication
+                resetFailedAttempts();
+
+                // Login Approved for Active Employee (only sanitized display fields kept in memory)
                 const displayName =
                     matchedDoc.fullName ||
                     matchedDoc.name ||
@@ -1321,6 +1460,9 @@
                 // Re-render bottom navigation so Settings tab appears only for Admin users
                 renderAppCenter();
 
+                // Start 15-minute Idle Auto-Lock monitor
+                resetIdleTimer();
+
                 // Non-blocking audit log so UI unlocks immediately
                 logUserActivity("employee_login_success", {
                     employeeStatus: empStatus,
@@ -1342,12 +1484,13 @@
                 showLoginError("Error verifying employee credentials. Please try again.");
             } finally {
                 setLoginLoading(false);
+                updateLockoutUI();
             }
         });
 
-        // Handle Logout (instant UX with non-blocking log)
-        logoutBtn.addEventListener('click', () => {
-            logUserActivity("employee_logout");
+        // Shared logout helper (used by Logout button and Idle Auto-Lock)
+        const performLogout = (reasonMessage = "") => {
+            stopIdleMonitor();
             currentEmployee = null;
             employeeSessionBar.classList.add('hidden');
             if (openSettingsHomeBtn) openSettingsHomeBtn.classList.add('hidden');
@@ -1361,38 +1504,55 @@
             if (homeView) homeView.classList.remove('hidden');
 
             clearLoginError();
+            if (reasonMessage) {
+                showLoginError(reasonMessage);
+            }
             loginModal.classList.remove('hidden');
             requestAnimationFrame(() => {
                 loginModal.classList.remove('opacity-0', 'pointer-events-none');
             });
             loginIdentifierInput.focus();
+        };
+
+        // Handle Logout (instant UX with non-blocking log)
+        logoutBtn.addEventListener('click', () => {
+            logUserActivity("employee_logout");
+            performLogout();
         });
 
-        // Application Navigation Logic (supports dynamically added & sorted apps)
+        // Check if an active lockout exists on initial page load
+        updateLockoutUI();
+
+        // ==========================================
+        // Bottom Navigation & Lazy-Loading Views
+        // ==========================================
         function handleNavClick(event) {
             event.preventDefault();
 
-            // Prevent navigation if no Active employee is logged in
+            // Block navigation if no Active employee is signed in
             if (!currentEmployee) {
                 loginModal.classList.remove('hidden');
                 return;
             }
 
-            const clickedItem = event.currentTarget;
-            const targetId = clickedItem.dataset.target;
+            resetIdleTimer();
+
+            const navItem = event.currentTarget;
+            const targetId = navItem.dataset.target;
+            if (!targetId) return;
+
             activeViewId = targetId;
 
-            document.querySelectorAll('.nav-item').forEach(item => item.classList.remove('active'));
-            clickedItem.classList.add('active');
-            
-            document.querySelectorAll('.app-view').forEach(view => {
-                view.classList.add('hidden');
-            });
+            // Update active state on bottom navigation items
+            document.querySelectorAll('.nav-item').forEach((item) => item.classList.remove('active'));
+            navItem.classList.add('active');
 
+            // Switch visible view
+            document.querySelectorAll('.app-view').forEach((view) => view.classList.add('hidden'));
             const targetView = document.getElementById(targetId);
+
             if (targetView) {
                 targetView.classList.remove('hidden');
-
                 const iframe = targetView.querySelector('iframe');
                 const loadingContainer = targetView.querySelector('.loading-container');
 
