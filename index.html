@@ -86,6 +86,33 @@
             100% { transform: rotate(360deg); }
         }
 
+        /* High-Security Login Modal Aesthetics */
+        .security-grid-bg {
+            background-image:
+                radial-gradient(circle at 50% 0%, rgba(37, 99, 235, 0.22), transparent 55%),
+                radial-gradient(circle at 85% 90%, rgba(16, 185, 129, 0.14), transparent 45%),
+                linear-gradient(rgba(148, 163, 184, 0.05) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(148, 163, 184, 0.05) 1px, transparent 1px);
+            background-size: 100% 100%, 100% 100%, 32px 32px, 32px 32px;
+        }
+
+        .security-card-glow {
+            box-shadow:
+                0 25px 60px -15px rgba(2, 6, 23, 0.9),
+                0 0 0 1px rgba(59, 130, 246, 0.2),
+                inset 0 1px 0 0 rgba(255, 255, 255, 0.07);
+        }
+
+        @keyframes security-shake {
+            0%, 100% { transform: translateX(0); }
+            20%, 60% { transform: translateX(-5px); }
+            40%, 80% { transform: translateX(5px); }
+        }
+
+        .animate-shake {
+            animation: security-shake 0.35s ease-in-out;
+        }
+
         /* Media query for larger screens */
         @media (min-width: 768px) {
             .app-container {
@@ -100,122 +127,1294 @@
 </head>
 <body class="h-full bg-slate-900 flex items-center justify-center p-0">
 
+    <!-- Login Secure Modal Overlay (Locks app until an Active employee authenticates) -->
+    <div id="login-modal" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/95 security-grid-bg backdrop-blur-xl transition-opacity duration-300 overflow-y-auto">
+        <div id="login-card" class="w-full max-w-md bg-slate-900/90 border border-slate-700/80 rounded-3xl security-card-glow relative overflow-hidden my-auto">
+            <!-- Top Security Accent Line -->
+            <div class="h-1.5 w-full bg-gradient-to-r from-blue-600 via-cyan-400 to-emerald-500"></div>
+
+            <!-- Top Security Telemetry Bar -->
+            <div class="px-6 pt-4 pb-3 border-b border-slate-800/90 bg-slate-950/50 flex items-center justify-between text-[11px] font-semibold tracking-wider uppercase">
+                <span class="inline-flex items-center gap-1.5 text-cyan-400">
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor"><path d="M12,1L3,5V11C3,16.55 6.84,21.74 12,23C17.16,21.74 21,16.55 21,11V5L12,1M10,17L6,13L7.41,11.59L10,14.17L16.59,7.58L18,9L10,17Z"/></svg>
+                    Zero-Trust Gate
+                </span>
+                <span id="modal-db-status" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-slate-900 border border-slate-700/80 text-slate-300 normal-case tracking-normal font-medium">
+                    <span id="modal-db-dot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+                    <span id="modal-db-text">Connecting...</span>
+                </span>
+            </div>
+
+            <div class="p-6 sm:p-8">
+                <!-- Brand & Security Shield Header -->
+                <div class="text-center mb-6">
+                    <div class="relative inline-flex items-center justify-center mb-4">
+                        <div class="absolute -inset-2 rounded-3xl bg-gradient-to-tr from-blue-600/30 via-cyan-500/20 to-emerald-500/30 blur-md"></div>
+                        <img src="https://i.imgur.com/pXIH89h.jpeg" alt="JLW Logo" class="relative w-20 h-20 object-cover rounded-2xl shadow-xl border border-slate-600/80 ring-2 ring-slate-900">
+                        <span class="absolute -bottom-2 -right-2 bg-gradient-to-br from-blue-500 to-indigo-600 text-white p-1.5 rounded-xl shadow-lg border-2 border-slate-900" title="Protected Enterprise Portal">
+                            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor"><path d="M12,1L3,5V11C3,16.55 6.84,21.74 12,23C17.16,21.74 21,16.55 21,11V5L12,1M12,7C13.4,7 14.8,8.1 14.8,9.5V11C15.4,11 16,11.6 16,12.3V15.8C16,16.4 15.4,17 14.7,17H9.2C8.6,17 8,16.4 8,15.7V12.2C8,11.6 8.6,11 9.2,11V9.5C9.2,8.1 10.6,7 12,7M12,8.2C11.2,8.2 10.5,8.7 10.5,9.5V11H13.5V9.5C13.5,8.7 12.8,8.2 12,8.2Z"/></svg>
+                        </span>
+                    </div>
+                    <h1 class="text-2xl font-extrabold tracking-tight text-white">Enterprise Access Portal</h1>
+                    <p class="text-xs sm:text-sm text-slate-400 mt-1.5">
+                        Restricted to verified <span class="text-emerald-400 font-semibold">Active</span> personnel only
+                    </p>
+                </div>
+
+                <!-- High-Visibility Security Alert Banner -->
+                <div id="login-error-box" class="hidden mb-5 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-300 text-xs sm:text-sm flex items-start gap-2.5 shadow-inner">
+                    <svg class="w-5 h-5 text-rose-400 flex-shrink-0 mt-0.5" viewBox="0 0 24 24" fill="currentColor"><path d="M12,2L1,21H23M12,6L19.53,19H4.47M11,10V14H13V10M11,16V18H13V16"/></svg>
+                    <span id="login-error-text" class="leading-relaxed"></span>
+                </div>
+
+                <!-- Secure Login Form -->
+                <form id="login-form" class="space-y-4">
+                    <div>
+                        <label for="login-identifier" class="block text-[11px] font-bold uppercase tracking-wider text-slate-300 mb-1.5">
+                            Employee ID / Email / Username
+                        </label>
+                        <div class="relative group">
+                            <span class="absolute inset-y-0 left-0 pl-3.5 flex items-center text-slate-500 group-focus-within:text-blue-400 transition pointer-events-none">
+                                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor"><path d="M12,4A4,4 0 0,1 16,8A4,4 0 0,1 12,12A4,4 0 0,1 8,8A4,4 0 0,1 12,4M12,14C16.42,14 20,15.79 20,18V20H4V18C4,15.79 7.58,14 12,14Z"/></svg>
+                            </span>
+                            <input
+                                type="text"
+                                id="login-identifier"
+                                name="identifier"
+                                required
+                                autocomplete="username"
+                                placeholder="EMP001 or name@company.com"
+                                class="w-full pl-11 pr-4 py-3 rounded-xl bg-slate-950/80 border border-slate-700/90 text-slate-100 placeholder-slate-500 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/60 focus:border-blue-500 transition shadow-inner"
+                            >
+                        </div>
+                    </div>
+
+                    <div>
+                        <label for="login-password" class="block text-[11px] font-bold uppercase tracking-wider text-slate-300 mb-1.5">
+                            Security Password / PIN
+                        </label>
+                        <div class="relative group">
+                            <span class="absolute inset-y-0 left-0 pl-3.5 flex items-center text-slate-500 group-focus-within:text-blue-400 transition pointer-events-none">
+                                <svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor"><path d="M12,17A2,2 0 0,0 14,15C14,13.89 13.1,13 12,13A2,2 0 0,0 10,15A2,2 0 0,0 12,17M18,8A2,2 0 0,1 20,10V20A2,2 0 0,1 18,22H6A2,2 0 0,1 4,20V10C4,8.89 4.9,8 6,8H7V6A5,5 0 0,1 12,1A5,5 0 0,1 17,6V8H18M12,3A3,3 0 0,0 9,6V8H15V6A3,3 0 0,0 12,3Z"/></svg>
+                            </span>
+                            <input
+                                type="password"
+                                id="login-password"
+                                name="password"
+                                required
+                                autocomplete="current-password"
+                                placeholder="Enter password or PIN"
+                                class="w-full pl-11 pr-11 py-3 rounded-xl bg-slate-950/80 border border-slate-700/90 text-slate-100 placeholder-slate-500 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/60 focus:border-blue-500 transition shadow-inner"
+                            >
+                            <button
+                                type="button"
+                                id="toggle-password-btn"
+                                aria-label="Toggle password visibility"
+                                class="absolute inset-y-0 right-0 px-3.5 flex items-center text-slate-400 hover:text-slate-100 transition"
+                            >
+                                <svg id="eye-icon" class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor"><path d="M12,9A3,3 0 0,0 9,12A3,3 0 0,0 12,15A3,3 0 0,0 15,12A3,3 0 0,0 12,9M12,17A5,5 0 0,1 7,12A5,5 0 0,1 12,7A5,5 0 0,1 17,12A5,5 0 0,1 12,17M12,4.5C7,4.5 2.73,7.61 1,12C2.73,16.39 7,19.5 12,19.5C17,19.5 21.27,16.39 23,12C21.27,7.61 17,4.5 12,4.5Z"/></svg>
+                            </button>
+                        </div>
+                    </div>
+
+                    <button
+                        type="submit"
+                        id="login-submit-btn"
+                        class="w-full mt-2 py-3.5 px-4 rounded-xl bg-gradient-to-r from-blue-600 via-blue-500 to-indigo-600 hover:from-blue-500 hover:via-blue-400 hover:to-indigo-500 active:scale-[0.99] text-white font-bold text-sm tracking-wide shadow-lg shadow-blue-600/30 border border-blue-400/20 transition-all flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
+                        <svg id="login-btn-shield" class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor"><path d="M12,1L3,5V11C3,16.55 6.84,21.74 12,23C17.16,21.74 21,16.55 21,11V5L12,1M12,11.99H19C18.47,16.11 15.72,19.78 12,20.93V12H5V6.3L12,3.19V11.99Z"/></svg>
+                        <span id="login-btn-text">Authenticate &amp; Sign In</span>
+                        <span id="login-btn-spinner" class="hidden w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></span>
+                    </button>
+                </form>
+
+                <!-- Security Assurance Badges -->
+                <div class="mt-6 pt-5 border-t border-slate-800/90 grid grid-cols-3 gap-2 text-center">
+                    <div class="px-2 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                        <div class="text-emerald-400 text-[10px] font-bold uppercase tracking-wider">Active Only</div>
+                        <div class="text-slate-500 text-[10px] mt-0.5">Role Verified</div>
+                    </div>
+                    <div class="px-2 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                        <div class="text-blue-400 text-[10px] font-bold uppercase tracking-wider">Audit Log</div>
+                        <div class="text-slate-500 text-[10px] mt-0.5">Tracked Access</div>
+                    </div>
+                    <div class="px-2 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80">
+                        <div class="text-cyan-400 text-[10px] font-bold uppercase tracking-wider">Encrypted</div>
+                        <div class="text-slate-500 text-[10px] mt-0.5">Cloud Auth</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Settings Configuration Modal (Add / Edit Applications, Links & Number Range Sort) -->
+    <div id="settings-modal" class="hidden fixed inset-0 z-40 flex items-center justify-center p-3 sm:p-4 bg-slate-950/85 backdrop-blur-sm">
+        <div class="w-full max-w-2xl max-h-[90vh] bg-slate-800 border border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+            <!-- Header -->
+            <div class="px-5 py-4 border-b border-slate-700 flex items-center justify-between bg-slate-900/60">
+                <div class="flex items-center gap-2.5">
+                    <div class="w-9 h-9 rounded-xl bg-blue-600/20 border border-blue-500/30 text-blue-400 flex items-center justify-center">
+                        <svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor"><path d="M12,15.5A3.5,3.5 0 0,1 8.5,12A3.5,3.5 0 0,1 12,8.5A3.5,3.5 0 0,1 15.5,12A3.5,3.5 0 0,1 12,15.5M19.43,12.97C19.47,12.65 19.5,12.33 19.5,12C19.5,11.67 19.47,11.34 19.43,11L21.54,9.37C21.73,9.22 21.78,8.95 21.66,8.73L19.66,5.27C19.54,5.05 19.27,4.96 19.05,5.05L16.56,6.05C16.04,5.66 15.5,5.32 14.87,5.07L14.5,2.42C14.46,2.18 14.25,2 14,2H10C9.75,2 9.54,2.18 9.5,2.42L9.13,5.07C8.5,5.32 7.96,5.66 7.44,6.05L4.95,5.05C4.73,4.96 4.46,5.05 4.34,5.27L2.34,8.73C2.21,8.95 2.27,9.22 2.46,9.37L4.57,11C4.53,11.34 4.5,11.67 4.5,12C4.5,12.33 4.53,12.65 4.57,12.97L2.46,14.63C2.27,14.78 2.21,15.05 2.34,15.27L4.34,18.73C4.46,18.95 4.73,19.03 4.95,18.95L7.44,17.94C7.96,18.34 8.5,18.68 9.13,18.93L9.5,21.58C9.54,21.82 9.75,22 10,22H14C14.25,22 14.46,21.82 14.5,21.58L14.87,18.93C15.5,18.67 16.04,18.34 16.56,17.94L19.05,18.95C19.27,19.03 19.54,18.95 19.66,18.73L21.66,15.27C21.78,15.05 21.73,14.78 21.54,14.63L19.43,12.97Z"/></svg>
+                    </div>
+                    <div>
+                        <h2 class="text-base sm:text-lg font-bold text-slate-100">Application Settings</h2>
+                        <p class="text-xs text-slate-400">Add, edit links &amp; sort display by number range</p>
+                    </div>
+                </div>
+                <button id="close-settings-btn" type="button" class="p-2 rounded-xl text-slate-400 hover:text-slate-100 hover:bg-slate-700/70 transition" aria-label="Close settings">
+                    <svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor"><path d="M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z"/></svg>
+                </button>
+            </div>
+
+            <!-- Scrollable Body -->
+            <div class="p-4 sm:p-5 overflow-y-auto space-y-5 flex-1">
+                <!-- Inline Toast / Feedback Banner -->
+                <div id="settings-feedback" class="hidden p-3 rounded-xl text-xs sm:text-sm font-medium flex items-center gap-2"></div>
+
+                <!-- Display Number Range Filter -->
+                <div class="p-4 rounded-xl bg-slate-900/70 border border-slate-700/80 space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h3 class="text-sm font-semibold text-slate-100">Display Number Range</h3>
+                            <p class="text-xs text-slate-400">Apps are sorted ascending by Order #. Set a range to limit visible apps (leave blank for all).</p>
+                        </div>
+                        <button id="clear-range-btn" type="button" class="text-xs text-blue-400 hover:text-blue-300 font-medium">Show All</button>
+                    </div>
+                    <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 items-end">
+                        <div>
+                            <label for="range-min" class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">From #</label>
+                            <input type="number" id="range-min" min="0" placeholder="e.g. 1" class="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+                        </div>
+                        <div>
+                            <label for="range-max" class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">To #</label>
+                            <input type="number" id="range-max" min="0" placeholder="e.g. 10" class="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+                        </div>
+                        <button id="apply-range-btn" type="button" class="col-span-2 sm:col-span-1 py-2 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-semibold transition">
+                            Apply Range
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Add / Edit Application Form -->
+                <form id="app-config-form" class="p-4 rounded-xl bg-slate-900/70 border border-slate-700/80 space-y-3">
+                    <div class="flex items-center justify-between">
+                        <h3 id="app-form-title" class="text-sm font-semibold text-slate-100">Add New Application</h3>
+                        <button id="cancel-edit-btn" type="button" class="hidden text-xs text-amber-400 hover:text-amber-300 font-medium">Cancel Edit</button>
+                    </div>
+                    <input type="hidden" id="edit-app-id" value="">
+
+                    <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                        <div class="sm:col-span-4">
+                            <label for="app-name-input" class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">App Name</label>
+                            <input type="text" id="app-name-input" required maxlength="24" placeholder="e.g. CashFlow" class="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+                        </div>
+                        <div class="sm:col-span-3">
+                            <label for="app-order-input" class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Order #</label>
+                            <input type="number" id="app-order-input" required min="1" step="1" placeholder="1" class="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+                        </div>
+                        <div class="sm:col-span-5">
+                            <label for="app-icon-input" class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Icon</label>
+                            <select id="app-icon-input" class="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                <option value="cash">Cash / Finance</option>
+                                <option value="po">Document / PO</option>
+                                <option value="hr">People / HR</option>
+                                <option value="coffee">Cafe / Store</option>
+                                <option value="vat">Calculator / Tax</option>
+                                <option value="chart">Analytics / Report</option>
+                                <option value="globe">Web Link / General</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label for="app-url-input" class="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Application URL / Link</label>
+                        <input type="url" id="app-url-input" required placeholder="https://example.com/app.html" class="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
+                    </div>
+
+                    <div class="flex items-center justify-end gap-2 pt-1">
+                        <button type="submit" id="save-app-btn" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-semibold transition flex items-center gap-1.5">
+                            <span id="save-app-btn-text">Add Application</span>
+                        </button>
+                    </div>
+                </form>
+
+                <!-- Configured Applications List (Sorted by Order #) -->
+                <div class="space-y-2.5">
+                    <div class="flex items-center justify-between">
+                        <h3 class="text-sm font-semibold text-slate-100">Configured Applications (<span id="apps-count">0</span>)</h3>
+                        <button id="reset-defaults-btn" type="button" class="text-xs text-slate-400 hover:text-amber-400 transition">Reset Defaults</button>
+                    </div>
+                    <div id="settings-apps-list" class="space-y-2">
+                        <!-- Dynamically populated -->
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <div class="app-container">
         <!-- Main Content Area -->
         <main class="flex-grow relative">
             <!-- Home Screen -->
             <div id="home-view" class="app-view absolute inset-0 p-4 sm:p-6 flex flex-col items-center justify-center text-center overflow-y-auto">
-                <div class="max-w-md bg-slate-800/50 border border-slate-700 rounded-lg shadow-lg p-8">
+                <div class="max-w-md w-full bg-slate-800/50 border border-slate-700 rounded-2xl shadow-lg p-6 sm:p-8">
                     <!-- Updated home screen logo to match icons -->
-                    <img src="https://i.imgur.com/pXIH89h.jpeg" alt="JLW App Center Logo" class="w-40 h-40 object-cover rounded-3xl mx-auto mb-5 shadow-lg">
+                    <img src="https://i.imgur.com/pXIH89h.jpeg" alt="JLW App Center Logo" class="w-36 h-36 object-cover rounded-3xl mx-auto mb-5 shadow-lg">
                     <h2 class="text-2xl font-extrabold text-slate-100 mb-2">JLW Mrg App Center</h2>
-                    <p class="text-base text-slate-300">សូមស្វាគមន៍មកកាន់មជ្ឈមណ្ឌលកម្មវិធី! នៅទីនេះ អ្នកនឹងឃើញបន្តំនៃកម្មវិធីជាច្រើន​ដូចជារ​ កម្មីការគ្រប់គ្រងលំហូរសាច់ប្រាក់​ កម្មវិធីបញ្ជាទិញទំនិញ ប្រព័ន្ធគ្រប់គ្រងធនធានមនុស្ស​​​ កម្មវីធីរបាការណ៍សម្រាប់បុគ្គិលគិតលុយ​ និងកម្មវីធីការតាមដានការងារប្រចាំថ្ងៃ។ សូមប្រើកម្មវិធីនីមួយៗ និងធ្វើឱ្យលំហូរការងាររបស់អ្នកកាន់តែមានប្រសិទ្ធភាព​និង​ទំនួលខុសត្រូវខ្ពស់​。</p>
+                    <p class="text-base text-slate-300">សូមស្វាគមន៍មកកាន់មជ្ឈមណ្ឌលកម្មវិធី! នៅទីនេះ អ្នកនឹងឃើញបន្តំនៃកម្មវិធីជាច្រើន​ដូចជារ​ កម្មីការគ្រប់គ្រងលំហូរសាច់ប្រាក់​ កម្មវិធីបញ្ជាទិញទំនិញ ប្រព័ន្ធគ្រប់គ្រងធនធានមនុស្ស កម្មវីធីរបាការណ៍សម្រាប់បុគ្គិលគិតលុយ​ និងកម្មវីធីការតាមដានការងារប្រចាំថ្ងៃ។ សូមប្រើកម្មវិធីនីមួយៗ និងធ្វើឱ្យលំហូរការងាររបស់អ្នកកាន់តែមានប្រសិទ្ធភាព​និង​ទំនួលខុសត្រូវខ្ពស់​。</p>
+
+                    <!-- Logged-in Active Employee Profile Bar -->
+                    <div id="employee-session-bar" class="hidden mt-5 p-3.5 rounded-xl bg-slate-900/70 border border-slate-700/80 flex items-center justify-between gap-2 text-left shadow-inner">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <!-- Employee Initials Avatar -->
+                            <div id="session-emp-avatar" class="w-10 h-10 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 text-white font-bold text-sm flex items-center justify-center flex-shrink-0 shadow-md">
+                                EM
+                            </div>
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-2">
+                                    <span id="session-emp-name" class="text-sm font-semibold text-slate-100 truncate">Employee</span>
+                                    <span class="px-2 py-0.5 text-[10px] font-bold uppercase rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex-shrink-0">Active</span>
+                                </div>
+                                <!-- Displays Role / Position only (UID is never displayed) -->
+                                <p id="session-emp-role" class="text-xs text-slate-400 truncate mt-0.5">Authorized Staff</p>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1.5 flex-shrink-0">
+                            <button
+                                id="open-settings-home-btn"
+                                type="button"
+                                title="Application Settings (Admin Only)"
+                                class="hidden p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-600/80 transition"
+                            >
+                                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor"><path d="M12,15.5A3.5,3.5 0 0,1 8.5,12A3.5,3.5 0 0,1 12,8.5A3.5,3.5 0 0,1 15.5,12A3.5,3.5 0 0,1 12,15.5M19.43,12.97C19.47,12.65 19.5,12.33 19.5,12C19.5,11.67 19.47,11.34 19.43,11L21.54,9.37C21.73,9.22 21.78,8.95 21.66,8.73L19.66,5.27C19.54,5.05 19.27,4.96 19.05,5.05L16.56,6.05C16.04,5.66 15.5,5.32 14.87,5.07L14.5,2.42C14.46,2.18 14.25,2 14,2H10C9.75,2 9.54,2.18 9.5,2.42L9.13,5.07C8.5,5.32 7.96,5.66 7.44,6.05L4.95,5.05C4.73,4.96 4.46,5.05 4.34,5.27L2.34,8.73C2.21,8.95 2.27,9.22 2.46,9.37L4.57,11C4.53,11.34 4.5,11.67 4.5,12C4.5,12.33 4.53,12.65 4.57,12.97L2.46,14.63C2.27,14.78 2.21,15.05 2.34,15.27L4.34,18.73C4.46,18.95 4.73,19.03 4.95,18.95L7.44,17.94C7.96,18.34 8.5,18.68 9.13,18.93L9.5,21.58C9.54,21.82 9.75,22 10,22H14C14.25,22 14.46,21.82 14.5,21.58L14.87,18.93C15.5,18.67 16.04,18.34 16.56,17.94L19.05,18.95C19.27,19.03 19.54,18.95 19.66,18.73L21.66,15.27C21.78,15.05 21.73,14.78 21.54,14.63L19.43,12.97Z"/></svg>
+                            </button>
+                            <button
+                                id="logout-btn"
+                                type="button"
+                                class="px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 text-xs font-semibold transition"
+                            >
+                                Logout
+                            </button>
+                        </div>
+                    </div>
+                    
+                    <!-- Firebase Connection & Auth Status Indicator -->
+                    <div id="firebase-status" class="mt-4 inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/70 border border-slate-700 text-xs text-slate-400">
+                        <span id="firebase-status-dot" class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+                        <span id="firebase-status-text">Connecting to Database...</span>
+                    </div>
                 </div>
             </div>
 
-            <!-- Application Views -->
-            <div id="app1-view" class="app-view hidden absolute inset-0 flex items-center justify-center text-slate-400">
-                <div class="loading-container text-center">
-                    <div class="spinner mx-auto mb-4"></div>
-                    <p class="text-lg">Loading CashFlow...</p>
-                </div>
-                <iframe data-src="https://jlw168.github.io/App-Center/CashFlow.html" frameborder="0" class="w-full h-full hidden" title="CashFlow Manager Application"></iframe>
-            </div>
-
-            <div id="app2-view" class="app-view hidden absolute inset-0 flex items-center justify-center text-slate-400">
-                <div class="loading-container text-center">
-                    <div class="spinner mx-auto mb-4"></div>
-                    <p class="text-lg">Loading PO...</p>
-                </div>
-                <iframe data-src="https://jlw168.github.io/POS/" frameborder="0" class="w-full h-full hidden" title="Purchase Order Application"></iframe>
-            </div>
-
-            <div id="app3-view" class="app-view hidden absolute inset-0 flex items-center justify-center text-slate-400">
-                <div class="loading-container text-center">
-                    <div class="spinner mx-auto mb-4"></div>
-                    <p class="text-lg">Loading HR System...</p>
-                </div>
-                <iframe data-src="https://jlw168.github.io/App-Center/SmartHRsystem.html" frameborder="0" class="w-full h-full hidden" title="HR Management System Application"></iframe>
-            </div>
-
-            <!-- Solaris Cafe (SLR) App View -->
-            <div id="app7-view" class="app-view hidden absolute inset-0 flex items-center justify-center text-slate-400">
-                <div class="loading-container text-center">
-                    <div class="spinner mx-auto mb-4"></div>
-                    <p class="text-lg">Loading Solaris Cafe...</p>
-                </div>
-                <iframe data-src="https://jlw168.github.io/App-Center/SLR.html" frameborder="0" class="w-full h-full hidden" title="Solaris Cafe Application"></iframe>
-            </div>
-
-            <div id="app6-view" class="app-view hidden absolute inset-0 flex items-center justify-center text-slate-400">
-                <div class="loading-container text-center">
-                    <div class="spinner mx-auto mb-4"></div>
-                    <p class="text-lg">Loading VAT...</p>
-                </div>
-                <iframe data-src="https://jlw168.github.io/App-Center/VAT-gov.html" frameborder="0" class="w-full h-full hidden" title="VAT Application"></iframe>
-            </div>
+            <!-- Dynamic Application Views Container -->
+            <div id="dynamic-app-views"></div>
         </main>
 
-        <!-- Bottom Navigation Bar -->
+        <!-- Bottom Navigation Bar (Dynamically populated & sorted by Order #) -->
         <nav class="bg-slate-800/50 p-1 flex-shrink-0 border-t border-slate-700">
-            <ul class="flex justify-around items-center h-14">
-                <li><a href="#" class="nav-item flex flex-col items-center p-1 text-slate-400" data-target="home-view"><svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L1 12h3v8h6v-6h4v6h6v-8h3L12 2z"></path></svg><span class="text-xs font-medium nav-text">Home</span></a></li>
-                <li><a href="#" class="nav-item flex flex-col items-center p-1 text-slate-400" data-target="app1-view"><svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M3,6H21V18H3V6M12,9A3,3 0 0,1 15,12A3,3 0 0,1 12,15A3,3 0 0,1 9,12A3,3 0 0,1 12,9M2,4A2,2 0 0,1 4,2H20A2,2 0 0,1 22,4V20A2,2 0 0,1 20,22H4A2,2 0 0,1 2,20V4Z"></path></svg><span class="text-xs font-medium nav-text">CashFlow</span></a></li>
-                <li><a href="#" class="nav-item flex flex-col items-center p-1 text-slate-400" data-target="app2-view"><svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M19 3H5c-1.11 0-2 .89-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5a2 2 0 0 0-2-2m-2 14H7v-2h10v2m0-4H7v-2h10v2m0-4H7V7h10v2Z"/></svg><span class="text-xs font-medium nav-text">PO</span></a></li>
-                <li><a href="#" class="nav-item flex flex-col items-center p-1 text-slate-400" data-target="app3-view"><svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M12,5A3,3 0 0,1 15,8A3,3 0 0,1 12,11A3,3 0 0,1 9,8A3,3 0 0,1 12,5M12,19.2C9.5,19.2 7.29,17.92 6,16C6,14 10,12.9 12,12.9C14,12.9 18,14 18,16C16.71,17.92 14.5,19.2 12,19.2Z"/></svg><span class="text-xs font-medium nav-text">HR</span></a></li>
-                
-                <!-- Solaris Cafe (SLR) Nav Item - Placed perfectly between HR (app3) and VAT (app6) -->
-                <li><a href="#" class="nav-item flex flex-col items-center p-1 text-slate-400" data-target="app7-view"><svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M2,21H20V19H2V21M20,8H18V5H20V8M20,3H4v10A4,4 0 0,0 8,17H14A4,4 0 0,0 18,13V10H20A2,2 0 0,0 22,8V5A2,2 0 0,0 20,3M16,13A2,2 0 0,1 14,15H8A2,2 0 0,1 6,13V5H16V13Z"/></svg><span class="text-xs font-medium nav-text">SLR</span></a></li>
-                
-                <li><a href="#" class="nav-item flex flex-col items-center p-1 text-slate-400" data-target="app6-view"><svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm0 2v4h10V4H7zm3 6h4v2h-4v-2zm-3 4h4v2H7v-2zm0 4h4v2H7v-2zm6-4h4v6h-4v-6z"/></svg><span class="text-xs font-medium nav-text">VAT</span></a></li>
+            <ul id="bottom-nav-list" class="flex justify-around items-center h-14 overflow-x-auto gap-1 px-1">
+                <!-- Populated dynamically by renderAppCenter() -->
             </ul>
         </nav>
     </div>
 
-    <script>
-        document.addEventListener('DOMContentLoaded', () => {
-            const navItems = document.querySelectorAll('.nav-item');
-            const appViews = document.querySelectorAll('.app-view');
+    <!-- Firebase SDK & Application Logic (ES Module) -->
+    <script type="module">
+        // Import Firebase SDKs from Google CDN (required for standalone HTML files)
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAnalytics } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-analytics.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, doc, addDoc, getDoc, getDocs, setDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
-            const handleNavClick = (event) => {
-                event.preventDefault();
-                const clickedItem = event.currentTarget;
-                const targetId = clickedItem.dataset.target;
+        // Your web app's Firebase configuration
+        const firebaseConfig = {
+            apiKey: "AIzaSyB7_pnmwHj6aOeZRTykPvNusNFYReaTY6Q",
+            authDomain: "hrsm-j.firebaseapp.com",
+            projectId: "hrsm-j",
+            storageBucket: "hrsm-j.firebasestorage.app",
+            messagingSenderId: "45063715478",
+            appId: "1:45063715478:web:cc2dd21b83dd195771e0b7",
+            measurementId: "G-8HQDG2LTKP"
+        };
 
-                navItems.forEach(item => item.classList.remove('active'));
-                clickedItem.classList.add('active');
-                
-                appViews.forEach(view => {
-                    view.classList.add('hidden');
+        // Initialize Firebase App, Firestore, and Auth
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        const auth = getAuth(app);
+
+        // Initialize Analytics safely (wrapped in try/catch in case blocked by browser/iframe)
+        let analytics = null;
+        try {
+            analytics = getAnalytics(app);
+        } catch (err) {
+            console.warn("Firebase Analytics could not be initialized in this environment:", err);
+        }
+
+        // Expose Firebase instances globally if needed by helper scripts
+        window.firebaseServices = { app, db, auth, analytics };
+
+        let currentUser = null;
+        let currentEmployee = null; // Stores the verified Active employee for the session
+
+        // In-memory index cache for instant O(1) employee lookup during login
+        let employeeIndexMap = new Map();
+        let employeesCacheLoaded = false;
+        let employeesLoadPromise = null;
+
+        /**
+         * Pre-loads and indexes the `employees` collection in the background
+         * so login verification is nearly instantaneous when the user clicks Sign In.
+         */
+        const preloadEmployees = (forceRefresh = false) => {
+            if (employeesCacheLoaded && !forceRefresh) {
+                return Promise.resolve(employeeIndexMap);
+            }
+            if (employeesLoadPromise && !forceRefresh) {
+                return employeesLoadPromise;
+            }
+
+            employeesLoadPromise = (async () => {
+                const authedUser = await initAuth();
+                if (!authedUser) return employeeIndexMap;
+
+                const snapshot = await getDocs(collection(db, "employees"));
+                const nextIndex = new Map();
+
+                snapshot.forEach((docSnap) => {
+                    const data = docSnap.data();
+                    const record = { id: docSnap.id, ...data };
+
+                    const candidateKeys = [
+                        docSnap.id,
+                        data.employeeId,
+                        data.empId,
+                        data.staffId,
+                        data.code,
+                        data.username,
+                        data.email,
+                        data.phone
+                    ]
+                        .filter(Boolean)
+                        .map((val) => String(val).trim().toLowerCase());
+
+                    candidateKeys.forEach((key) => {
+                        if (!nextIndex.has(key)) {
+                            nextIndex.set(key, record);
+                        }
+                    });
                 });
 
-                const targetView = document.getElementById(targetId);
-                if (targetView) {
-                    targetView.classList.remove('hidden');
-
-                    const iframe = targetView.querySelector('iframe');
-                    const loadingContainer = targetView.querySelector('.loading-container');
-
-                    if (iframe && !iframe.src) {
-                        if (loadingContainer) loadingContainer.classList.remove('hidden');
-                        iframe.classList.add('hidden');
-
-                        iframe.onload = () => {
-                            if (loadingContainer) loadingContainer.classList.add('hidden');
-                            iframe.classList.remove('hidden');
-                        };
-                        
-                        iframe.src = iframe.dataset.src;
-                    }
-                }
-            };
-
-            navItems.forEach(item => {
-                item.addEventListener('click', handleNavClick);
+                employeeIndexMap = nextIndex;
+                employeesCacheLoaded = true;
+                return employeeIndexMap;
+            })().catch((err) => {
+                console.warn("Background employee preload failed:", err);
+                return employeeIndexMap;
+            }).finally(() => {
+                employeesLoadPromise = null;
             });
 
-            document.querySelector('.nav-item[data-target="home-view"]').click();
+            return employeesLoadPromise;
+        };
+
+        /**
+         * Updates the connection status badges on both the Home screen and Login Modal
+         */
+        const updateStatusBadge = (text, dotColorClass, pulse = true) => {
+            const homeText = document.getElementById('firebase-status-text');
+            const homeDot = document.getElementById('firebase-status-dot');
+            const modalText = document.getElementById('modal-db-text');
+            const modalDot = document.getElementById('modal-db-dot');
+
+            const dotClasses = `w-2 h-2 rounded-full ${dotColorClass}${pulse ? ' animate-pulse' : ''}`;
+
+            if (homeText) homeText.textContent = text;
+            if (homeDot) homeDot.className = dotClasses;
+            if (modalText) modalText.textContent = text;
+            if (modalDot) modalDot.className = dotClasses;
+        };
+
+        /**
+         * Records user actions to Firestore `userLogs` collection (non-blocking)
+         */
+        const logUserActivity = (action, details = {}) => {
+            if (!currentUser) return;
+            addDoc(collection(db, "userLogs"), {
+                action,
+                employeeId: currentEmployee ? currentEmployee.id : null,
+                employeeName: currentEmployee ? currentEmployee.displayName : null,
+                authUid: currentUser.uid,
+                timestamp: serverTimestamp(),
+                ...details
+            }).catch((err) => {
+                console.warn("Could not write to userLogs:", err);
+            });
+        };
+
+        // Deduplicated promise so concurrent callers share the same Firebase Auth handshake
+        let authInitPromise = null;
+
+        /**
+         * Ensures the client is authenticated with Firebase Auth to satisfy `isAuthenticated()` rules
+         */
+        const initAuth = () => {
+            if (currentUser) return Promise.resolve(currentUser);
+            if (auth.currentUser) {
+                currentUser = auth.currentUser;
+                return Promise.resolve(currentUser);
+            }
+            if (authInitPromise) return authInitPromise;
+
+            authInitPromise = signInAnonymously(auth)
+                .then((credential) => {
+                    currentUser = credential.user;
+                    updateStatusBadge("Database Connected", "bg-emerald-400", false);
+                    return currentUser;
+                })
+                .catch((error) => {
+                    console.error("Firebase Auth initialization error:", error);
+                    updateStatusBadge("Connection Failed", "bg-rose-500", false);
+                    return null;
+                })
+                .finally(() => {
+                    authInitPromise = null;
+                });
+
+            return authInitPromise;
+        };
+
+        // Listen for authentication state changes
+        onAuthStateChanged(auth, (user) => {
+            if (user) {
+                currentUser = user;
+                updateStatusBadge("Database Connected", "bg-emerald-400", false);
+                // Warm up the employee lookup cache and load saved app configuration
+                preloadEmployees();
+                loadAppConfigFromFirestore();
+            } else {
+                currentUser = null;
+            }
         });
+
+        // Start Firebase authentication immediately
+        initAuth();
+
+        // ==========================================
+        // Application & Link Configuration (Sorted by Number Range)
+        // ==========================================
+        const APP_CONFIG_STORAGE_KEY = "jlw_app_center_config_v1";
+        const APP_CONFIG_DOC_REF = () => doc(db, "systemConfig", "appCenterLinks");
+
+        const ICON_SVGS = {
+            home: '<svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L1 12h3v8h6v-6h4v6h6v-8h3L12 2z"></path></svg>',
+            cash: '<svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M3,6H21V18H3V6M12,9A3,3 0 0,1 15,12A3,3 0 0,1 12,15A3,3 0 0,1 9,12A3,3 0 0,1 12,9M2,4A2,2 0 0,1 4,2H20A2,2 0 0,1 22,4V20A2,2 0 0,1 20,22H4A2,2 0 0,1 2,20V4Z"></path></svg>',
+            po: '<svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M19 3H5c-1.11 0-2 .89-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5a2 2 0 0 0-2-2m-2 14H7v-2h10v2m0-4H7v-2h10v2m0-4H7V7h10v2Z"/></svg>',
+            hr: '<svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M12,5A3,3 0 0,1 15,8A3,3 0 0,1 12,11A3,3 0 0,1 9,8A3,3 0 0,1 12,5M12,19.2C9.5,19.2 7.29,17.92 6,16C6,14 10,12.9 12,12.9C14,12.9 18,14 18,16C16.71,17.92 14.5,19.2 12,19.2Z"/></svg>',
+            coffee: '<svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M2,21H20V19H2V21M20,8H18V5H20V8M20,3H4v10A4,4 0 0,0 8,17H14A4,4 0 0,0 18,13V10H20A2,2 0 0,0 22,8V5A2,2 0 0,0 20,3M16,13A2,2 0 0,1 14,15H8A2,2 0 0,1 6,13V5H16V13Z"/></svg>',
+            vat: '<svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm0 2v4h10V4H7zm3 6h4v2h-4v-2zm-3 4h4v2H7v-2zm0 4h4v2H7v-2zm6-4h4v6h-4v-6z"/></svg>',
+            chart: '<svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M3,3H5V19H21V21H3V3M7,13H10V17H7V13M12,9H15V17H12V9M17,5H20V17H17V5Z"/></svg>',
+            globe: '<svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M11,19.93C7.05,19.44 4,16.08 4,12C4,11.38 4.08,10.78 4.21,10.21L9,15V16A2,2 0 0,0 11,18M17.9,17.39C17.64,16.58 16.9,16 16,16H15V13A1,1 0 0,0 14,12H8V10H10A1,1 0 0,0 11,9V7H13A2,2 0 0,0 15,5V4.59C17.93,5.78 20,8.65 20,12C20,14.08 19.2,15.97 17.9,17.39Z"/></svg>',
+            settings: '<svg class="w-6 h-6 mb-1" viewBox="0 0 24 24" fill="currentColor"><path d="M12,15.5A3.5,3.5 0 0,1 8.5,12A3.5,3.5 0 0,1 12,8.5A3.5,3.5 0 0,1 15.5,12A3.5,3.5 0 0,1 12,15.5M19.43,12.97C19.47,12.65 19.5,12.33 19.5,12C19.5,11.67 19.47,11.34 19.43,11L21.54,9.37C21.73,9.22 21.78,8.95 21.66,8.73L19.66,5.27C19.54,5.05 19.27,4.96 19.05,5.05L16.56,6.05C16.04,5.66 15.5,5.32 14.87,5.07L14.5,2.42C14.46,2.18 14.25,2 14,2H10C9.75,2 9.54,2.18 9.5,2.42L9.13,5.07C8.5,5.32 7.96,5.66 7.44,6.05L4.95,5.05C4.73,4.96 4.46,5.05 4.34,5.27L2.34,8.73C2.21,8.95 2.27,9.22 2.46,9.37L4.57,11C4.53,11.34 4.5,11.67 4.5,12C4.5,12.33 4.53,12.65 4.57,12.97L2.46,14.63C2.27,14.78 2.21,15.05 2.34,15.27L4.34,18.73C4.46,18.95 4.73,19.03 4.95,18.95L7.44,17.94C7.96,18.34 8.5,18.68 9.13,18.93L9.5,21.58C9.54,21.82 9.75,22 10,22H14C14.25,22 14.46,21.82 14.5,21.58L14.87,18.93C15.5,18.67 16.04,18.34 16.56,17.94L19.05,18.95C19.27,19.03 19.54,18.95 19.66,18.73L21.66,15.27C21.78,15.05 21.73,14.78 21.54,14.63L19.43,12.97Z"/></svg>'
+        };
+
+        const DEFAULT_APPS = [
+            { id: "app1", name: "CashFlow", url: "https://jlw168.github.io/App-Center/CashFlow.html", order: 1, icon: "cash" },
+            { id: "app2", name: "PO", url: "https://jlw168.github.io/POS/", order: 2, icon: "po" },
+            { id: "app3", name: "HR", url: "https://jlw168.github.io/App-Center/SmartHRsystem.html", order: 3, icon: "hr" },
+            { id: "app7", name: "SLR", url: "https://jlw168.github.io/App-Center/SLR.html", order: 4, icon: "coffee" },
+            { id: "app6", name: "VAT", url: "https://jlw168.github.io/App-Center/VAT-gov.html", order: 5, icon: "vat" }
+        ];
+
+        let appConfigState = {
+            apps: [...DEFAULT_APPS],
+            rangeMin: null,
+            rangeMax: null
+        };
+        let activeViewId = "home-view";
+        let pendingDeleteAppId = null;
+
+        // Load cached config immediately from localStorage for instant UI rendering
+        try {
+            const cached = localStorage.getItem(APP_CONFIG_STORAGE_KEY);
+            if (cached) {
+                const parsed = JSON.parse(cached);
+                if (Array.isArray(parsed.apps) && parsed.apps.length > 0) {
+                    appConfigState = {
+                        apps: parsed.apps,
+                        rangeMin: parsed.rangeMin ?? null,
+                        rangeMax: parsed.rangeMax ?? null
+                    };
+                }
+            }
+        } catch (err) {
+            console.warn("Could not read cached app config:", err);
+        }
+
+        const dynamicAppViewsContainer = document.getElementById('dynamic-app-views');
+        const bottomNavList = document.getElementById('bottom-nav-list');
+
+        /**
+         * Returns applications sorted ascending by numeric Order # and filtered by number range
+         */
+        const getSortedApps = (applyRangeFilter = false) => {
+            const sorted = [...appConfigState.apps].sort((a, b) => {
+                const diff = (Number(a.order) || 0) - (Number(b.order) || 0);
+                return diff !== 0 ? diff : String(a.name).localeCompare(String(b.name));
+            });
+
+            if (!applyRangeFilter) return sorted;
+
+            return sorted.filter((appItem) => {
+                const num = Number(appItem.order);
+                if (appConfigState.rangeMin !== null && num < appConfigState.rangeMin) return false;
+                if (appConfigState.rangeMax !== null && num > appConfigState.rangeMax) return false;
+                return true;
+            });
+        };
+
+        /**
+         * Renders dynamic iframe views and bottom navigation bar based on current sorted & filtered apps
+         */
+        const renderAppCenter = () => {
+            const visibleApps = getSortedApps(true);
+            const visibleIds = new Set(visibleApps.map((a) => `${a.id}-view`));
+
+            // Keep existing loaded iframes intact if their URL hasn't changed; remove deleted/hidden ones
+            const existingViews = Array.from(dynamicAppViewsContainer.querySelectorAll('.app-view'));
+            existingViews.forEach((el) => {
+                const appMatch = visibleApps.find((a) => `${a.id}-view` === el.id);
+                if (!appMatch) {
+                    el.remove();
+                } else {
+                    const iframe = el.querySelector('iframe');
+                    if (iframe && iframe.dataset.src !== appMatch.url) {
+                        iframe.dataset.src = appMatch.url;
+                        iframe.title = `${appMatch.name} Application`;
+                        if (iframe.src) {
+                            iframe.src = appMatch.url;
+                        }
+                    }
+                    const loadingText = el.querySelector('.loading-label');
+                    if (loadingText) loadingText.textContent = `Loading ${appMatch.name}...`;
+                }
+            });
+
+            // Create views for any newly added or newly visible apps
+            visibleApps.forEach((appItem) => {
+                const viewId = `${appItem.id}-view`;
+                if (!document.getElementById(viewId)) {
+                    const viewDiv = document.createElement('div');
+                    viewDiv.id = viewId;
+                    viewDiv.className = "app-view hidden absolute inset-0 flex items-center justify-center text-slate-400";
+                    viewDiv.innerHTML = `
+                        <div class="loading-container text-center">
+                            <div class="spinner mx-auto mb-4"></div>
+                            <p class="loading-label text-lg"></p>
+                        </div>
+                        <iframe frameborder="0" class="w-full h-full hidden"></iframe>
+                    `;
+                    viewDiv.querySelector('.loading-label').textContent = `Loading ${appItem.name}...`;
+                    const iframe = viewDiv.querySelector('iframe');
+                    iframe.dataset.src = appItem.url;
+                    iframe.title = `${appItem.name} Application`;
+                    dynamicAppViewsContainer.appendChild(viewDiv);
+                }
+            });
+
+            // If the currently active view is no longer in range, switch back to Home
+            if (activeViewId !== "home-view" && !visibleIds.has(activeViewId)) {
+                activeViewId = "home-view";
+                document.querySelectorAll('.app-view').forEach((v) => v.classList.add('hidden'));
+                const homeView = document.getElementById('home-view');
+                if (homeView) homeView.classList.remove('hidden');
+            }
+
+            // Rebuild Bottom Navigation Bar (Home + Sorted Apps in Range + Settings)
+            bottomNavList.innerHTML = "";
+
+            const createNavItem = (targetId, label, iconKey, isSettings = false) => {
+                const li = document.createElement('li');
+                li.className = "flex-shrink-0 min-w-[54px]";
+                const a = document.createElement('a');
+                a.href = "#";
+                a.className = `nav-item flex flex-col items-center p-1 text-slate-400${!isSettings && activeViewId === targetId ? ' active' : ''}`;
+                a.innerHTML = `${ICON_SVGS[iconKey] || ICON_SVGS.globe}<span class="text-xs font-medium nav-text truncate max-w-[68px]"></span>`;
+                a.querySelector('.nav-text').textContent = label;
+
+                if (isSettings) {
+                    a.addEventListener('click', (e) => {
+                        e.preventDefault();
+                        openSettingsModal();
+                    });
+                } else {
+                    a.dataset.target = targetId;
+                    a.addEventListener('click', handleNavClick);
+                }
+
+                li.appendChild(a);
+                return li;
+            };
+
+            bottomNavList.appendChild(createNavItem("home-view", "Home", "home"));
+            visibleApps.forEach((appItem) => {
+                bottomNavList.appendChild(createNavItem(`${appItem.id}-view`, appItem.name, appItem.icon));
+            });
+            // Show Settings tab only for logged-in users with the Admin role
+            if (currentEmployee && currentEmployee.isAdmin) {
+                bottomNavList.appendChild(createNavItem("settings", "Settings", "settings", true));
+            }
+        };
+
+        /**
+         * Persists app configuration to localStorage & Firestore (`systemConfig/appCenterLinks`)
+         * Restricted to Admin role users only.
+         */
+        const saveAppConfig = async () => {
+            if (!currentEmployee || !currentEmployee.isAdmin) return;
+
+            try {
+                localStorage.setItem(APP_CONFIG_STORAGE_KEY, JSON.stringify(appConfigState));
+            } catch (err) {
+                console.warn("Could not save app config to localStorage:", err);
+            }
+
+            if (currentUser) {
+                try {
+                    await setDoc(APP_CONFIG_DOC_REF(), {
+                        apps: appConfigState.apps,
+                        rangeMin: appConfigState.rangeMin,
+                        rangeMax: appConfigState.rangeMax,
+                        updatedAt: serverTimestamp(),
+                        updatedBy: currentEmployee ? currentEmployee.displayName : "System"
+                    });
+                } catch (err) {
+                    console.warn("Could not sync app config to Firestore:", err);
+                }
+            }
+        };
+
+        /**
+         * Loads saved app configuration from Firestore (`systemConfig/appCenterLinks`)
+         */
+        const loadAppConfigFromFirestore = async () => {
+            try {
+                const snap = await getDoc(APP_CONFIG_DOC_REF());
+                if (snap.exists()) {
+                    const data = snap.data();
+                    if (Array.isArray(data.apps) && data.apps.length > 0) {
+                        appConfigState = {
+                            apps: data.apps,
+                            rangeMin: data.rangeMin ?? null,
+                            rangeMax: data.rangeMax ?? null
+                        };
+                        try {
+                            localStorage.setItem(APP_CONFIG_STORAGE_KEY, JSON.stringify(appConfigState));
+                        } catch (_) {}
+                        renderAppCenter();
+                        if (!settingsModal.classList.contains('hidden')) {
+                            renderSettingsList();
+                            syncRangeInputs();
+                        }
+                    }
+                }
+            } catch (err) {
+                console.warn("Could not load app config from Firestore:", err);
+            }
+        };
+
+        // ==========================================
+        // Settings Modal UI & Handlers
+        // ==========================================
+        const settingsModal = document.getElementById('settings-modal');
+        const closeSettingsBtn = document.getElementById('close-settings-btn');
+        const openSettingsHomeBtn = document.getElementById('open-settings-home-btn');
+        const settingsFeedback = document.getElementById('settings-feedback');
+        const rangeMinInput = document.getElementById('range-min');
+        const rangeMaxInput = document.getElementById('range-max');
+        const applyRangeBtn = document.getElementById('apply-range-btn');
+        const clearRangeBtn = document.getElementById('clear-range-btn');
+        const appConfigForm = document.getElementById('app-config-form');
+        const appFormTitle = document.getElementById('app-form-title');
+        const cancelEditBtn = document.getElementById('cancel-edit-btn');
+        const editAppIdInput = document.getElementById('edit-app-id');
+        const appNameInput = document.getElementById('app-name-input');
+        const appOrderInput = document.getElementById('app-order-input');
+        const appIconInput = document.getElementById('app-icon-input');
+        const appUrlInput = document.getElementById('app-url-input');
+        const saveAppBtnText = document.getElementById('save-app-btn-text');
+        const settingsAppsList = document.getElementById('settings-apps-list');
+        const appsCountEl = document.getElementById('apps-count');
+        const resetDefaultsBtn = document.getElementById('reset-defaults-btn');
+
+        let feedbackTimer = null;
+        const showSettingsFeedback = (message, type = "success") => {
+            clearTimeout(feedbackTimer);
+            settingsFeedback.textContent = message;
+            settingsFeedback.className = `p-3 rounded-xl text-xs sm:text-sm font-medium flex items-center gap-2 ${
+                type === "error"
+                    ? "bg-rose-500/15 border border-rose-500/40 text-rose-300"
+                    : "bg-emerald-500/15 border border-emerald-500/40 text-emerald-300"
+            }`;
+            settingsFeedback.classList.remove('hidden');
+            feedbackTimer = setTimeout(() => {
+                settingsFeedback.classList.add('hidden');
+            }, 3000);
+        };
+
+        const syncRangeInputs = () => {
+            rangeMinInput.value = appConfigState.rangeMin !== null ? appConfigState.rangeMin : "";
+            rangeMaxInput.value = appConfigState.rangeMax !== null ? appConfigState.rangeMax : "";
+        };
+
+        const resetAppForm = () => {
+            editAppIdInput.value = "";
+            appConfigForm.reset();
+            const maxOrder = appConfigState.apps.reduce((max, a) => Math.max(max, Number(a.order) || 0), 0);
+            appOrderInput.value = maxOrder + 1;
+            appFormTitle.textContent = "Add New Application";
+            saveAppBtnText.textContent = "Add Application";
+            cancelEditBtn.classList.add('hidden');
+        };
+
+        const openSettingsModal = () => {
+            if (!currentEmployee) {
+                loginModal.classList.remove('hidden');
+                return;
+            }
+            if (!currentEmployee.isAdmin) {
+                return;
+            }
+            pendingDeleteAppId = null;
+            syncRangeInputs();
+            resetAppForm();
+            renderSettingsList();
+            settingsModal.classList.remove('hidden');
+        };
+
+        const closeSettingsModal = () => {
+            settingsModal.classList.add('hidden');
+            pendingDeleteAppId = null;
+        };
+
+        const renderSettingsList = () => {
+            const sortedAll = getSortedApps(false);
+            appsCountEl.textContent = sortedAll.length;
+            settingsAppsList.innerHTML = "";
+
+            if (sortedAll.length === 0) {
+                settingsAppsList.innerHTML = `<div class="p-4 text-center text-xs text-slate-400 rounded-xl bg-slate-900/50 border border-slate-700/60">No applications configured yet. Add one above!</div>`;
+                return;
+            }
+
+            sortedAll.forEach((appItem) => {
+                const num = Number(appItem.order);
+                const inRange =
+                    (appConfigState.rangeMin === null || num >= appConfigState.rangeMin) &&
+                    (appConfigState.rangeMax === null || num <= appConfigState.rangeMax);
+
+                const row = document.createElement('div');
+                row.className = `p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition ${
+                    inRange
+                        ? "bg-slate-900/70 border-slate-700/80"
+                        : "bg-slate-900/35 border-slate-800 opacity-60"
+                }`;
+
+                const infoWrap = document.createElement('div');
+                infoWrap.className = "flex items-center gap-3 min-w-0";
+
+                const badge = document.createElement('span');
+                badge.className = "w-8 h-8 rounded-lg bg-blue-600/20 border border-blue-500/30 text-blue-400 font-bold text-xs flex items-center justify-center flex-shrink-0";
+                badge.textContent = `#${appItem.order}`;
+
+                const textWrap = document.createElement('div');
+                textWrap.className = "min-w-0";
+                const titleRow = document.createElement('div');
+                titleRow.className = "flex items-center gap-2";
+                const nameEl = document.createElement('span');
+                nameEl.className = "text-sm font-semibold text-slate-100 truncate";
+                nameEl.textContent = appItem.name;
+                titleRow.appendChild(nameEl);
+
+                if (!inRange) {
+                    const outTag = document.createElement('span');
+                    outTag.className = "px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-700 text-slate-300";
+                    outTag.textContent = "Outside Range";
+                    titleRow.appendChild(outTag);
+                }
+
+                const urlEl = document.createElement('p');
+                urlEl.className = "text-xs text-slate-400 truncate";
+                urlEl.textContent = appItem.url;
+
+                textWrap.appendChild(titleRow);
+                textWrap.appendChild(urlEl);
+                infoWrap.appendChild(badge);
+                infoWrap.appendChild(textWrap);
+
+                const actionsWrap = document.createElement('div');
+                actionsWrap.className = "flex items-center gap-1.5 flex-shrink-0 self-end sm:self-center";
+
+                const editBtn = document.createElement('button');
+                editBtn.type = "button";
+                editBtn.className = "px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-blue-600/20 text-slate-300 hover:text-blue-400 border border-slate-700 text-xs font-medium transition";
+                editBtn.textContent = "Edit";
+                editBtn.addEventListener('click', () => {
+                    editAppIdInput.value = appItem.id;
+                    appNameInput.value = appItem.name;
+                    appOrderInput.value = appItem.order;
+                    appIconInput.value = appItem.icon || "globe";
+                    appUrlInput.value = appItem.url;
+                    appFormTitle.textContent = `Edit Application: ${appItem.name}`;
+                    saveAppBtnText.textContent = "Update Application";
+                    cancelEditBtn.classList.remove('hidden');
+                    appNameInput.focus();
+                });
+
+                const deleteBtn = document.createElement('button');
+                deleteBtn.type = "button";
+                if (pendingDeleteAppId === appItem.id) {
+                    deleteBtn.className = "px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition";
+                    deleteBtn.textContent = "Confirm Delete";
+                    deleteBtn.addEventListener('click', async () => {
+                        appConfigState.apps = appConfigState.apps.filter((a) => a.id !== appItem.id);
+                        pendingDeleteAppId = null;
+                        if (editAppIdInput.value === appItem.id) resetAppForm();
+                        renderAppCenter();
+                        renderSettingsList();
+                        await saveAppConfig();
+                        logUserActivity("delete_app_link", { appId: appItem.id, appName: appItem.name });
+                        showSettingsFeedback(`Removed "${appItem.name}".`);
+                    });
+                } else {
+                    deleteBtn.className = "px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/30 text-xs font-medium transition";
+                    deleteBtn.textContent = "Delete";
+                    deleteBtn.addEventListener('click', () => {
+                        pendingDeleteAppId = appItem.id;
+                        renderSettingsList();
+                    });
+                }
+
+                actionsWrap.appendChild(editBtn);
+                actionsWrap.appendChild(deleteBtn);
+
+                row.appendChild(infoWrap);
+                row.appendChild(actionsWrap);
+                settingsAppsList.appendChild(row);
+            });
+        };
+
+        // Settings Modal Event Listeners
+        if (openSettingsHomeBtn) openSettingsHomeBtn.addEventListener('click', openSettingsModal);
+        if (closeSettingsBtn) closeSettingsBtn.addEventListener('click', closeSettingsModal);
+        if (cancelEditBtn) cancelEditBtn.addEventListener('click', resetAppForm);
+
+        settingsModal.addEventListener('click', (e) => {
+            if (e.target === settingsModal) closeSettingsModal();
+        });
+
+        applyRangeBtn.addEventListener('click', async () => {
+            const minVal = rangeMinInput.value.trim() === "" ? null : Number(rangeMinInput.value);
+            const maxVal = rangeMaxInput.value.trim() === "" ? null : Number(rangeMaxInput.value);
+
+            if (minVal !== null && maxVal !== null && minVal > maxVal) {
+                showSettingsFeedback("Invalid range: 'From #' must be less than or equal to 'To #'.", "error");
+                return;
+            }
+
+            appConfigState.rangeMin = minVal;
+            appConfigState.rangeMax = maxVal;
+            renderAppCenter();
+            renderSettingsList();
+            await saveAppConfig();
+            logUserActivity("update_app_number_range", { rangeMin: minVal, rangeMax: maxVal });
+            showSettingsFeedback("Display number range updated and sorted.");
+        });
+
+        clearRangeBtn.addEventListener('click', async () => {
+            appConfigState.rangeMin = null;
+            appConfigState.rangeMax = null;
+            syncRangeInputs();
+            renderAppCenter();
+            renderSettingsList();
+            await saveAppConfig();
+            showSettingsFeedback("Showing all applications sorted by Order #.");
+        });
+
+        appConfigForm.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const name = appNameInput.value.trim();
+            const url = appUrlInput.value.trim();
+            const order = Number(appOrderInput.value);
+            const icon = appIconInput.value || "globe";
+            const editingId = editAppIdInput.value.trim();
+
+            if (!name || !url || Number.isNaN(order)) {
+                showSettingsFeedback("Please fill in App Name, valid URL, and numeric Order #.", "error");
+                return;
+            }
+
+            if (editingId) {
+                appConfigState.apps = appConfigState.apps.map((item) =>
+                    item.id === editingId ? { ...item, name, url, order, icon } : item
+                );
+                showSettingsFeedback(`Updated "${name}" (Order #${order}).`);
+                logUserActivity("edit_app_link", { appId: editingId, appName: name, order });
+            } else {
+                const newId = `app_${Date.now()}`;
+                appConfigState.apps.push({ id: newId, name, url, order, icon });
+                showSettingsFeedback(`Added "${name}" (Order #${order}).`);
+                logUserActivity("add_app_link", { appId: newId, appName: name, order });
+            }
+
+            pendingDeleteAppId = null;
+            renderAppCenter();
+            renderSettingsList();
+            resetAppForm();
+            await saveAppConfig();
+        });
+
+        let confirmResetPending = false;
+        resetDefaultsBtn.addEventListener('click', async () => {
+            if (!confirmResetPending) {
+                confirmResetPending = true;
+                resetDefaultsBtn.textContent = "Click again to confirm reset";
+                resetDefaultsBtn.classList.add('text-amber-400', 'font-semibold');
+                setTimeout(() => {
+                    confirmResetPending = false;
+                    resetDefaultsBtn.textContent = "Reset Defaults";
+                    resetDefaultsBtn.classList.remove('text-amber-400', 'font-semibold');
+                }, 4000);
+                return;
+            }
+            confirmResetPending = false;
+            resetDefaultsBtn.textContent = "Reset Defaults";
+            resetDefaultsBtn.classList.remove('text-amber-400', 'font-semibold');
+
+            appConfigState = {
+                apps: [...DEFAULT_APPS],
+                rangeMin: null,
+                rangeMax: null
+            };
+            syncRangeInputs();
+            resetAppForm();
+            renderAppCenter();
+            renderSettingsList();
+            await saveAppConfig();
+            showSettingsFeedback("Restored default applications and cleared range filter.");
+        });
+
+        // ==========================================
+        // Login Secure Modal Logic
+        // ==========================================
+        const loginModal = document.getElementById('login-modal');
+        const loginForm = document.getElementById('login-form');
+        const loginIdentifierInput = document.getElementById('login-identifier');
+        const loginPasswordInput = document.getElementById('login-password');
+        const loginErrorBox = document.getElementById('login-error-box');
+        const loginErrorText = document.getElementById('login-error-text');
+        const loginSubmitBtn = document.getElementById('login-submit-btn');
+        const loginBtnText = document.getElementById('login-btn-text');
+        const loginBtnSpinner = document.getElementById('login-btn-spinner');
+        const loginBtnShield = document.getElementById('login-btn-shield');
+        const loginCard = document.getElementById('login-card');
+        const eyeIcon = document.getElementById('eye-icon');
+        const togglePasswordBtn = document.getElementById('toggle-password-btn');
+        const employeeSessionBar = document.getElementById('employee-session-bar');
+        const sessionEmpAvatar = document.getElementById('session-emp-avatar');
+        const sessionEmpName = document.getElementById('session-emp-name');
+        const sessionEmpRole = document.getElementById('session-emp-role');
+        const logoutBtn = document.getElementById('logout-btn');
+
+        /**
+         * Generates 1–2 uppercase initials from an employee's display name
+         */
+        const getInitials = (name) => {
+            const parts = String(name || "E").trim().split(/\s+/).filter(Boolean);
+            if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+            return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+        };
+
+        /**
+         * Determines whether an employee document has the Admin role
+         */
+        const isAdminUser = (docData) => {
+            if (!docData) return false;
+            if (docData.isAdmin === true) return true;
+            const roleFields = [
+                docData.role,
+                docData.userRole,
+                docData.systemRole,
+                docData.accessRole,
+                docData.accessLevel
+            ]
+                .filter(Boolean)
+                .map((val) => String(val).trim().toLowerCase());
+            return roleFields.some((r) =>
+                r === "admin" || r === "administrator" || r === "super admin" || r === "superadmin"
+            );
+        };
+
+        const clearLoginError = () => {
+            loginErrorText.textContent = "";
+            loginErrorBox.classList.add('hidden');
+        };
+
+        const showLoginError = (message) => {
+            loginErrorText.textContent = message;
+            loginErrorBox.classList.remove('hidden');
+            if (loginCard) {
+                loginCard.classList.remove('animate-shake');
+                void loginCard.offsetWidth; // Trigger reflow to restart animation
+                loginCard.classList.add('animate-shake');
+            }
+        };
+
+        const setLoginLoading = (isLoading) => {
+            loginSubmitBtn.disabled = isLoading;
+            loginBtnText.textContent = isLoading ? "Verifying Credentials..." : "Authenticate & Sign In";
+            if (isLoading) {
+                loginBtnSpinner.classList.remove('hidden');
+                if (loginBtnShield) loginBtnShield.classList.add('hidden');
+            } else {
+                loginBtnSpinner.classList.add('hidden');
+                if (loginBtnShield) loginBtnShield.classList.remove('hidden');
+            }
+        };
+
+        // Toggle password / PIN visibility with dynamic eye / eye-off icon
+        if (togglePasswordBtn) {
+            togglePasswordBtn.addEventListener('click', () => {
+                const isPassword = loginPasswordInput.type === 'password';
+                loginPasswordInput.type = isPassword ? 'text' : 'password';
+                if (eyeIcon) {
+                    eyeIcon.innerHTML = isPassword
+                        ? '<path d="M11.83,9L15,12.16C15,12.11 15,12.05 15,12A3,3 0 0,0 12,9C11.94,9 11.89,9 11.83,9M7.53,9.8L9.08,11.35C9.03,11.56 9,11.77 9,12A3,3 0 0,0 12,15C12.22,15 12.44,14.97 12.65,14.92L14.2,16.47C13.53,16.8 12.79,17 12,17A5,5 0 0,1 7,12C7,11.21 7.2,10.47 7.53,9.8M2,4.27L4.28,6.55L4.73,7C3.08,8.3 1.78,10 1,12C2.73,16.39 7,19.5 12,19.5C13.55,19.5 15.03,19.2 16.38,18.66L16.81,19.08L19.73,22L21,20.73L3.27,3M12,7A5,5 0 0,1 17,12C17,12.64 16.87,13.26 16.64,13.82L19.57,16.75C21.07,15.5 22.27,13.86 23,12C21.27,7.61 17,4.5 12,4.5C10.6,4.5 9.26,4.75 8,5.2L10.17,7.35C10.74,7.13 11.35,7 12,7Z"/>'
+                        : '<path d="M12,9A3,3 0 0,0 9,12A3,3 0 0,0 12,15A3,3 0 0,0 15,12A3,3 0 0,0 12,9M12,17A5,5 0 0,1 7,12A5,5 0 0,1 12,7A5,5 0 0,1 17,12A5,5 0 0,1 12,17M12,4.5C7,4.5 2.73,7.61 1,12C2.73,16.39 7,19.5 12,19.5C17,19.5 21.27,16.39 23,12C21.27,7.61 17,4.5 12,4.5Z"/>';
+                }
+            });
+        }
+
+        /**
+         * Verifies employee against Firestore `employees` collection.
+         * Uses the pre-loaded in-memory index for instant login speed.
+         * Only employees with status === "Active" are permitted to log in.
+         * Former employees ("Resigned" or "Terminated") are blocked.
+         */
+        loginForm.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            clearLoginError();
+
+            const rawIdentifier = loginIdentifierInput.value.trim();
+            const rawPassword = loginPasswordInput.value.trim();
+
+            if (!rawIdentifier || !rawPassword) {
+                showLoginError("Please enter both your Employee ID / Email and Password / PIN.");
+                return;
+            }
+
+            setLoginLoading(true);
+
+            try {
+                // Ensure Firebase Auth is active
+                const authedUser = await initAuth();
+                if (!authedUser) {
+                    showLoginError("Unable to connect to the authentication service. Please check your internet connection.");
+                    setLoginLoading(false);
+                    return;
+                }
+
+                // Instant lookup from pre-loaded index (or await in-flight preload)
+                await preloadEmployees(false);
+                const normalizedInput = rawIdentifier.toLowerCase();
+                let matchedDoc = employeeIndexMap.get(normalizedInput) || null;
+
+                // If not found in cache, do one fresh sync in case the employee was just added
+                if (!matchedDoc) {
+                    await preloadEmployees(true);
+                    matchedDoc = employeeIndexMap.get(normalizedInput) || null;
+                }
+
+                if (!matchedDoc) {
+                    showLoginError("Employee record not found. Please check your ID, email, or username.");
+                    setLoginLoading(false);
+                    return;
+                }
+
+                // Verify Password / PIN if stored on the employee document
+                const storedSecret =
+                    matchedDoc.password ??
+                    matchedDoc.pin ??
+                    matchedDoc.passcode ??
+                    matchedDoc.loginPassword ??
+                    matchedDoc.loginPin;
+
+                if (storedSecret !== undefined && storedSecret !== null && String(storedSecret).trim() !== "") {
+                    if (String(storedSecret).trim() !== rawPassword) {
+                        showLoginError("Incorrect password or PIN. Please try again.");
+                        setLoginLoading(false);
+                        return;
+                    }
+                }
+
+                // STRICT STATUS CHECK: Only `status == "Active"` is allowed to log in
+                const empStatus = String(matchedDoc.status || "").trim();
+
+                if (empStatus === "Resigned" || empStatus === "Terminated") {
+                    showLoginError(`Access Denied: Former employee accounts (${empStatus}) are not allowed to log in.`);
+                    // Non-blocking audit log
+                    logUserActivity("login_blocked_former_employee", {
+                        attemptedEmployeeId: matchedDoc.id,
+                        employeeStatus: empStatus
+                    });
+                    setLoginLoading(false);
+                    return;
+                }
+
+                if (empStatus !== "Active") {
+                    showLoginError(`Access Denied: Your account status is "${empStatus || 'Unknown'}". Only Active employees can log in.`);
+                    // Non-blocking audit log
+                    logUserActivity("login_blocked_inactive_status", {
+                        attemptedEmployeeId: matchedDoc.id,
+                        employeeStatus: empStatus || "Unknown"
+                    });
+                    setLoginLoading(false);
+                    return;
+                }
+
+                // Login Approved for Active Employee (never fall back to raw UID in UI)
+                const displayName =
+                    matchedDoc.fullName ||
+                    matchedDoc.name ||
+                    matchedDoc.englishName ||
+                    matchedDoc.khmerName ||
+                    matchedDoc.username ||
+                    "Active Employee";
+
+                const roleLabel =
+                    matchedDoc.position ||
+                    matchedDoc.role ||
+                    matchedDoc.department ||
+                    matchedDoc.shop ||
+                    "Authorized Staff";
+
+                const adminAccess = isAdminUser(matchedDoc);
+
+                currentEmployee = {
+                    id: matchedDoc.id,
+                    displayName,
+                    status: empStatus,
+                    roleLabel,
+                    isAdmin: adminAccess
+                };
+
+                // Update Home screen session bar (clean profile display, no UID shown)
+                sessionEmpAvatar.textContent = getInitials(currentEmployee.displayName);
+                sessionEmpName.textContent = currentEmployee.displayName;
+                sessionEmpRole.textContent = currentEmployee.roleLabel;
+                employeeSessionBar.classList.remove('hidden');
+
+                // Show Settings button on Home screen only for Admin users
+                if (openSettingsHomeBtn) {
+                    openSettingsHomeBtn.classList.toggle('hidden', !currentEmployee.isAdmin);
+                }
+
+                // Re-render bottom navigation so Settings tab appears only for Admin users
+                renderAppCenter();
+
+                // Non-blocking audit log so UI unlocks immediately
+                logUserActivity("employee_login_success", {
+                    employeeStatus: empStatus,
+                    isAdmin: currentEmployee.isAdmin
+                });
+
+                // Smoothly unlock application and hide modal immediately
+                loginModal.classList.add('opacity-0', 'pointer-events-none');
+                setTimeout(() => {
+                    loginModal.classList.add('hidden');
+                }, 200);
+                loginForm.reset();
+
+                // Default to Home View after login
+                const homeNav = document.querySelector('.nav-item[data-target="home-view"]');
+                if (homeNav) homeNav.click();
+            } catch (error) {
+                console.error("Login verification error:", error);
+                showLoginError("Error verifying employee credentials. Please try again.");
+            } finally {
+                setLoginLoading(false);
+            }
+        });
+
+        // Handle Logout (instant UX with non-blocking log)
+        logoutBtn.addEventListener('click', () => {
+            logUserActivity("employee_logout");
+            currentEmployee = null;
+            employeeSessionBar.classList.add('hidden');
+            if (openSettingsHomeBtn) openSettingsHomeBtn.classList.add('hidden');
+            closeSettingsModal();
+            renderAppCenter();
+
+            // Reset views back to Home and show Login Secure Modal smoothly
+            activeViewId = "home-view";
+            document.querySelectorAll('.app-view').forEach(view => view.classList.add('hidden'));
+            const homeView = document.getElementById('home-view');
+            if (homeView) homeView.classList.remove('hidden');
+
+            clearLoginError();
+            loginModal.classList.remove('hidden');
+            requestAnimationFrame(() => {
+                loginModal.classList.remove('opacity-0', 'pointer-events-none');
+            });
+            loginIdentifierInput.focus();
+        });
+
+        // Application Navigation Logic (supports dynamically added & sorted apps)
+        function handleNavClick(event) {
+            event.preventDefault();
+
+            // Prevent navigation if no Active employee is logged in
+            if (!currentEmployee) {
+                loginModal.classList.remove('hidden');
+                return;
+            }
+
+            const clickedItem = event.currentTarget;
+            const targetId = clickedItem.dataset.target;
+            activeViewId = targetId;
+
+            document.querySelectorAll('.nav-item').forEach(item => item.classList.remove('active'));
+            clickedItem.classList.add('active');
+            
+            document.querySelectorAll('.app-view').forEach(view => {
+                view.classList.add('hidden');
+            });
+
+            const targetView = document.getElementById(targetId);
+            if (targetView) {
+                targetView.classList.remove('hidden');
+
+                const iframe = targetView.querySelector('iframe');
+                const loadingContainer = targetView.querySelector('.loading-container');
+
+                if (iframe && !iframe.src) {
+                    if (loadingContainer) loadingContainer.classList.remove('hidden');
+                    iframe.classList.add('hidden');
+
+                    iframe.onload = () => {
+                        if (loadingContainer) loadingContainer.classList.add('hidden');
+                        iframe.classList.remove('hidden');
+                    };
+                    
+                    iframe.src = iframe.dataset.src;
+                }
+
+                // Record navigation activity in Firestore `userLogs`
+                logUserActivity("open_app_view", { targetView: targetId });
+            }
+        }
+
+        // Initial render of dynamic navigation bar and app views
+        renderAppCenter();
     </script>
 </body>
 </html>
