@@ -812,18 +812,175 @@
                 }
             },
 
+            // Cleanly normalize numbers, formatted strings ("15,200", "1 000", "៛2,000.00"), and Khmer digits ("១,០០០")
+            normalizeAmount(rawValue) {
+                if (typeof rawValue === 'number') {
+                    return Number.isFinite(rawValue) ? rawValue : 0;
+                }
+                if (rawValue === null || rawValue === undefined) return 0;
+                const str = String(rawValue)
+                    .replace(/[\u17E0-\u17E9]/g, ch => String(ch.charCodeAt(0) - 0x17E0))
+                    .replace(/(?:KHR|USD|៛|\$|រៀល|ដុល្លារ)/gi, '')
+                    .replace(/[\s,\u00A0]+/g, '')
+                    .trim();
+                if (!str) return 0;
+                const parsed = parseFloat(str);
+                return Number.isFinite(parsed) ? parsed : 0;
+            },
+
+            // Convert non-negative integers into natural Khmer spoken words across all place values
+            // (ខ្ទង់រាយ, ខ្ទង់ដប់, ខ្ទង់រយ, ខ្ទង់ពាន់, ខ្ទង់ម៉ឺន, ខ្ទង់សែន, ខ្ទង់លាន+)
+            numberToKhmerWords(rawValue) {
+                const UNITS = ['', 'មួយ', 'ពីរ', 'បី', 'បួន', 'ប្រាំ', 'ប្រាំមួយ', 'ប្រាំពីរ', 'ប្រាំបី', 'ប្រាំបួន'];
+                const TENS = ['', 'ដប់', 'ម្ភៃ', 'សាមសិប', 'សែសិប', 'ហាសិប', 'ហុកសិប', 'ចិតសិប', 'ប៉ែតសិប', 'កៅសិប'];
+                const n = Math.floor(Math.max(0, Math.round(this.normalizeAmount(rawValue))));
+                if (n === 0) return 'សូន្យ';
+
+                const convertUnderMillion = (num) => {
+                    let rem = num;
+                    let out = '';
+                    const hundredThousands = Math.floor(rem / 100000);
+                    if (hundredThousands > 0) {
+                        out += UNITS[hundredThousands] + 'សែន';
+                        rem %= 100000;
+                    }
+                    const tenThousands = Math.floor(rem / 10000);
+                    if (tenThousands > 0) {
+                        out += UNITS[tenThousands] + 'ម៉ឺន';
+                        rem %= 10000;
+                    }
+                    const thousands = Math.floor(rem / 1000);
+                    if (thousands > 0) {
+                        out += UNITS[thousands] + 'ពាន់';
+                        rem %= 1000;
+                    }
+                    const hundreds = Math.floor(rem / 100);
+                    if (hundreds > 0) {
+                        out += UNITS[hundreds] + 'រយ';
+                        rem %= 100;
+                    }
+                    const tens = Math.floor(rem / 10);
+                    if (tens > 0) {
+                        out += TENS[tens];
+                        rem %= 10;
+                    }
+                    if (rem > 0) {
+                        out += UNITS[rem];
+                    }
+                    return out;
+                };
+
+                if (n < 1000000) return convertUnderMillion(n);
+                const millions = Math.floor(n / 1000000);
+                const remainder = n % 1000000;
+                const millionWords = this.numberToKhmerWords(millions) + 'លាន';
+                return remainder > 0 ? millionWords + convertUnderMillion(remainder) : millionWords;
+            },
+
+            formatKhrAmountInKhmer(rawAmount) {
+                const normalized = Math.max(0, Math.round(this.normalizeAmount(rawAmount)));
+                return `${this.numberToKhmerWords(normalized)}រៀល`;
+            },
+
+            formatUsdAmountInKhmer(rawAmount) {
+                const normalized = Math.max(0, this.normalizeAmount(rawAmount));
+                const totalCents = Math.round(normalized * 100);
+                const dollars = Math.floor(totalCents / 100);
+                const cents = totalCents % 100;
+                if (cents === 0) return `${this.numberToKhmerWords(dollars)}ដុល្លារ`;
+                if (dollars === 0) return `${this.numberToKhmerWords(cents)}សេន`;
+                return `${this.numberToKhmerWords(dollars)}ដុល្លារ${this.numberToKhmerWords(cents)}សេន`;
+            },
+
             formatSpokenText(amount, currency = 'KHR', targetLang = 'km') {
                 const isUsd = String(currency || 'KHR').toUpperCase() === 'USD';
-                const amtNum = Number(amount) || 0;
-                const amtStr = isUsd ? amtNum.toFixed(2) : Math.round(amtNum).toLocaleString('en-US');
+                const amtNum = Math.max(0, this.normalizeAmount(amount));
                 if (targetLang === 'km') {
                     return isUsd
-                        ? `បានទទួលប្រាក់ ${amtStr} ដុល្លារ រួចរាល់`
-                        : `បានទទួលប្រាក់ ${amtStr} រៀល រួចរាល់`;
+                        ? `បានទទួលប្រាក់ ${this.formatUsdAmountInKhmer(amtNum)} រួចរាល់`
+                        : `បានទទួលប្រាក់ ${this.formatKhrAmountInKhmer(amtNum)} រួចរាល់`;
                 }
+                const amtStr = isUsd ? amtNum.toFixed(2) : Math.round(amtNum).toLocaleString('en-US');
                 return isUsd
                     ? `Received ${amtStr} dollars`
                     : `Received ${amtStr} Riel`;
+            },
+
+            // Unit test suite verifying Khmer place-value conversion, formatting & edge cases
+            runSelfTests() {
+                const cases = [
+                    // Required core examples
+                    { input: 1000, expected: 'មួយពាន់រៀល' },
+                    { input: 2000, expected: 'ពីរពាន់រៀល' },
+                    { input: 3000, expected: 'បីពាន់រៀល' },
+                    { input: 15200, expected: 'មួយម៉ឺនប្រាំពាន់ពីររយរៀល' },
+                    // ខ្ទង់រាយ (ones) & ខ្ទង់ដប់ (tens + combinations)
+                    { input: 1, expected: 'មួយរៀល' },
+                    { input: 9, expected: 'ប្រាំបួនរៀល' },
+                    { input: 10, expected: 'ដប់រៀល' },
+                    { input: 15, expected: 'ដប់ប្រាំរៀល' },
+                    { input: 20, expected: 'ម្ភៃរៀល' },
+                    { input: 25, expected: 'ម្ភៃប្រាំរៀល' },
+                    { input: 90, expected: 'កៅសិបរៀល' },
+                    // ខ្ទង់រយ (hundreds) & ខ្ទង់ពាន់ (thousands combinations)
+                    { input: 100, expected: 'មួយរយរៀល' },
+                    { input: 205, expected: 'ពីររយប្រាំរៀល' },
+                    { input: 900, expected: 'ប្រាំបួនរយរៀល' },
+                    { input: 1250, expected: 'មួយពាន់ពីររយហាសិបរៀល' },
+                    { input: 9000, expected: 'ប្រាំបួនពាន់រៀល' },
+                    // ខ្ទង់ម៉ឺន (ten-thousands), ខ្ទង់សែន (hundred-thousands), ខ្ទង់លាន (millions)
+                    { input: 10000, expected: 'មួយម៉ឺនរៀល' },
+                    { input: 20000, expected: 'ពីរម៉ឺនរៀល' },
+                    { input: 99999, expected: 'ប្រាំបួនម៉ឺនប្រាំបួនពាន់ប្រាំបួនរយកៅសិបប្រាំបួនរៀល' },
+                    { input: 100000, expected: 'មួយសែនរៀល' },
+                    { input: 125500, expected: 'មួយសែនពីរម៉ឺនប្រាំពាន់ប្រាំរយរៀល' },
+                    { input: 1000000, expected: 'មួយលានរៀល' },
+                    { input: 1500000, expected: 'មួយលានប្រាំសែនរៀល' },
+                    // Comma/space/symbol/decimal/Khmer-digit inputs
+                    { input: '15,200', expected: 'មួយម៉ឺនប្រាំពាន់ពីររយរៀល' },
+                    { input: '1 000', expected: 'មួយពាន់រៀល' },
+                    { input: '៛2,000.00', expected: 'ពីរពាន់រៀល' },
+                    { input: '១,០០០', expected: 'មួយពាន់រៀល' },
+                    { input: 1000.4, expected: 'មួយពាន់រៀល' },
+                    // Zero & edge cases
+                    { input: 0, expected: 'សូន្យរៀល' },
+                    { input: '', expected: 'សូន្យរៀល' },
+                    { input: null, expected: 'សូន្យរៀល' },
+                    { input: NaN, expected: 'សូន្យរៀល' },
+                    { input: -500, expected: 'សូន្យរៀល' }
+                ];
+
+                const results = cases.map(({ input, expected }) => {
+                    const actual = this.formatKhrAmountInKhmer(input);
+                    return { input, expected, actual, pass: actual === expected };
+                });
+
+                const phraseChecks = [
+                    {
+                        input: 'formatSpokenText(1000, KHR, km)',
+                        expected: 'បានទទួលប្រាក់ មួយពាន់រៀល រួចរាល់',
+                        actual: this.formatSpokenText(1000, 'KHR', 'km')
+                    },
+                    {
+                        input: 'formatSpokenText("15,200", KHR, km)',
+                        expected: 'បានទទួលប្រាក់ មួយម៉ឺនប្រាំពាន់ពីររយរៀល រួចរាល់',
+                        actual: this.formatSpokenText('15,200', 'KHR', 'km')
+                    }
+                ];
+                phraseChecks.forEach(chk => {
+                    results.push({ ...chk, pass: chk.actual === chk.expected });
+                });
+
+                const failed = results.filter(r => !r.pass);
+                if (failed.length > 0) {
+                    console.error('[SolarisVoiceAnnouncer] Khmer TTS tests failed:', failed);
+                }
+                return {
+                    passed: results.length - failed.length,
+                    failed: failed.length,
+                    total: results.length,
+                    results
+                };
             },
 
             _playCloudTtsFallback(text, langCode, token) {
@@ -912,7 +1069,7 @@
 
             async announcePayment({ amount = 0, currency = 'KHR', trxId = '', force = false } = {}) {
                 if (!force && !this.enabled) return false;
-                const amtNum = Number(amount) || 0;
+                const amtNum = this.normalizeAmount(amount);
                 if (amtNum <= 0) return false;
                 const dedupeKey = trxId ? String(trxId).trim() : `${currency}_${amtNum}`;
                 const now = Date.now();
@@ -3666,6 +3823,10 @@
             const khqr = window.SolarisKHQREngine;
             let parsed = null;
             if (c?.trxId && c?.amount) {
+                const parsedAmount = window.SolarisVoiceAnnouncer?.normalizeAmount
+                    ? window.SolarisVoiceAnnouncer.normalizeAmount(c.amount)
+                    : parseFloat(String(c.amount).replace(/[^0-9.]/g, ''));
+                if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) return null;
                 const rawRec = khqr.normalizeEpochMs(rawItem.receivedAt)
                     || khqr.normalizeEpochMs(rawItem.date)
                     || khqr.normalizeEpochMs(c.receivedAt);
@@ -3677,7 +3838,7 @@
                 parsed = {
                     isValid: true,
                     currency: c.currency || 'KHR',
-                    amount: Number(c.amount),
+                    amount: parsedAmount,
                     payerName: c.payerName || 'ABA Customer',
                     maskedAccount: c.maskedAccount || '*ABA',
                     paidAtStr,
@@ -14922,8 +15083,11 @@
 
             // Phase 3: Auto-announce exact KHQR received amount after chime finishes (Khmer default / English)
             const receivedCurrency = String(parsedAba?.currency || khqrCurrency || 'KHR').toUpperCase() === 'USD' ? 'USD' : 'KHR';
-            const receivedAmount = Number(parsedAba?.amount) > 0
-                ? Number(parsedAba.amount)
+            const parsedAbaAmount = window.SolarisVoiceAnnouncer?.normalizeAmount
+                ? window.SolarisVoiceAnnouncer.normalizeAmount(parsedAba?.amount)
+                : (Number(parsedAba?.amount) || 0);
+            const receivedAmount = parsedAbaAmount > 0
+                ? parsedAbaAmount
                 : (receivedCurrency === 'USD' ? Number(usdEquivalent) : Number(khqrDueKhr || 0));
             const receivedTrxId = String(parsedAba?.trxId || parsedAba?.apv || billRef || '').trim();
             if (window.SolarisVoiceAnnouncer && receivedAmount > 0) {
