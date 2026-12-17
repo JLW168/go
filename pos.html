@@ -186,6 +186,7 @@
             KB_OPEN_THRESHOLD_PX: 110,
             kbInset: 0,
             visibleHeight: 0,
+            appHeight: 0,
             isOpen: false,
             _rafId: null,
             _initialized: false,
@@ -195,6 +196,7 @@
                 return {
                     kbInset: this.kbInset,
                     visibleHeight: this.visibleHeight,
+                    appHeight: this.appHeight,
                     isOpen: this.isOpen
                 };
             },
@@ -221,11 +223,15 @@
                     const nextOpen = rawInset >= this.KB_OPEN_THRESHOLD_PX;
                     const nextInset = nextOpen ? rawInset : 0;
                     const nextVisibleH = Math.max(240, Math.round(rawVisibleH || layoutH));
+                    const nextAppH = nextOpen
+                        ? Math.max(this.appHeight || layoutH, layoutH)
+                        : Math.max(240, Math.round(Math.max(layoutH, rawVisibleH)));
 
                     if (
                         nextOpen === this.isOpen &&
                         nextInset === this.kbInset &&
-                        nextVisibleH === this.visibleHeight
+                        nextVisibleH === this.visibleHeight &&
+                        nextAppH === this.appHeight
                     ) {
                         return;
                     }
@@ -233,10 +239,12 @@
                     this.isOpen = nextOpen;
                     this.kbInset = nextInset;
                     this.visibleHeight = nextVisibleH;
+                    this.appHeight = nextAppH;
 
                     const root = document.documentElement;
                     root.style.setProperty('--kb-inset', `${nextInset}px`);
                     root.style.setProperty('--visible-vh', `${nextVisibleH}px`);
+                    root.style.setProperty('--app-vh', `${nextAppH}px`);
                     root.setAttribute('data-kb-open', nextOpen ? 'true' : 'false');
                     this.notify();
                 } catch (e) {}
@@ -255,8 +263,15 @@
                 this._initialized = true;
                 this.update();
                 const onViewportChange = () => this.scheduleUpdate();
+                const onOrientationOrFullscreen = () => {
+                    this.scheduleUpdate();
+                    // Re-measure after mobile browser URL bar / fullscreen transition settles
+                    setTimeout(() => this.scheduleUpdate(), 180);
+                };
                 window.addEventListener('resize', onViewportChange, { passive: true });
-                window.addEventListener('orientationchange', onViewportChange, { passive: true });
+                window.addEventListener('orientationchange', onOrientationOrFullscreen, { passive: true });
+                document.addEventListener('fullscreenchange', onOrientationOrFullscreen, { passive: true });
+                document.addEventListener('webkitfullscreenchange', onOrientationOrFullscreen, { passive: true });
                 if (window.visualViewport) {
                     window.visualViewport.addEventListener('resize', onViewportChange, { passive: true });
                     window.visualViewport.addEventListener('scroll', onViewportChange, { passive: true });
@@ -272,6 +287,7 @@
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
     <!-- Dynamic PWA Manifest + Always-On Keep-Awake Engine -->
     <script>
+        window.SOLARIS_APP_LOGO_URL = 'https://i.imgur.com/KXYkgJa.jpeg';
         window.SolarisPWAManager = {
             deferredPrompt: null,
             isInstalled: false,
@@ -377,19 +393,22 @@
                 } catch (e) {}
             },
             init(appName = 'POS Terminal') {
+                const appLogoUrl = window.SOLARIS_APP_LOGO_URL || '';
                 const icon192Any = this.generateAppIcon(192, false);
                 const icon512Any = this.generateAppIcon(512, false);
                 const icon192Mask = this.generateAppIcon(192, true);
                 const icon512Mask = this.generateAppIcon(512, true);
 
-                if (icon192Any) {
+                if (appLogoUrl || icon192Any) {
                     let appleIcon = document.querySelector('link[rel="apple-touch-icon"]');
                     if (!appleIcon) { appleIcon = document.createElement('link'); appleIcon.rel = 'apple-touch-icon'; document.head.appendChild(appleIcon); }
-                    appleIcon.href = icon192Any;
+                    appleIcon.href = appLogoUrl || icon192Any;
 
                     let favIcon = document.querySelector('link[rel="icon"]');
-                    if (!favIcon) { favIcon = document.createElement('link'); favIcon.rel = 'icon'; favIcon.type = 'image/png'; favIcon.sizes = '192x192'; document.head.appendChild(favIcon); }
-                    favIcon.href = icon192Any;
+                    if (!favIcon) { favIcon = document.createElement('link'); favIcon.rel = 'icon'; document.head.appendChild(favIcon); }
+                    favIcon.type = appLogoUrl ? 'image/jpeg' : 'image/png';
+                    favIcon.sizes = appLogoUrl ? '512x512' : '192x192';
+                    favIcon.href = appLogoUrl || icon192Any;
                 }
 
                 // Resolve absolute same-origin start_url, scope & id (required by Chrome 120-157+ when using inline manifest)
@@ -399,6 +418,7 @@
                 try { scopeUrl = isHttp ? new URL('./', startUrl).href : '/'; } catch (e) {}
 
                 const icons = [];
+                if (appLogoUrl) icons.push({ src: appLogoUrl, sizes: '512x512', type: 'image/jpeg', purpose: 'any' });
                 if (icon192Any) icons.push({ src: icon192Any, sizes: '192x192', type: 'image/png', purpose: 'any' });
                 if (icon192Mask) icons.push({ src: icon192Mask, sizes: '192x192', type: 'image/png', purpose: 'maskable' });
                 if (icon512Any) icons.push({ src: icon512Any, sizes: '512x512', type: 'image/png', purpose: 'any' });
@@ -1770,14 +1790,38 @@
         :root {
             --kb-inset: 0px;
             --visible-vh: 100dvh;
+            --app-vh: 100dvh;
         }
-        html, body, #root {
+        html {
             height: 100%;
+            height: -webkit-fill-available;
+            height: 100dvh;
+            height: var(--app-vh, 100dvh);
             width: 100%;
             margin: 0;
             padding: 0;
             overflow: hidden;
             background-color: #0f172a;
+        }
+        body, #root {
+            height: 100%;
+            min-height: 100%;
+            min-height: -webkit-fill-available;
+            min-height: var(--app-vh, 100dvh);
+            width: 100%;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: #0f172a;
+        }
+        .pos-app-shell {
+            position: fixed;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            height: 100dvh;
+            height: var(--app-vh, 100dvh);
+            min-height: -webkit-fill-available;
         }
         /* Prevent Android Chrome Fullscreen black ::backdrop flash during soft keyboard / IME transitions */
         html:fullscreen,
@@ -2124,9 +2168,12 @@
     <div id="root">
         <!-- 0ms Instant Boot Splash -->
         <div style="min-height:100dvh;background:radial-gradient(circle at 50% 25%,#1e293b 0%,#0f172a 70%);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:1.5rem;font-family:system-ui,-apple-system,sans-serif;color:#f8fafc;">
-            <div style="width:72px;height:72px;border-radius:20px;background:linear-gradient(135deg,#1e3a8a 0%,#2563eb 55%,#0f172a 100%);display:flex;flex-direction:column;align-items:center;justify-content:center;box-shadow:0 20px 45px rgba(37,99,235,0.32);border:1px solid rgba(96,165,250,0.35);margin-bottom:1.1rem;">
-                <span style="font-size:21px;font-weight:900;color:#fff;line-height:1;">POS</span>
-                <span style="margin-top:4px;padding:2px 7px;border-radius:999px;background:#10b981;color:#052e16;font-size:8px;font-weight:900;">TERMINAL</span>
+            <div style="width:76px;height:76px;border-radius:20px;background:linear-gradient(135deg,#1e3a8a 0%,#2563eb 55%,#0f172a 100%);display:flex;align-items:center;justify-content:center;overflow:hidden;box-shadow:0 20px 45px rgba(37,99,235,0.32);border:1px solid rgba(96,165,250,0.35);margin-bottom:1.1rem;">
+                <img src="https://i.imgur.com/KXYkgJa.jpeg" alt="POS Terminal Logo" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover;display:block;" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';" />
+                <div style="display:none;flex-direction:column;align-items:center;justify-content:center;width:100%;height:100%;">
+                    <span style="font-size:21px;font-weight:900;color:#fff;line-height:1;">POS</span>
+                    <span style="margin-top:4px;padding:2px 7px;border-radius:999px;background:#10b981;color:#052e16;font-size:8px;font-weight:900;">TERMINAL</span>
+                </div>
             </div>
             <h1 id="pos-boot-title" style="font-size:1.3rem;font-weight:800;margin:0 0 0.3rem 0;">POS Terminal</h1>
             <p id="pos-boot-status" style="font-size:0.8rem;color:#94a3b8;margin:0 0 1.2rem 0;">Fast Standalone Cashier • Preparing terminal...</p>
@@ -6596,11 +6643,11 @@
         return (
             <div
                 onClick={(e) => { if (e.target === e.currentTarget && typeof onClose === 'function') onClose(); }}
-                className={`pos-modal-backdrop fixed inset-0 ${zIndexClass} bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4 overflow-y-auto`}
+                className={`pos-modal-backdrop fixed inset-0 ${zIndexClass} bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto`}
             >
                 <div
                     ref={shellRef}
-                    className={`pos-modal-shell w-full ${maxWidth} bg-slate-800 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] animate-fade-in-up`}
+                    className={`pos-modal-shell w-full ${maxWidth} bg-slate-800 border-t sm:border border-slate-700 rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[96dvh] sm:max-h-[92dvh] animate-fade-in-up`}
                 >
                     {children}
                 </div>
@@ -6631,7 +6678,7 @@
     );
 
     const ModalFooter = ({ children }) => (
-        <div className="pos-modal-footer px-4 sm:px-5 py-3.5 bg-slate-900/90 border-t border-slate-700/90 flex flex-wrap items-center justify-end gap-2.5 shrink-0">
+        <div className="pos-modal-footer px-4 sm:px-5 pt-3 sm:py-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-900/90 border-t border-slate-700/90 flex flex-wrap items-center justify-end gap-2.5 shrink-0">
             {children}
         </div>
     );
@@ -7930,7 +7977,12 @@
         return (
             <div
                 ref={scrollContainerRef}
-                style={{ height: viewportState.height ? `${viewportState.height}px` : '100dvh' }}
+                style={{
+                    height: viewportState.keyboardOpen && viewportState.height
+                        ? `${viewportState.height}px`
+                        : 'var(--app-vh, 100dvh)',
+                    minHeight: viewportState.keyboardOpen ? undefined : 'var(--app-vh, 100dvh)'
+                }}
                 className="w-full bg-[#0a0f1c] overflow-y-auto overscroll-contain px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))] flex flex-col items-center transition-[height] duration-150"
             >
                 {/* Dedicated Non-Overlapping Top Bar for Appearance Mode Switcher */}
@@ -7969,10 +8021,22 @@
                     }`}
                 >
                     <div className={isCompactLayout ? 'flex items-center gap-3 text-left' : 'text-center'}>
-                        <div className={`bg-gradient-to-br from-emerald-500 to-blue-600 rounded-2xl flex items-center justify-center shadow-lg shrink-0 transition-all duration-200 ${
+                        <div className={`bg-gradient-to-br from-emerald-500 to-blue-600 rounded-2xl flex items-center justify-center overflow-hidden border border-slate-700/80 shadow-lg shrink-0 transition-all duration-200 ${
                             isCompactLayout ? 'w-11 h-11' : 'w-16 h-16 mx-auto mb-4'
                         }`}>
-                            <i className={`fas fa-cash-register text-white ${isCompactLayout ? 'text-lg' : 'text-3xl'}`}></i>
+                            <img
+                                src={window.SOLARIS_APP_LOGO_URL || 'https://i.imgur.com/KXYkgJa.jpeg'}
+                                alt={appName}
+                                referrerPolicy="no-referrer"
+                                onError={(e) => {
+                                    e.currentTarget.style.display = 'none';
+                                    if (e.currentTarget.nextElementSibling) e.currentTarget.nextElementSibling.style.display = 'flex';
+                                }}
+                                className="w-full h-full object-cover"
+                            />
+                            <div style={{ display: 'none' }} className="w-full h-full items-center justify-center">
+                                <i className={`fas fa-cash-register text-white ${isCompactLayout ? 'text-lg' : 'text-3xl'}`}></i>
+                            </div>
                         </div>
                         <div className="min-w-0">
                             <h1 className={`${isCompactLayout ? 'text-lg' : 'text-2xl'} font-black text-white truncate`}>{appName}</h1>
@@ -8261,11 +8325,23 @@
         const canReviewBankAutoSum = canReviewBankAutoSumWithoutShift(userProfile);
 
         return (
-            <header className="h-14 bg-slate-900 border-b border-slate-800 px-2 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 z-40 select-none">
+            <header className="h-12 sm:h-14 bg-slate-900 border-b border-slate-800 px-2 sm:px-4 flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 z-40 select-none">
                 {/* Left: Brand & Active Branch + Fullscreen Kiosk & Firebase Live Sync */}
                 <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink">
-                    <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-700 flex items-center justify-center shadow-md shadow-blue-950/40 border border-blue-400/30 shrink-0">
-                        <i className="fas fa-cash-register text-white text-xs sm:text-sm"></i>
+                    <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-700 flex items-center justify-center overflow-hidden shadow-md shadow-blue-950/40 border border-blue-400/30 shrink-0">
+                        <img
+                            src={window.SOLARIS_APP_LOGO_URL || 'https://i.imgur.com/KXYkgJa.jpeg'}
+                            alt={systemConfig?.appName || 'POS Terminal'}
+                            referrerPolicy="no-referrer"
+                            onError={(e) => {
+                                e.currentTarget.style.display = 'none';
+                                if (e.currentTarget.nextElementSibling) e.currentTarget.nextElementSibling.style.display = 'flex';
+                            }}
+                            className="w-full h-full object-cover"
+                        />
+                        <div style={{ display: 'none' }} className="w-full h-full items-center justify-center">
+                            <i className="fas fa-cash-register text-white text-xs sm:text-sm"></i>
+                        </div>
                     </div>
                     <div className="min-w-0 leading-tight">
                         <div className="text-xs sm:text-sm font-black text-white truncate max-w-[110px] sm:max-w-none">
@@ -16614,7 +16690,7 @@
             >
                 <div
                     ref={paymentModalRef}
-                    className="pos-modal-shell bg-slate-800 rounded-t-2xl sm:rounded-2xl shadow-2xl w-full max-w-4xl border border-slate-700 overflow-hidden flex flex-col max-h-[94dvh] relative animate-fade-in-up"
+                    className="pos-modal-shell bg-slate-800 rounded-t-2xl sm:rounded-2xl shadow-2xl w-full max-w-4xl border-t sm:border border-slate-700 overflow-hidden flex flex-col max-h-[96dvh] sm:max-h-[94dvh] relative animate-fade-in-up"
                 >
                     {localToast && (
                         <div className="absolute top-3 left-1/2 -translate-x-1/2 z-50 bg-slate-900/95 border border-emerald-500/40 text-slate-100 px-3.5 py-2 rounded-xl shadow-2xl text-xs font-bold flex items-center gap-2 max-w-[92%] animate-fade-in-up">
@@ -17850,7 +17926,7 @@
                         </div>
                     </div>
 
-                    <div className="pos-modal-footer p-4 bg-slate-900/60 border-t border-slate-700 space-y-3 shrink-0">
+                    <div className="pos-modal-footer px-3.5 sm:px-4 pt-3 sm:py-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-900/60 border-t border-slate-700 space-y-3 shrink-0">
                         {/* Manual Dis (% or ៛ Amount), Inline PIN Code Field & Payment Method Selector in Footer */}
                         <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
                             <div className="sm:col-span-7">
@@ -20301,7 +20377,7 @@
                 )}
 
                 {/* MAIN WORKSPACE SPLIT: LEFT CATALOG + RIGHT CURRENT TICKET */}
-                <div className="flex-1 flex gap-2.5 lg:gap-4 overflow-hidden relative min-h-0 p-2 sm:p-3">
+                <div className={`flex-1 flex gap-2.5 lg:gap-4 overflow-hidden relative min-h-0 ${activeMobileTab === 'cart' ? 'p-0 md:p-3' : 'px-1.5 pt-1.5 pb-1 md:p-3'}`}>
                     {/* LEFT: Product Catalog & Barcode Search */}
                     <div className={`flex-1 flex flex-col gap-2 min-w-0 overflow-hidden ${activeMobileTab === 'products' ? 'flex' : 'hidden md:flex'}`}>
                         {/* Top Search & Branch Bar */}
@@ -20821,7 +20897,7 @@
                     </div>
 
                     {/* RIGHT: POS Cart / Current Ticket (100% Copycat from index.html) */}
-                    <div className={`w-full md:w-[340px] lg:w-[390px] xl:w-[420px] shrink-0 flex flex-col bg-slate-800 rounded-xl border border-slate-700/80 shadow-lg overflow-hidden ${activeMobileTab === 'cart' ? 'flex' : 'hidden md:flex'}`}>
+                    <div className={`w-full md:w-[340px] lg:w-[390px] xl:w-[420px] flex-1 md:flex-none min-h-0 shrink-0 flex flex-col bg-slate-800 rounded-none border-0 md:rounded-xl md:border md:border-slate-700/80 shadow-lg overflow-hidden ${activeMobileTab === 'cart' ? 'flex' : 'hidden md:flex'}`}>
                         {/* Cart Header: Customer Selector + Quick Add Customer */}
                         <div className="p-2.5 sm:p-3 bg-slate-900/70 border-b border-slate-700/80 space-y-2 shrink-0">
                             <div className="flex items-center justify-between">
@@ -21107,7 +21183,7 @@
                 />
 
                 {/* MOBILE STICKY FOOTER BAR (Catalog • Cart Ticket • Direct Checkout / Open My Shift) */}
-                <div className={`${showTouchFallbackKeyboard && isVirtualKeyboardEnabled && !isAnyModalOpen ? 'hidden' : ''} md:hidden shrink-0 bg-slate-900 border-t border-slate-700/90 px-2.5 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-[0_-8px_24px_rgba(0,0,0,0.45)] z-30`}>
+                <div className={`${showTouchFallbackKeyboard && isVirtualKeyboardEnabled && !isAnyModalOpen ? 'hidden' : ''} md:hidden shrink-0 bg-slate-900 border-t border-slate-700/90 px-2.5 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] shadow-[0_-8px_24px_rgba(0,0,0,0.45)] z-30`}>
                     <div className="grid grid-cols-12 gap-1.5 items-center">
                         {/* 1. Catalog Tab */}
                         <button
@@ -24439,7 +24515,7 @@
         }, []);
 
         return (
-            <div className="fixed inset-0 h-full w-full bg-slate-950 flex flex-col overflow-hidden pt-[env(safe-area-inset-top)]">
+            <div className="pos-app-shell bg-slate-950 flex flex-col overflow-hidden pt-[env(safe-area-inset-top)]">
                 {b2cIncomingToast && !showB2CModal && (
                     <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[190] w-[92vw] max-w-md animate-fade-in-up">
                         <div className="bg-slate-900/95 border border-rose-500/60 rounded-2xl shadow-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5 backdrop-blur-md">
