@@ -5,8 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Smart HR Management System</title>
     
-    <!-- PWA Manifest Link -->
-    <link rel="manifest" href="./manifest.json">
+    <!-- Single-file mobile web app meta tags (no external manifest.json required) -->
     <meta name="theme-color" content="#0f172a">
     <meta name="apple-mobile-web-app-capable" content="yes">
     
@@ -265,96 +264,6 @@
     
     <!-- 0MS PHASE 2: React Application JSX Source (compiled once & cached in IndexedDB) -->
     <script type="text/jsx-source" id="app-jsx-source">
-        // --- SERVICE WORKER REGISTRATION (ROBUST UPDATE HANDLER) ---
-        // This logic runs outside React to ensure it catches updates even if React fails.
-        if ('serviceWorker' in navigator) {
-            window.addEventListener('load', () => {
-                navigator.serviceWorker.register('./service-worker.js')
-                    .then(registration => {
-                        console.log('SW registered: ', registration);
-                        
-                        // 1. Check for updates immediately
-                        registration.update();
-
-                        // 2. Check for updates when app comes to foreground
-                        document.addEventListener('visibilitychange', () => {
-                            if (document.visibilityState === 'visible') {
-                                registration.update();
-                            }
-                        });
-
-                        // 3. Listen for new updates found
-                        registration.onupdatefound = () => {
-                            const installingWorker = registration.installing;
-                            if (installingWorker == null) return;
-
-                            installingWorker.onstatechange = () => {
-                                if (installingWorker.state === 'installed') {
-                                    if (navigator.serviceWorker.controller) {
-                                        // New content is available; please refresh.
-                                        showUpdateBanner(registration);
-                                    } else {
-                                        console.log('Content is cached for offline use.');
-                                    }
-                                }
-                            };
-                        };
-                    })
-                    .catch(error => console.log('SW Registration failed:', error));
-            });
-
-            // 4. Reload page when the new service worker takes control
-            let refreshing;
-            navigator.serviceWorker.addEventListener('controllerchange', () => {
-                if (refreshing) return;
-                window.location.reload();
-                refreshing = true;
-            });
-        }
-
-        // Helper: Create a safe, framework-agnostic banner
-        const showUpdateBanner = (registration) => {
-            if (document.getElementById('pwa-update-banner')) return;
-
-            const banner = document.createElement('div');
-            banner.id = 'pwa-update-banner';
-            banner.style.cssText = `
-                position: fixed; bottom: 20px; left: 20px; right: 20px; z-index: 9999;
-                background-color: #2563eb; color: white; padding: 16px; border-radius: 12px;
-                box-shadow: 0 10px 25px -5px rgba(0,0,0,0.5); display: flex; justify-content: space-between; align-items: center;
-                animation: slideUp 0.5s ease-out; border: 1px solid #60a5fa;
-            `;
-            banner.innerHTML = `
-                <div style="display:flex;align-items:center;gap:12px;">
-                    <i class="fas fa-bolt" style="font-size:20px;"></i>
-                    <div>
-                        <div style="font-weight:bold;font-size:14px;">Update Available</div>
-                        <div style="font-size:12px;opacity:0.9;">New features are ready!</div>
-                    </div>
-                </div>
-                <button id="pwa-refresh-btn" style="background:white; color:#2563eb; border:none; padding:8px 16px; border-radius:8px; font-weight:bold; font-size:12px; cursor:pointer;">
-                    REFRESH
-                </button>
-            `;
-            
-            // Inject styles for animation
-            if (!document.getElementById('pwa-styles')) {
-                const style = document.createElement('style');
-                style.id = 'pwa-styles';
-                style.innerHTML = '@keyframes slideUp { from { transform: translateY(100%); opacity: 0; } to { transform: translateY(0); opacity: 1; } }';
-                document.head.appendChild(style);
-            }
-
-            document.body.appendChild(banner);
-
-            document.getElementById('pwa-refresh-btn').onclick = () => {
-                // Force unregister to clear old cache logic, then reload
-                registration.unregister().then(() => {
-                    window.location.reload();
-                });
-            };
-        };
-
         // --- START REACT & FIREBASE SETUP ---
         // OPTIMIZATION: Imported startTransition, Suspense, and lazy for React 18 Concurrent Data Fetching & Lazy Loading
         const { useState, useEffect, useMemo, useCallback, createContext, useContext, memo, useRef, startTransition, Suspense, lazy } = React;
