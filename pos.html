@@ -1332,6 +1332,7 @@
 
                 // Prepare synchronous 1-bit bottom QR code if qrUrl is configured
                 const qrUrl = String(shopMeta.qrUrl || '').trim();
+                const qrCaption = String(shopMeta.qrCaption || '').trim();
                 let qrObj = null;
                 let qrDrawSize = 0;
                 let qrCaptionLines = [];
@@ -1346,7 +1347,7 @@
                         const targetPx = is58mm ? 168 : 210;
                         const cellSize = Math.max(2, Math.floor(targetPx / (modCount + quiet * 2)));
                         qrDrawSize = cellSize * (modCount + quiet * 2);
-                        qrCaptionLines = wrapLines(qrUrl, innerW, is58mm ? 13 : 15, 500);
+                        qrCaptionLines = qrCaption ? wrapLines(qrCaption, innerW, is58mm ? 14 : 16, 500) : [];
                     } catch (e) {
                         qrObj = null;
                     }
@@ -1370,7 +1371,7 @@
                 }
                 estimatedH += footerLines.length * subLineH + 180;
                 if (qrObj && qrDrawSize > 0) {
-                    estimatedH += qrDrawSize + 36 + (qrCaptionLines.length * (is58mm ? 18 : 22));
+                    estimatedH += qrDrawSize + 36 + (qrCaptionLines.length * (is58mm ? 20 : 24));
                 }
 
                 const canvas = document.createElement('canvas');
@@ -1564,12 +1565,12 @@
                     y += actualSize + 8;
 
                     if (qrCaptionLines.length > 0) {
-                        const capFontPx = is58mm ? 13 : 15;
-                        const capLineH = is58mm ? 17 : 20;
+                        const capFontPx = is58mm ? 14 : 16;
+                        const capLineH = is58mm ? 19 : 22;
                         ctx.textAlign = 'center';
                         ctx.font = `500 ${capFontPx}px ${fontFamily}`;
                         for (let i = 0; i < qrCaptionLines.length; i++) {
-                            ctx.fillText(qrCaptionLines[i], width / 2, y);
+                            ctx.fillText(qrCaptionLines[i] || ' ', width / 2, y);
                             y += capLineH;
                         }
                         ctx.textAlign = 'left';
@@ -9132,6 +9133,7 @@
             [shop, systemConfig]
         );
         const qrUrl = tpl.qrUrl || '';
+        const qrCaption = String(tpl.qrCaption || '').trim();
         const receiptQrDataUrl = useMemo(() => {
             const cleanUrl = String(qrUrl || '').trim();
             if (!cleanUrl || !window.SolarisKHQREngine?.renderInstantQRDataURL) return '';
@@ -9182,7 +9184,7 @@
                     .whitespace-pre-line { white-space: pre-line; }
                     .receipt-qr-wrap { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding-top: 6px; text-align: center; }
                     .receipt-qr-img { width: ${is58mm ? '76px' : '96px'}; height: ${is58mm ? '76px' : '96px'}; display: block; object-fit: contain; margin: 0 auto; }
-                    .receipt-qr-url { margin-top: 4px; font-size: ${is58mm ? '8px' : '9px'}; color: #475569; word-break: break-all; max-width: 100%; }
+                    .receipt-qr-url { margin-top: 4px; font-size: ${is58mm ? '9px' : '10px'}; color: #334155; white-space: pre-line; word-break: break-word; line-height: 1.35; text-align: center; max-width: 100%; }
                 </style></head><body>${content}</body></html>`);
                 win.document.close();
                 win.focus();
@@ -9438,9 +9440,11 @@
                                     alt="Receipt QR Code"
                                     className={`receipt-qr-img ${is58mm ? 'w-20 h-20' : 'w-24 h-24'} object-contain block`}
                                 />
-                                <div className="receipt-qr-url mt-1 text-[9px] text-slate-500 truncate max-w-full">
-                                    {qrUrl}
-                                </div>
+                                {qrCaption && (
+                                    <div className="receipt-qr-url mt-1 text-[10px] text-slate-600 whitespace-pre-line break-words text-center max-w-full leading-snug">
+                                        {qrCaption}
+                                    </div>
+                                )}
                             </div>
                         )}
                     </div>
