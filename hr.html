@@ -5,7 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Smart HR Management System</title>
     
-    <!-- Single-file mobile web app meta tags (no external manifest.json required) -->
+    <!-- PWA Manifest Link -->
+    <link rel="manifest" href="./manifest.json">
     <meta name="theme-color" content="#0f172a">
     <meta name="apple-mobile-web-app-capable" content="yes">
     
@@ -22,8 +23,8 @@
     <noscript><link href="https://fonts.googleapis.com/css2?family=Battambang:wght@400;700&family=Inter:wght@400;500;600;700&family=Moul&family=Siemreap&display=swap" rel="stylesheet"></noscript>
 
     <!-- External Libraries -->
-    <script data-cfasync="false" src="https://cdn.tailwindcss.com"></script>
-    <script data-cfasync="false">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
         tailwind.config = {
             theme: {
                 extend: {
@@ -44,9 +45,8 @@
     <!-- PHASE 3C: CropperJS CSS is now lazy-loaded inside ImageCropperModal -->
 
     <!-- OPTIMIZATION: Switched to CDNJS for React (Faster Delivery) -->
-    <!-- CLOUDFLARE FIX: data-cfasync="false" prevents Cloudflare Rocket Loader from deferring/reordering core scripts -->
-    <script data-cfasync="false" src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-    <script data-cfasync="false" src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
     <!-- 0MS PHASE 2: Removed synchronous babel.min.js from <head>; Babel is now lazy-loaded ONLY on cache miss -->
     
     <!-- OPTIMIZATION: Moved heavy, non-critical libraries to the bottom of <body>. 
@@ -240,10 +240,10 @@
     <!-- PHASE 3C & 3D: html2canvas, jspdf, xlsx, dompurify, qrious, html5-qrcode, cropperjs, and quill are now lazy-loaded on-demand -->
     
     <!-- NEW: IndexedDB Wrapper for Caching (Bypasses 5MB LocalStorage Limit) -->
-    <script data-cfasync="false" src="https://cdn.jsdelivr.net/npm/idb-keyval@6/dist/umd.js" defer></script>
+    <script src="https://cdn.jsdelivr.net/npm/idb-keyval@6/dist/umd.js" defer></script>
 
     <!-- Firebase SDK Module -->
-    <script data-cfasync="false" type="module">
+    <script type="module">
         // Firebase SDK imports
         import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
         // MODIFIED: Added sendPasswordResetEmail
@@ -265,6 +265,96 @@
     
     <!-- 0MS PHASE 2: React Application JSX Source (compiled once & cached in IndexedDB) -->
     <script type="text/jsx-source" id="app-jsx-source">
+        // --- SERVICE WORKER REGISTRATION (ROBUST UPDATE HANDLER) ---
+        // This logic runs outside React to ensure it catches updates even if React fails.
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('./service-worker.js')
+                    .then(registration => {
+                        console.log('SW registered: ', registration);
+                        
+                        // 1. Check for updates immediately
+                        registration.update();
+
+                        // 2. Check for updates when app comes to foreground
+                        document.addEventListener('visibilitychange', () => {
+                            if (document.visibilityState === 'visible') {
+                                registration.update();
+                            }
+                        });
+
+                        // 3. Listen for new updates found
+                        registration.onupdatefound = () => {
+                            const installingWorker = registration.installing;
+                            if (installingWorker == null) return;
+
+                            installingWorker.onstatechange = () => {
+                                if (installingWorker.state === 'installed') {
+                                    if (navigator.serviceWorker.controller) {
+                                        // New content is available; please refresh.
+                                        showUpdateBanner(registration);
+                                    } else {
+                                        console.log('Content is cached for offline use.');
+                                    }
+                                }
+                            };
+                        };
+                    })
+                    .catch(error => console.log('SW Registration failed:', error));
+            });
+
+            // 4. Reload page when the new service worker takes control
+            let refreshing;
+            navigator.serviceWorker.addEventListener('controllerchange', () => {
+                if (refreshing) return;
+                window.location.reload();
+                refreshing = true;
+            });
+        }
+
+        // Helper: Create a safe, framework-agnostic banner
+        const showUpdateBanner = (registration) => {
+            if (document.getElementById('pwa-update-banner')) return;
+
+            const banner = document.createElement('div');
+            banner.id = 'pwa-update-banner';
+            banner.style.cssText = `
+                position: fixed; bottom: 20px; left: 20px; right: 20px; z-index: 9999;
+                background-color: #2563eb; color: white; padding: 16px; border-radius: 12px;
+                box-shadow: 0 10px 25px -5px rgba(0,0,0,0.5); display: flex; justify-content: space-between; align-items: center;
+                animation: slideUp 0.5s ease-out; border: 1px solid #60a5fa;
+            `;
+            banner.innerHTML = `
+                <div style="display:flex;align-items:center;gap:12px;">
+                    <i class="fas fa-bolt" style="font-size:20px;"></i>
+                    <div>
+                        <div style="font-weight:bold;font-size:14px;">Update Available</div>
+                        <div style="font-size:12px;opacity:0.9;">New features are ready!</div>
+                    </div>
+                </div>
+                <button id="pwa-refresh-btn" style="background:white; color:#2563eb; border:none; padding:8px 16px; border-radius:8px; font-weight:bold; font-size:12px; cursor:pointer;">
+                    REFRESH
+                </button>
+            `;
+            
+            // Inject styles for animation
+            if (!document.getElementById('pwa-styles')) {
+                const style = document.createElement('style');
+                style.id = 'pwa-styles';
+                style.innerHTML = '@keyframes slideUp { from { transform: translateY(100%); opacity: 0; } to { transform: translateY(0); opacity: 1; } }';
+                document.head.appendChild(style);
+            }
+
+            document.body.appendChild(banner);
+
+            document.getElementById('pwa-refresh-btn').onclick = () => {
+                // Force unregister to clear old cache logic, then reload
+                registration.unregister().then(() => {
+                    window.location.reload();
+                });
+            };
+        };
+
         // --- START REACT & FIREBASE SETUP ---
         // OPTIMIZATION: Imported startTransition, Suspense, and lazy for React 18 Concurrent Data Fetching & Lazy Loading
         const { useState, useEffect, useMemo, useCallback, createContext, useContext, memo, useRef, startTransition, Suspense, lazy } = React;
@@ -391,36 +481,9 @@
                 } catch(e) { return null; }
             });
 
-            // Keep a live ref of userProfile to prevent stale closures in auth/Firestore listeners
-            const userProfileRef = useRef(userProfile);
-            useEffect(() => {
-                userProfileRef.current = userProfile;
-            }, [userProfile]);
-
             // OPTIMIZATION: If we have a cached profile, we are NOT loading visually.
             // This shows the Dashboard instantly while the network check happens in the background.
             const [loading, setLoading] = useState(!userProfile);
-            // FIX: Track when the Firestore profile lookup has resolved so missing/errored profiles never spin forever
-            const [profileResolved, setProfileResolved] = useState(Boolean(userProfile));
-            const [profileError, setProfileError] = useState(null);
-            const [profileRetryTick, setProfileRetryTick] = useState(0);
-
-            const retryProfileFetch = useCallback(() => {
-                setProfileError(null);
-                setProfileResolved(false);
-                setLoading(true);
-                setProfileRetryTick(prev => prev + 1);
-            }, []);
-
-            // Safety timeout: never trap the user on the initial auth/profile loading screen
-            useEffect(() => {
-                if (!loading && profileResolved) return;
-                const safetyTimer = setTimeout(() => {
-                    setLoading(false);
-                    setProfileResolved(true);
-                }, 8000);
-                return () => clearTimeout(safetyTimer);
-            }, [loading, profileResolved]);
 
             // Initialize Firebase and Auth state listener
             useEffect(() => {
@@ -443,33 +506,20 @@
                         if (!user) {
                             // User logged out: Clear Cache & State
                             setUserProfile(null);
-                            setProfileError(null);
-                            setProfileResolved(true);
                             localStorage.removeItem('hr_user_profile'); 
                             // --- FIX: Ensure security locks are completely wiped on logout ---
                             localStorage.removeItem('hr_is_locked'); 
                             localStorage.removeItem('hr_last_activity'); 
                             setLoading(false);
                         } else {
-                            // If a different user's profile was cached on this device, clear it immediately
-                            const cachedProfile = userProfileRef.current;
-                            if (cachedProfile && cachedProfile.uid && cachedProfile.uid !== user.uid) {
-                                setUserProfile(null);
-                                localStorage.removeItem('hr_user_profile');
-                                setLoading(true);
-                                setProfileResolved(false);
-                            } else if (!cachedProfile) {
-                                // User logged in without cache: wait for profile resolution
-                                setLoading(true);
-                                setProfileResolved(false);
-                            }
+                            // User logged in: If we don't have a cached profile, we must show loading.
+                            // If we DO have a cache, 'loading' stays false (Instant Load).
+                            if (!userProfile) setLoading(true);
                         }
                     });
                     return () => unsubscribe();
                 } catch (error) { 
                     console.error("Firebase initialization error:", error); 
-                    setProfileError(error?.message || 'Firebase initialization failed.');
-                    setProfileResolved(true);
                     setLoading(false);
                 } 
             }, []);
@@ -478,135 +528,48 @@
             useEffect(() => {
                 if (!db || !currentUser) return;
 
-                let isActive = true;
-                let fallbackInFlight = false;
-                const { collection, query, where, onSnapshot, getDocs, doc, updateDoc, signOut } = window.firebaseSDK;
-
-                const applyProfile = (profileData) => {
-                    if (!isActive) return;
-                    setProfileError(null);
-                    if (JSON.stringify(profileData) !== JSON.stringify(userProfileRef.current)) {
-                        if (typeof startTransition === 'function') {
-                            startTransition(() => setUserProfile(profileData));
-                        } else {
-                            setUserProfile(profileData);
-                        }
-                        const persistProfile = () => {
-                            try { localStorage.setItem('hr_user_profile', JSON.stringify(profileData)); } catch (e) {}
-                        };
-                        if (window.requestIdleCallback) {
-                            window.requestIdleCallback(persistProfile);
-                        } else {
-                            setTimeout(persistProfile, 10);
-                        }
-                    }
-                    setProfileResolved(true);
-                    setLoading(false);
-                };
-
-                // Fallback lookup by email (handles missing/outdated UID, Excel imports, or LoginPage unmount race)
-                const resolveProfileByEmailFallback = async () => {
-                    if (fallbackInFlight || !isActive) return;
-                    fallbackInFlight = true;
-                    try {
-                        const userEmail = (currentUser.email || '').trim();
-                        let matchedDoc = null;
-
-                        if (userEmail) {
-                            // 1. Exact email match
-                            const exactSnap = await getDocs(query(collection(db, "employees"), where("email", "==", userEmail)));
-                            if (!exactSnap.empty) {
-                                matchedDoc = exactSnap.docs[0];
-                            } else if (userEmail !== userEmail.toLowerCase()) {
-                                // 2. Lowercase email match
-                                const lowerSnap = await getDocs(query(collection(db, "employees"), where("email", "==", userEmail.toLowerCase())));
-                                if (!lowerSnap.empty) matchedDoc = lowerSnap.docs[0];
-                            }
-
-                            // 3. Case-insensitive fallback scan if email casing differs in Firestore (e.g., Admin/Excel entry)
-                            if (!matchedDoc) {
-                                try {
-                                    const allSnap = await getDocs(collection(db, "employees"));
-                                    const targetLower = userEmail.toLowerCase();
-                                    matchedDoc = allSnap.docs.find(d => (d.data().email || '').trim().toLowerCase() === targetLower) || null;
-                                } catch (scanErr) {
-                                    // Security rules may restrict full collection read; ignore gracefully
-                                }
-                            }
-                        }
-
-                        if (!isActive) return;
-
-                        if (matchedDoc) {
-                            const rawData = matchedDoc.data();
-                            if (rawData.status && rawData.status !== 'Active') {
-                                setUserProfile(null);
-                                localStorage.removeItem('hr_user_profile');
-                                setProfileError("Your account is inactive. Please contact HR.");
-                                setProfileResolved(true);
-                                setLoading(false);
-                                if (auth) signOut(auth).catch(() => {});
-                                return;
-                            }
-
-                            // Auto-link UID so future logins match instantly on the primary UID query
-                            if (rawData.uid !== currentUser.uid) {
-                                try {
-                                    await updateDoc(doc(db, "employees", matchedDoc.id), { uid: currentUser.uid });
-                                } catch (linkErr) {
-                                    console.warn("Could not auto-link UID on employee doc:", linkErr);
-                                }
-                            }
-                            applyProfile({ id: matchedDoc.id, ...rawData, uid: currentUser.uid });
-                        } else {
-                            console.warn("Authenticated user has no employee profile in Firestore:", currentUser.email);
-                            if (userProfileRef.current) setUserProfile(null);
-                            localStorage.removeItem('hr_user_profile');
-                            setProfileError(`No employee profile found for ${currentUser.email || 'this account'}. Please verify the email in Employees.`);
-                            setProfileResolved(true);
-                            setLoading(false);
-                        }
-                    } catch (err) {
-                        console.error("Error in email fallback profile lookup:", err);
-                        if (!isActive) return;
-                        setProfileError(err?.message || 'Unable to load your employee profile.');
-                        setProfileResolved(true);
-                        setLoading(false);
-                    } finally {
-                        fallbackInFlight = false;
-                    }
-                };
-
+                // Fetch fresh data silently
+                const { collection, query, where, onSnapshot } = window.firebaseSDK;
                 const q = query(collection(db, "employees"), where("uid", "==", currentUser.uid));
                 
-                const unsubscribe = onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
-                    if (!isActive) return;
-
+                const unsubscribe = onSnapshot(q, (snapshot) => {
                     if (!snapshot.empty) {
                         const userDoc = snapshot.docs[0];
-                        applyProfile({ id: userDoc.id, ...userDoc.data() });
-                    } else if (snapshot.metadata?.fromCache && navigator.onLine) {
-                        // FIX: Ignore empty cold IndexedDB cache while online; wait for live server response
-                        return;
+                        const profileData = { id: userDoc.id, ...userDoc.data() };
+                        
+                        // Only update state if data actually changed to prevent re-renders
+                        // We serialize to compare simply
+                        if (JSON.stringify(profileData) !== JSON.stringify(userProfile)) {
+                            // OPTIMIZATION: Concurrent Rendering
+                            if (typeof startTransition === 'function') {
+                                startTransition(() => setUserProfile(profileData));
+                            } else {
+                                setUserProfile(profileData);
+                            }
+                            
+                            // OPTIMIZATION: Non-blocking cache write prevents UI stuttering
+                            if (window.requestIdleCallback) {
+                                window.requestIdleCallback(() => localStorage.setItem('hr_user_profile', JSON.stringify(profileData)));
+                            } else {
+                                setTimeout(() => localStorage.setItem('hr_user_profile', JSON.stringify(profileData)), 10);
+                            }
+                        }
                     } else {
-                        // Confirmed empty from server (or offline): attempt email-based lookup & UID self-healing
-                        resolveProfileByEmailFallback();
+                        console.warn("Authenticated user has no employee profile in Firestore.");
+                        // Only clear if we really expected one
+                        if (userProfile) setUserProfile(null);
                     }
+                    // Always turn off loading once the network check completes
+                    setLoading(false);
                 }, (error) => {
                     console.error("Error fetching user profile:", error);
-                    if (!isActive) return;
-                    setProfileError(error?.message || 'Unable to load your employee profile.');
-                    setProfileResolved(true);
                     setLoading(false);
                 });
 
-                return () => {
-                    isActive = false;
-                    unsubscribe();
-                };
-            }, [db, currentUser, auth, profileRetryTick]);
+                return () => unsubscribe();
+            }, [db, currentUser]);
 
-            const value = { db, auth, currentUser, userProfile, loading, profileResolved, profileError, retryProfileFetch };
+            const value = { db, auth, currentUser, userProfile, loading };
             return <FirebaseContext.Provider value={value}>{children}</FirebaseContext.Provider>;
         };
         
@@ -4504,7 +4467,7 @@
                                                     </div>
                                                     <div>
                                                         <label className="text-sm text-slate-400">Email (Login ID)</label>
-                                                        <input type="email" name="email" value={formData.email || ''} onChange={handleChange} className="input" disabled={isViewOnly || (!!employee && userProfile.role !== 'Admin')} placeholder={"e.g. staff" + "@" + "company.com (Optional)"} />
+                                                        <input type="email" name="email" value={formData.email || ''} onChange={handleChange} className="input" disabled={isViewOnly || (!!employee && userProfile.role !== 'Admin')} placeholder="e.g. staff@company.com (Optional)" />
                                                     </div>
 
                                                     {/* Password / Reset Logic */}
@@ -4999,7 +4962,7 @@
                 const headers = [
                     {
                         'Name': 'Sok Dara', 
-                        'Email': 'sokdara' + '@' + 'example.com', 
+                        'Email': 'sokdara@example.com', 
                         'Password': 'password123', 
                         'Sex': 'M', 
                         'DOB': '1995-12-31', 
@@ -20481,81 +20444,14 @@ service cloud.firestore {
             );
         });
 
-        // 0MS PHASE 4C-1: Pure cache helpers for TaskKanbanTab (Daily KPI Board)
-        const toTaskCacheIso = (ts) => {
-            if (!ts) return ts;
-            try {
-                if (typeof ts.toDate === 'function') {
-                    const d = ts.toDate();
-                    return d && !isNaN(d.getTime()) ? d.toISOString() : null;
-                }
-                if (ts instanceof Date) return !isNaN(ts.getTime()) ? ts.toISOString() : null;
-                if (typeof ts.seconds === 'number') return new Date(ts.seconds * 1000).toISOString();
-                return ts;
-            } catch (e) {
-                return null;
-            }
-        };
-
-        const readTasksCache = (key) => {
-            if (!key) return null;
-            try {
-                const raw = localStorage.getItem(key);
-                if (!raw) return null;
-                const parsed = JSON.parse(raw);
-                return Array.isArray(parsed) ? parsed : null;
-            } catch (e) {
-                console.warn(`Tasks cache read error for ${key}:`, e);
-                return null;
-            }
-        };
-
-        const serializeTasksForCache = (items, maxBytes = 250000) => {
-            if (!Array.isArray(items)) return null;
-            try {
-                const normalized = items.map(t => ({
-                    ...t,
-                    taskTimestamp: toTaskCacheIso(t.taskTimestamp),
-                    progressTimestamp: toTaskCacheIso(t.progressTimestamp),
-                    workCompletedTimestamp: toTaskCacheIso(t.workCompletedTimestamp),
-                    completedTimestamp: toTaskCacheIso(t.completedTimestamp)
-                }));
-
-                const fullJson = JSON.stringify(normalized);
-                if (fullJson.length <= maxBytes) return fullJson;
-
-                // Keep all active Kanban cards and trim older completed history to stay under 250KB
-                const activeItems = normalized.filter(t => t.status !== KANBAN_STATUS.DONE);
-                const doneItems = normalized.filter(t => t.status === KANBAN_STATUS.DONE);
-                const trimSteps = [100, 50, 25, 10, 0];
-
-                for (const maxDone of trimSteps) {
-                    const candidate = maxDone > 0 ? [...activeItems, ...doneItems.slice(0, maxDone)] : activeItems;
-                    const candidateJson = JSON.stringify(candidate);
-                    if (candidateJson.length <= maxBytes) return candidateJson;
-                }
-                return null;
-            } catch (e) {
-                console.warn('Tasks cache serialize error:', e);
-                return null;
-            }
-        };
-
         // --- INSERTED MISSING COMPONENT: TaskKanbanTab ---
         const TaskKanbanTab = ({ userProfile }) => {
             const { db } = useFirebase();
             const { kpis, employees, shops } = useAppData(); 
             const { collection, query, where, onSnapshot, orderBy, addDoc, updateDoc, deleteDoc, doc, serverTimestamp, limit } = window.firebaseSDK;
 
-            // 0MS PHASE 4C-1: Hoisted Month Filter State & Per-User/Month Cache Key
-            const [filterMonth, setFilterMonth] = useState(() => new Date().toISOString().slice(0, 7));
-            const tasksCacheKey = userProfile?.id && filterMonth ? `hr_fast_tasks_${userProfile.id}_${filterMonth}` : null;
-
-            // 0MS PHASE 4C-2: Synchronous Initial Hydration (0ms Render Frame #1)
-            const [tasks, setTasks] = useState(() => readTasksCache(tasksCacheKey) || []);
-            const [loading, setLoading] = useState(() => tasks.length === 0);
-            const [isLiveTasksSynced, setIsLiveTasksSynced] = useState(false);
-            const lastTasksCacheKeyRef = useRef(tasksCacheKey);
+            const [tasks, setTasks] = useState([]);
+            const [loading, setLoading] = useState(true);
             const [processingTaskIds, setProcessingTaskIds] = useState(new Set());
             
             // Modals
@@ -20568,6 +20464,9 @@ service cloud.firestore {
             const [filterKpi, setFilterKpi] = useState('');
             const [filterShop, setFilterShop] = useState(''); 
             const [filterManagerOnly, setFilterManagerOnly] = useState(false);
+            
+            // NEW: Month Filter State (Defaults to Current Month)
+            const [filterMonth, setFilterMonth] = useState(new Date().toISOString().slice(0, 7));
 
             // NEW: Pagination State for History
             const [currentPage, setCurrentPage] = useState(1);
@@ -20575,8 +20474,7 @@ service cloud.firestore {
 
             // --- NEW: AUTO-REJECT LOGIC FOR OVERDUE TASKS (>10 Hours) ---
             useEffect(() => {
-                // 0MS PHASE 4C-4b: Only run auto-reject after a confirmed live server snapshot
-                if (!isLiveTasksSynced || !tasks || tasks.length === 0 || !db || !userProfile) return;
+                if (!tasks || tasks.length === 0 || !db || !userProfile) return;
 
                 const checkAndRejectOverdue = async () => {
                     const now = new Date();
@@ -20625,7 +20523,7 @@ service cloud.firestore {
                 checkAndRejectOverdue();
                 const interval = setInterval(checkAndRejectOverdue, 60000); 
                 return () => clearInterval(interval);
-            }, [isLiveTasksSynced, tasks, db, userProfile]);
+            }, [tasks, db, userProfile]); // FIX: Added userProfile to dependency array
             // --- END AUTO-REJECT LOGIC ---
 
             const employeesForFilter = useMemo(() => {
@@ -20657,34 +20555,18 @@ service cloud.firestore {
                 setFilterKpi('');
             }, [filterStaff]);
 
-            // 0MS PHASE 4C-3: Background SWR Sync, Idle Cache Writes & Instant Month/User Switching
+            // Data Fetching
             useEffect(() => {
-                setIsLiveTasksSynced(false);
-
-                // Handle month switch or shared-device user switch immediately before Firestore responds
-                if (lastTasksCacheKeyRef.current !== tasksCacheKey) {
-                    lastTasksCacheKeyRef.current = tasksCacheKey;
-                    const cachedForKey = readTasksCache(tasksCacheKey);
-                    if (cachedForKey && cachedForKey.length > 0) {
-                        setTasks(cachedForKey);
-                        setLoading(false);
-                    } else {
-                        setTasks([]);
-                        setLoading(true);
-                    }
-                }
-
                 if (!db || !userProfile) return;
+                setLoading(true);
 
-                let isActive = true;
-                const cacheKeyToSync = tasksCacheKey;
-
-                // Calculate Date Range for the selected month
+                // MODIFIED: Calculate Date Range for the selected month
                 const [y, m] = filterMonth.split('-').map(Number);
                 const startOfMonth = new Date(y, m - 1, 1);
                 const endOfMonth = new Date(y, m, 0, 23, 59, 59, 999);
 
-                // Apply Date Range Filter to the Base Query
+                // MODIFIED: Apply Date Range Filter to the Base Query
+                // Note: We remove the 'limit(500)' because the month filter acts as a natural pagination/limit.
                 let q = query(
                     collection(db, 'tasks'), 
                     where('taskTimestamp', '>=', startOfMonth),
@@ -20695,74 +20577,25 @@ service cloud.firestore {
                 if (userProfile.role === 'Staff') {
                     q = query(q, where('staffId', '==', userProfile.id));
                 } else if (userProfile.role === 'Shop Manager' || userProfile.role === 'Shop Supervisor') {
-                    const myShops = Array.isArray(userProfile.shop) ? userProfile.shop : (userProfile.shop ? [userProfile.shop] : []);
+                    const myShops = Array.isArray(userProfile.shop) ? userProfile.shop : [userProfile.shop];
                     if (myShops.length > 0) {
                         q = query(q, where('shopName', 'in', myShops));
                     } else {
                         q = query(q, where('shopName', '==', 'null'));
                     }
                 }
-
-                const unsubscribe = onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
-                    if (!isActive) return;
-
-                    const isFromCache = Boolean(snapshot.metadata?.fromCache);
-
-                    // Preserve cached Kanban cards if an offline cold snapshot returns empty
-                    if (snapshot.empty && isFromCache) {
-                        const existingCache = readTasksCache(cacheKeyToSync);
-                        if (existingCache && existingCache.length > 0) {
-                            setLoading(false);
-                            return;
-                        }
-                    }
-
-                    if (!isFromCache) {
-                        setIsLiveTasksSynced(true);
-                    }
-
+                
+                const unsubscribe = onSnapshot(q, (snapshot) => {
                     const items = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-
-                    if (typeof startTransition === 'function') {
-                        startTransition(() => {
-                            setTasks(items);
-                            setLoading(false);
-                        });
-                    } else {
-                        setTasks(items);
-                        setLoading(false);
-                    }
-
-                    // 0MS PHASE 4C-4c: Only persist server-confirmed snapshots during browser idle time
-                    if (cacheKeyToSync && !isFromCache) {
-                        const performCacheWrite = () => {
-                            if (!isActive) return;
-                            try {
-                                const serialized = serializeTasksForCache(items);
-                                if (serialized !== null) {
-                                    localStorage.setItem(cacheKeyToSync, serialized);
-                                }
-                            } catch (lsErr) {
-                                console.warn(`Tasks cache write error for ${cacheKeyToSync}:`, lsErr);
-                            }
-                        };
-                        if (window.requestIdleCallback) {
-                            window.requestIdleCallback(performCacheWrite);
-                        } else {
-                            setTimeout(performCacheWrite, 10);
-                        }
-                    }
+                    setTasks(items);
+                    setLoading(false);
                 }, (error) => {
-                    // Keep cached cards visible on transient network/read errors
                     console.error("Error fetching tasks:", error);
-                    if (isActive) setLoading(false);
+                    setLoading(false);
                 });
 
-                return () => {
-                    isActive = false;
-                    unsubscribe();
-                };
-            }, [db, userProfile, filterMonth, tasksCacheKey]);
+                return () => unsubscribe();
+            }, [db, userProfile, filterMonth]); // Added filterMonth dependency
 
             // Filter Logic
             const filteredTasks = useMemo(() => {
@@ -27232,24 +27065,23 @@ service cloud.firestore {
             }));
         };
 
-        // 0MS PHASE 5A: Direct synchronous references for the 4 core Staff pages (0ms skeleton flash)
-        const LazyDashboard = DashboardSummaryPage;
-        const LazyCompanyHub = CompanyHubPage;
+        const LazyDashboard = deferComponent(DashboardSummaryPage);
+        const LazyCompanyHub = deferComponent(CompanyHubPage);
         const LazyEmployees = deferComponent(EmployeesPage);
-        const LazyCheckInMe = CheckInMePage;
+        const LazyCheckInMe = deferComponent(CheckInMePage);
         const LazyAttendanceReport = deferComponent(AttendanceReportPage);
         const LazyPayroll = deferComponent(PayrollPage);
         const LazyHRBanking = deferComponent(HRBankingPage);
         const LazyExpenseReport = deferComponent(ExpenseReportPage);
         const LazyAssetManager = deferComponent(AssetManagerPage);
-        const LazyTaskBoard = TaskBoardPage;
+        const LazyTaskBoard = deferComponent(TaskBoardPage);
         const LazyUserActivity = deferComponent(UserActivityPage);
         const LazySettings = deferComponent(SettingsPage);
 
         // --- START MAIN APP COMPONENT ---
         const AppContent = () => {
-            // FIX: Destructure 'currentUser', 'profileResolved', 'profileError', 'retryProfileFetch' to prevent infinite spinner deadlocks
-            const { userProfile, loading, auth, db, currentUser, profileResolved, profileError, retryProfileFetch } = useFirebase();
+            // FIX: Destructure 'currentUser' from useFirebase to bridge the auth-to-database micro-gap
+            const { userProfile, loading, auth, db, currentUser } = useFirebase();
             const [activePage, setActivePage] = useState('dashboard');
             
             // FIX: Ensure SDK is ready or handle gracefully. 
@@ -27673,9 +27505,8 @@ service cloud.firestore {
             }, [allNotices, userProfile, currentHHMM, dismissedNoticeIds]);
 
             // Meeting Alerts
-            // 0MS PHASE 5B: Defer background meetings listener until after initial boot
             useEffect(() => {
-                if (!startBackgroundTasks || !db || !userProfile) return;
+                if (!db || !userProfile) return;
                 const { collection, query, where, orderBy, onSnapshot } = window.firebaseSDK;
                 const now = new Date().toISOString().slice(0, 10);
                 const q = query(collection(db, 'meetings'), where('date', '>=', now), orderBy('date', 'asc'));
@@ -27692,7 +27523,8 @@ service cloud.firestore {
                     }
                 });
                 return () => unsubscribe();
-            }, [startBackgroundTasks, db, userProfile]);
+            }, [db, userProfile]);
+
             // Birthday Logic
             useEffect(() => {
                 if (!employees || !shops || !userProfile) return;
@@ -27945,30 +27777,8 @@ service cloud.firestore {
             };
             
             // --- EARLY RETURNS (Now Safe because hooks are above) ---
-            // FIX: Only show loading spinner while auth/profile is actively resolving; never spin infinitely if profile is missing or errored
-            if (loading || (currentUser && !userProfile && !profileResolved)) {
-                return <div className="flex items-center justify-center min-h-screen bg-slate-900 text-white"><i className="fas fa-spinner fa-spin text-4xl mr-3"></i> Loading System...</div>;
-            }
-            if (currentUser && !userProfile && profileResolved) {
-                return (
-                    <div className="flex items-center justify-center min-h-screen bg-slate-900 p-4">
-                        <div className="w-full max-w-md p-6 bg-slate-800 rounded-2xl border border-slate-700 text-center space-y-4 shadow-xl">
-                            <i className="fas fa-user-slash text-4xl text-yellow-400"></i>
-                            <h2 className="text-xl font-bold text-white">Profile Unavailable</h2>
-                            <p className="text-sm text-slate-400">{profileError || "We could not load your employee profile. Please sign in again."}</p>
-                            {currentUser.email && (
-                                <p className="text-xs text-slate-500 font-mono bg-slate-900/60 px-3 py-1.5 rounded-lg border border-slate-700">
-                                    Signed in as: {currentUser.email}
-                                </p>
-                            )}
-                            <div className="flex gap-3 justify-center pt-2">
-                                <Button variant="secondary" onClick={retryProfileFetch}>Retry</Button>
-                                <Button variant="danger" onClick={() => auth && window.firebaseSDK.signOut(auth)}>Sign Out</Button>
-                            </div>
-                        </div>
-                    </div>
-                );
-            }
+            // FIX: Prevent Login Page flash. If currentUser is authenticated but userProfile hasn't downloaded yet, force the loading screen.
+            if (loading || (currentUser && !userProfile)) return <div className="flex items-center justify-center min-h-screen bg-slate-900 text-white"><i className="fas fa-spinner fa-spin text-4xl mr-3"></i> Loading System...</div>;
             if (!userProfile) return <LoginPage />;
 
             const activePageKey = activePage.split(':')[0];
@@ -28262,33 +28072,10 @@ service cloud.firestore {
     </script>
 
     <!-- 0MS PHASE 2: JIT Compiled-JSX Cache Engine (0ms Babel on repeat visits) -->
-    <!-- CLOUDFLARE FIX: data-cfasync="false" prevents Cloudflare Rocket Loader from breaking the bootstrapper -->
-    <script data-cfasync="false">
+    <script>
         (async function bootAppWithJITCache() {
-            const splash = document.getElementById('splash-screen');
-            const showStartupError = (title, detail) => {
-                if (!splash) return;
-                splash.innerHTML =
-                    '<div style="color:#f87171;text-align:center;padding:24px;max-width:420px;font-family:sans-serif;">' +
-                    '<h2 style="font-size:18px;font-weight:700;margin-bottom:8px;">' + title + '</h2>' +
-                    '<p style="font-size:13px;color:#cbd5e1;margin-bottom:16px;word-break:break-word;">' + detail + '</p>' +
-                    '<button onclick="indexedDB.deleteDatabase(\'hr_jit_cache_db\');location.reload();" ' +
-                    'style="background:#2563eb;color:#fff;border:none;padding:10px 18px;border-radius:8px;font-weight:600;cursor:pointer;">' +
-                    'Clear Cache & Reload</button></div>';
-            };
-
-            // Single-file cleanup: remove any stale Service Worker from earlier deployments so old caches cannot trap hr.html
-            if ('serviceWorker' in navigator) {
-                navigator.serviceWorker.getRegistrations()
-                    .then((regs) => regs.forEach((r) => r.unregister().catch(() => {})))
-                    .catch(() => {});
-            }
-
             const sourceEl = document.getElementById('app-jsx-source');
-            if (!sourceEl) {
-                showStartupError('Startup Error', 'Application source block (#app-jsx-source) was not found.');
-                return;
-            }
+            if (!sourceEl) return;
             const jsxCode = sourceEl.textContent;
 
             // 1. Fast dual FNV-1a hash of the JSX source so any code edit auto-invalidates cache
@@ -28307,46 +28094,34 @@ service cloud.firestore {
             const DB_NAME = 'hr_jit_cache_db';
             const STORE_NAME = 'compiled';
 
-            // 2. Lightweight native IndexedDB helper with timeout & onblocked fallback (never hangs)
-            const withTimeout = (promise, ms, fallbackValue) => Promise.race([
-                promise,
-                new Promise((resolve) => setTimeout(() => resolve(fallbackValue), ms))
-            ]);
-
+            // 2. Lightweight native IndexedDB helper (zero external dependencies)
             const idb = {
                 open: () => new Promise((resolve, reject) => {
-                    try {
-                        const req = indexedDB.open(DB_NAME, 1);
-                        req.onupgradeneeded = () => {
-                            if (!req.result.objectStoreNames.contains(STORE_NAME)) {
-                                req.result.createObjectStore(STORE_NAME);
-                            }
-                        };
-                        req.onsuccess = () => resolve(req.result);
-                        req.onerror = () => reject(req.error);
-                        req.onblocked = () => reject(new Error('IndexedDB blocked'));
-                    } catch (err) {
-                        reject(err);
-                    }
+                    const req = indexedDB.open(DB_NAME, 1);
+                    req.onupgradeneeded = () => {
+                        if (!req.result.objectStoreNames.contains(STORE_NAME)) {
+                            req.result.createObjectStore(STORE_NAME);
+                        }
+                    };
+                    req.onsuccess = () => resolve(req.result);
+                    req.onerror = () => reject(req.error);
                 }),
                 get: async (key) => {
                     try {
-                        const db = await withTimeout(idb.open(), 1500, null);
-                        if (!db) return null;
-                        return await withTimeout(new Promise((resolve, reject) => {
+                        const db = await idb.open();
+                        return await new Promise((resolve, reject) => {
                             const tx = db.transaction(STORE_NAME, 'readonly');
                             const req = tx.objectStore(STORE_NAME).get(key);
                             req.onsuccess = () => resolve(req.result || null);
                             req.onerror = () => reject(req.error);
-                        }), 1500, null);
+                        });
                     } catch (err) {
                         return null;
                     }
                 },
                 set: async (key, val) => {
                     try {
-                        const db = await withTimeout(idb.open(), 1500, null);
-                        if (!db) return;
+                        const db = await idb.open();
                         await new Promise((resolve, reject) => {
                             const tx = db.transaction(STORE_NAME, 'readwrite');
                             const store = tx.objectStore(STORE_NAME);
@@ -28358,36 +28133,13 @@ service cloud.firestore {
                     } catch (err) {
                         // Graceful no-op in restricted/private browsing modes
                     }
-                },
-                clear: async () => {
-                    try {
-                        const db = await withTimeout(idb.open(), 1000, null);
-                        if (!db) return;
-                        const tx = db.transaction(STORE_NAME, 'readwrite');
-                        tx.objectStore(STORE_NAME).clear();
-                    } catch (err) {}
                 }
             };
 
-            // 3. Ensure React, ReactDOM, and Firebase v11 ESM are ready (with timeout instead of hanging forever)
-            const waitForCondition = (checkFn, eventName, timeoutMs, label) => {
-                if (checkFn()) return Promise.resolve();
-                return new Promise((resolve, reject) => {
-                    let done = false;
-                    const finish = (ok, err) => {
-                        if (done) return;
-                        done = true;
-                        clearInterval(poll);
-                        clearTimeout(timer);
-                        if (eventName) window.removeEventListener(eventName, onEvent);
-                        ok ? resolve() : reject(err);
-                    };
-                    const onEvent = () => { if (checkFn()) finish(true); };
-                    if (eventName) window.addEventListener(eventName, onEvent);
-                    const poll = setInterval(() => { if (checkFn()) finish(true); }, 100);
-                    const timer = setTimeout(() => finish(false, new Error(label + ' timed out while loading.')), timeoutMs);
-                });
-            };
+            // 3. Ensure Firebase v11 ESM module has finished attaching window.firebaseSDK
+            const waitForFirebase = () => window.firebaseSDK
+                ? Promise.resolve()
+                : new Promise((resolve) => window.addEventListener('firebase-sdk-ready', resolve, { once: true }));
 
             try {
                 // 4. Attempt Cache HIT first (0ms Babel download & 0ms transpile)
@@ -28397,34 +28149,29 @@ service cloud.firestore {
                     // Cache MISS (first load or updated code): Lazy-load Babel once
                     await new Promise((resolve, reject) => {
                         const babelScript = document.createElement('script');
-                        babelScript.setAttribute('data-cfasync', 'false');
                         babelScript.src = 'https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js';
                         babelScript.crossOrigin = 'anonymous';
                         babelScript.referrerPolicy = 'no-referrer';
                         babelScript.onload = resolve;
-                        babelScript.onerror = () => reject(new Error('Failed to load Babel compiler from CDN.'));
+                        babelScript.onerror = reject;
                         document.head.appendChild(babelScript);
                     });
                     compiledCode = window.Babel.transform(jsxCode, { presets: ['react'] }).code;
                     idb.set(codeHash, compiledCode); // Persist asynchronously in background
                 }
 
-                await Promise.all([
-                    waitForCondition(() => Boolean(window.React && window.ReactDOM), null, 12000, 'React SDK'),
-                    waitForCondition(() => Boolean(window.firebaseSDK), 'firebase-sdk-ready', 12000, 'Firebase v11 SDK')
-                ]);
+                await waitForFirebase();
 
-                // 5. Execute pre-compiled JS inside try/catch so runtime errors are caught instead of spinning forever
-                try {
-                    (new Function(compiledCode))();
-                } catch (runtimeErr) {
-                    // Self-heal: clear JIT cache in case a stale/corrupt bundle caused the failure
-                    await idb.clear();
-                    throw runtimeErr;
-                }
+                // 5. Execute pre-compiled JS directly
+                const execScript = document.createElement('script');
+                execScript.textContent = compiledCode;
+                document.body.appendChild(execScript);
             } catch (error) {
                 console.error('JIT Bootstrapper failed:', error);
-                showStartupError('Startup Error', error?.message || 'Unable to initialize application. Please refresh the page.');
+                const splash = document.getElementById('splash-screen');
+                if (splash) {
+                    splash.innerHTML = '<div style="color:#f87171;text-align:center;padding:24px;font-family:sans-serif;"><h2 style="font-size:18px;font-weight:700;margin-bottom:8px;">Startup Error</h2><p style="font-size:13px;color:#cbd5e1;">Unable to initialize application. Please refresh the page.</p></div>';
+                }
             }
         })();
     </script>
