@@ -20444,14 +20444,81 @@ service cloud.firestore {
             );
         });
 
+        // 0MS PHASE 4C-1: Pure cache helpers for TaskKanbanTab (Daily KPI Board)
+        const toTaskCacheIso = (ts) => {
+            if (!ts) return ts;
+            try {
+                if (typeof ts.toDate === 'function') {
+                    const d = ts.toDate();
+                    return d && !isNaN(d.getTime()) ? d.toISOString() : null;
+                }
+                if (ts instanceof Date) return !isNaN(ts.getTime()) ? ts.toISOString() : null;
+                if (typeof ts.seconds === 'number') return new Date(ts.seconds * 1000).toISOString();
+                return ts;
+            } catch (e) {
+                return null;
+            }
+        };
+
+        const readTasksCache = (key) => {
+            if (!key) return null;
+            try {
+                const raw = localStorage.getItem(key);
+                if (!raw) return null;
+                const parsed = JSON.parse(raw);
+                return Array.isArray(parsed) ? parsed : null;
+            } catch (e) {
+                console.warn(`Tasks cache read error for ${key}:`, e);
+                return null;
+            }
+        };
+
+        const serializeTasksForCache = (items, maxBytes = 250000) => {
+            if (!Array.isArray(items)) return null;
+            try {
+                const normalized = items.map(t => ({
+                    ...t,
+                    taskTimestamp: toTaskCacheIso(t.taskTimestamp),
+                    progressTimestamp: toTaskCacheIso(t.progressTimestamp),
+                    workCompletedTimestamp: toTaskCacheIso(t.workCompletedTimestamp),
+                    completedTimestamp: toTaskCacheIso(t.completedTimestamp)
+                }));
+
+                const fullJson = JSON.stringify(normalized);
+                if (fullJson.length <= maxBytes) return fullJson;
+
+                // Keep all active Kanban cards and trim older completed history to stay under 250KB
+                const activeItems = normalized.filter(t => t.status !== KANBAN_STATUS.DONE);
+                const doneItems = normalized.filter(t => t.status === KANBAN_STATUS.DONE);
+                const trimSteps = [100, 50, 25, 10, 0];
+
+                for (const maxDone of trimSteps) {
+                    const candidate = maxDone > 0 ? [...activeItems, ...doneItems.slice(0, maxDone)] : activeItems;
+                    const candidateJson = JSON.stringify(candidate);
+                    if (candidateJson.length <= maxBytes) return candidateJson;
+                }
+                return null;
+            } catch (e) {
+                console.warn('Tasks cache serialize error:', e);
+                return null;
+            }
+        };
+
         // --- INSERTED MISSING COMPONENT: TaskKanbanTab ---
         const TaskKanbanTab = ({ userProfile }) => {
             const { db } = useFirebase();
             const { kpis, employees, shops } = useAppData(); 
             const { collection, query, where, onSnapshot, orderBy, addDoc, updateDoc, deleteDoc, doc, serverTimestamp, limit } = window.firebaseSDK;
 
-            const [tasks, setTasks] = useState([]);
-            const [loading, setLoading] = useState(true);
+            // 0MS PHASE 4C-1: Hoisted Month Filter State & Per-User/Month Cache Key
+            const [filterMonth, setFilterMonth] = useState(() => new Date().toISOString().slice(0, 7));
+            const tasksCacheKey = userProfile?.id && filterMonth ? `hr_fast_tasks_${userProfile.id}_${filterMonth}` : null;
+
+            // 0MS PHASE 4C-2: Synchronous Initial Hydration (0ms Render Frame #1)
+            const [tasks, setTasks] = useState(() => readTasksCache(tasksCacheKey) || []);
+            const [loading, setLoading] = useState(() => tasks.length === 0);
+            const [isLiveTasksSynced, setIsLiveTasksSynced] = useState(false);
+            const lastTasksCacheKeyRef = useRef(tasksCacheKey);
             const [processingTaskIds, setProcessingTaskIds] = useState(new Set());
             
             // Modals
@@ -20464,9 +20531,6 @@ service cloud.firestore {
             const [filterKpi, setFilterKpi] = useState('');
             const [filterShop, setFilterShop] = useState(''); 
             const [filterManagerOnly, setFilterManagerOnly] = useState(false);
-            
-            // NEW: Month Filter State (Defaults to Current Month)
-            const [filterMonth, setFilterMonth] = useState(new Date().toISOString().slice(0, 7));
 
             // NEW: Pagination State for History
             const [currentPage, setCurrentPage] = useState(1);
@@ -20474,7 +20538,8 @@ service cloud.firestore {
 
             // --- NEW: AUTO-REJECT LOGIC FOR OVERDUE TASKS (>10 Hours) ---
             useEffect(() => {
-                if (!tasks || tasks.length === 0 || !db || !userProfile) return;
+                // 0MS PHASE 4C-4b: Only run auto-reject after a confirmed live server snapshot
+                if (!isLiveTasksSynced || !tasks || tasks.length === 0 || !db || !userProfile) return;
 
                 const checkAndRejectOverdue = async () => {
                     const now = new Date();
@@ -20523,7 +20588,7 @@ service cloud.firestore {
                 checkAndRejectOverdue();
                 const interval = setInterval(checkAndRejectOverdue, 60000); 
                 return () => clearInterval(interval);
-            }, [tasks, db, userProfile]); // FIX: Added userProfile to dependency array
+            }, [isLiveTasksSynced, tasks, db, userProfile]);
             // --- END AUTO-REJECT LOGIC ---
 
             const employeesForFilter = useMemo(() => {
@@ -20555,18 +20620,34 @@ service cloud.firestore {
                 setFilterKpi('');
             }, [filterStaff]);
 
-            // Data Fetching
+            // 0MS PHASE 4C-3: Background SWR Sync, Idle Cache Writes & Instant Month/User Switching
             useEffect(() => {
-                if (!db || !userProfile) return;
-                setLoading(true);
+                setIsLiveTasksSynced(false);
 
-                // MODIFIED: Calculate Date Range for the selected month
+                // Handle month switch or shared-device user switch immediately before Firestore responds
+                if (lastTasksCacheKeyRef.current !== tasksCacheKey) {
+                    lastTasksCacheKeyRef.current = tasksCacheKey;
+                    const cachedForKey = readTasksCache(tasksCacheKey);
+                    if (cachedForKey && cachedForKey.length > 0) {
+                        setTasks(cachedForKey);
+                        setLoading(false);
+                    } else {
+                        setTasks([]);
+                        setLoading(true);
+                    }
+                }
+
+                if (!db || !userProfile) return;
+
+                let isActive = true;
+                const cacheKeyToSync = tasksCacheKey;
+
+                // Calculate Date Range for the selected month
                 const [y, m] = filterMonth.split('-').map(Number);
                 const startOfMonth = new Date(y, m - 1, 1);
                 const endOfMonth = new Date(y, m, 0, 23, 59, 59, 999);
 
-                // MODIFIED: Apply Date Range Filter to the Base Query
-                // Note: We remove the 'limit(500)' because the month filter acts as a natural pagination/limit.
+                // Apply Date Range Filter to the Base Query
                 let q = query(
                     collection(db, 'tasks'), 
                     where('taskTimestamp', '>=', startOfMonth),
@@ -20577,25 +20658,74 @@ service cloud.firestore {
                 if (userProfile.role === 'Staff') {
                     q = query(q, where('staffId', '==', userProfile.id));
                 } else if (userProfile.role === 'Shop Manager' || userProfile.role === 'Shop Supervisor') {
-                    const myShops = Array.isArray(userProfile.shop) ? userProfile.shop : [userProfile.shop];
+                    const myShops = Array.isArray(userProfile.shop) ? userProfile.shop : (userProfile.shop ? [userProfile.shop] : []);
                     if (myShops.length > 0) {
                         q = query(q, where('shopName', 'in', myShops));
                     } else {
                         q = query(q, where('shopName', '==', 'null'));
                     }
                 }
-                
-                const unsubscribe = onSnapshot(q, (snapshot) => {
+
+                const unsubscribe = onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
+                    if (!isActive) return;
+
+                    const isFromCache = Boolean(snapshot.metadata?.fromCache);
+
+                    // Preserve cached Kanban cards if an offline cold snapshot returns empty
+                    if (snapshot.empty && isFromCache) {
+                        const existingCache = readTasksCache(cacheKeyToSync);
+                        if (existingCache && existingCache.length > 0) {
+                            setLoading(false);
+                            return;
+                        }
+                    }
+
+                    if (!isFromCache) {
+                        setIsLiveTasksSynced(true);
+                    }
+
                     const items = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-                    setTasks(items);
-                    setLoading(false);
+
+                    if (typeof startTransition === 'function') {
+                        startTransition(() => {
+                            setTasks(items);
+                            setLoading(false);
+                        });
+                    } else {
+                        setTasks(items);
+                        setLoading(false);
+                    }
+
+                    // 0MS PHASE 4C-4c: Only persist server-confirmed snapshots during browser idle time
+                    if (cacheKeyToSync && !isFromCache) {
+                        const performCacheWrite = () => {
+                            if (!isActive) return;
+                            try {
+                                const serialized = serializeTasksForCache(items);
+                                if (serialized !== null) {
+                                    localStorage.setItem(cacheKeyToSync, serialized);
+                                }
+                            } catch (lsErr) {
+                                console.warn(`Tasks cache write error for ${cacheKeyToSync}:`, lsErr);
+                            }
+                        };
+                        if (window.requestIdleCallback) {
+                            window.requestIdleCallback(performCacheWrite);
+                        } else {
+                            setTimeout(performCacheWrite, 10);
+                        }
+                    }
                 }, (error) => {
+                    // Keep cached cards visible on transient network/read errors
                     console.error("Error fetching tasks:", error);
-                    setLoading(false);
+                    if (isActive) setLoading(false);
                 });
 
-                return () => unsubscribe();
-            }, [db, userProfile, filterMonth]); // Added filterMonth dependency
+                return () => {
+                    isActive = false;
+                    unsubscribe();
+                };
+            }, [db, userProfile, filterMonth, tasksCacheKey]);
 
             // Filter Logic
             const filteredTasks = useMemo(() => {
@@ -27065,16 +27195,17 @@ service cloud.firestore {
             }));
         };
 
-        const LazyDashboard = deferComponent(DashboardSummaryPage);
-        const LazyCompanyHub = deferComponent(CompanyHubPage);
+        // 0MS PHASE 5A: Direct synchronous references for the 4 core Staff pages (0ms skeleton flash)
+        const LazyDashboard = DashboardSummaryPage;
+        const LazyCompanyHub = CompanyHubPage;
         const LazyEmployees = deferComponent(EmployeesPage);
-        const LazyCheckInMe = deferComponent(CheckInMePage);
+        const LazyCheckInMe = CheckInMePage;
         const LazyAttendanceReport = deferComponent(AttendanceReportPage);
         const LazyPayroll = deferComponent(PayrollPage);
         const LazyHRBanking = deferComponent(HRBankingPage);
         const LazyExpenseReport = deferComponent(ExpenseReportPage);
         const LazyAssetManager = deferComponent(AssetManagerPage);
-        const LazyTaskBoard = deferComponent(TaskBoardPage);
+        const LazyTaskBoard = TaskBoardPage;
         const LazyUserActivity = deferComponent(UserActivityPage);
         const LazySettings = deferComponent(SettingsPage);
 
@@ -27505,8 +27636,9 @@ service cloud.firestore {
             }, [allNotices, userProfile, currentHHMM, dismissedNoticeIds]);
 
             // Meeting Alerts
+            // 0MS PHASE 5B: Defer background meetings listener until after initial boot
             useEffect(() => {
-                if (!db || !userProfile) return;
+                if (!startBackgroundTasks || !db || !userProfile) return;
                 const { collection, query, where, orderBy, onSnapshot } = window.firebaseSDK;
                 const now = new Date().toISOString().slice(0, 10);
                 const q = query(collection(db, 'meetings'), where('date', '>=', now), orderBy('date', 'asc'));
@@ -27523,8 +27655,7 @@ service cloud.firestore {
                     }
                 });
                 return () => unsubscribe();
-            }, [db, userProfile]);
-
+            }, [startBackgroundTasks, db, userProfile]);
             // Birthday Logic
             useEffect(() => {
                 if (!employees || !shops || !userProfile) return;
