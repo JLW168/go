@@ -391,12 +391,26 @@
                 } catch(e) { return null; }
             });
 
+            // Keep a live ref of userProfile to prevent stale closures in auth/Firestore listeners
+            const userProfileRef = useRef(userProfile);
+            useEffect(() => {
+                userProfileRef.current = userProfile;
+            }, [userProfile]);
+
             // OPTIMIZATION: If we have a cached profile, we are NOT loading visually.
             // This shows the Dashboard instantly while the network check happens in the background.
             const [loading, setLoading] = useState(!userProfile);
             // FIX: Track when the Firestore profile lookup has resolved so missing/errored profiles never spin forever
             const [profileResolved, setProfileResolved] = useState(Boolean(userProfile));
             const [profileError, setProfileError] = useState(null);
+            const [profileRetryTick, setProfileRetryTick] = useState(0);
+
+            const retryProfileFetch = useCallback(() => {
+                setProfileError(null);
+                setProfileResolved(false);
+                setLoading(true);
+                setProfileRetryTick(prev => prev + 1);
+            }, []);
 
             // Safety timeout: never trap the user on the initial auth/profile loading screen
             useEffect(() => {
@@ -437,9 +451,15 @@
                             localStorage.removeItem('hr_last_activity'); 
                             setLoading(false);
                         } else {
-                            // User logged in: If we don't have a cached profile, we must show loading.
-                            // If we DO have a cache, 'loading' stays false (Instant Load).
-                            if (!userProfile) {
+                            // If a different user's profile was cached on this device, clear it immediately
+                            const cachedProfile = userProfileRef.current;
+                            if (cachedProfile && cachedProfile.uid && cachedProfile.uid !== user.uid) {
+                                setUserProfile(null);
+                                localStorage.removeItem('hr_user_profile');
+                                setLoading(true);
+                                setProfileResolved(false);
+                            } else if (!cachedProfile) {
+                                // User logged in without cache: wait for profile resolution
                                 setLoading(true);
                                 setProfileResolved(false);
                             }
@@ -458,53 +478,135 @@
             useEffect(() => {
                 if (!db || !currentUser) return;
 
-                // Fetch fresh data silently
-                const { collection, query, where, onSnapshot } = window.firebaseSDK;
-                const q = query(collection(db, "employees"), where("uid", "==", currentUser.uid));
-                
-                const unsubscribe = onSnapshot(q, (snapshot) => {
-                    if (!snapshot.empty) {
-                        const userDoc = snapshot.docs[0];
-                        const profileData = { id: userDoc.id, ...userDoc.data() };
-                        setProfileError(null);
-                        
-                        // Only update state if data actually changed to prevent re-renders
-                        // We serialize to compare simply
-                        if (JSON.stringify(profileData) !== JSON.stringify(userProfile)) {
-                            // OPTIMIZATION: Concurrent Rendering
-                            if (typeof startTransition === 'function') {
-                                startTransition(() => setUserProfile(profileData));
-                            } else {
-                                setUserProfile(profileData);
-                            }
-                            
-                            // OPTIMIZATION: Non-blocking cache write prevents UI stuttering
-                            if (window.requestIdleCallback) {
-                                window.requestIdleCallback(() => localStorage.setItem('hr_user_profile', JSON.stringify(profileData)));
-                            } else {
-                                setTimeout(() => localStorage.setItem('hr_user_profile', JSON.stringify(profileData)), 10);
-                            }
+                let isActive = true;
+                let fallbackInFlight = false;
+                const { collection, query, where, onSnapshot, getDocs, doc, updateDoc, signOut } = window.firebaseSDK;
+
+                const applyProfile = (profileData) => {
+                    if (!isActive) return;
+                    setProfileError(null);
+                    if (JSON.stringify(profileData) !== JSON.stringify(userProfileRef.current)) {
+                        if (typeof startTransition === 'function') {
+                            startTransition(() => setUserProfile(profileData));
+                        } else {
+                            setUserProfile(profileData);
                         }
-                    } else {
-                        console.warn("Authenticated user has no employee profile in Firestore.");
-                        // Only clear if we really expected one
-                        if (userProfile) setUserProfile(null);
-                        setProfileError("No employee profile found for this account.");
+                        const persistProfile = () => {
+                            try { localStorage.setItem('hr_user_profile', JSON.stringify(profileData)); } catch (e) {}
+                        };
+                        if (window.requestIdleCallback) {
+                            window.requestIdleCallback(persistProfile);
+                        } else {
+                            setTimeout(persistProfile, 10);
+                        }
                     }
-                    // Always turn off loading once the network check completes
                     setProfileResolved(true);
                     setLoading(false);
+                };
+
+                // Fallback lookup by email (handles missing/outdated UID, Excel imports, or LoginPage unmount race)
+                const resolveProfileByEmailFallback = async () => {
+                    if (fallbackInFlight || !isActive) return;
+                    fallbackInFlight = true;
+                    try {
+                        const userEmail = (currentUser.email || '').trim();
+                        let matchedDoc = null;
+
+                        if (userEmail) {
+                            // 1. Exact email match
+                            const exactSnap = await getDocs(query(collection(db, "employees"), where("email", "==", userEmail)));
+                            if (!exactSnap.empty) {
+                                matchedDoc = exactSnap.docs[0];
+                            } else if (userEmail !== userEmail.toLowerCase()) {
+                                // 2. Lowercase email match
+                                const lowerSnap = await getDocs(query(collection(db, "employees"), where("email", "==", userEmail.toLowerCase())));
+                                if (!lowerSnap.empty) matchedDoc = lowerSnap.docs[0];
+                            }
+
+                            // 3. Case-insensitive fallback scan if email casing differs in Firestore (e.g., Admin/Excel entry)
+                            if (!matchedDoc) {
+                                try {
+                                    const allSnap = await getDocs(collection(db, "employees"));
+                                    const targetLower = userEmail.toLowerCase();
+                                    matchedDoc = allSnap.docs.find(d => (d.data().email || '').trim().toLowerCase() === targetLower) || null;
+                                } catch (scanErr) {
+                                    // Security rules may restrict full collection read; ignore gracefully
+                                }
+                            }
+                        }
+
+                        if (!isActive) return;
+
+                        if (matchedDoc) {
+                            const rawData = matchedDoc.data();
+                            if (rawData.status && rawData.status !== 'Active') {
+                                setUserProfile(null);
+                                localStorage.removeItem('hr_user_profile');
+                                setProfileError("Your account is inactive. Please contact HR.");
+                                setProfileResolved(true);
+                                setLoading(false);
+                                if (auth) signOut(auth).catch(() => {});
+                                return;
+                            }
+
+                            // Auto-link UID so future logins match instantly on the primary UID query
+                            if (rawData.uid !== currentUser.uid) {
+                                try {
+                                    await updateDoc(doc(db, "employees", matchedDoc.id), { uid: currentUser.uid });
+                                } catch (linkErr) {
+                                    console.warn("Could not auto-link UID on employee doc:", linkErr);
+                                }
+                            }
+                            applyProfile({ id: matchedDoc.id, ...rawData, uid: currentUser.uid });
+                        } else {
+                            console.warn("Authenticated user has no employee profile in Firestore:", currentUser.email);
+                            if (userProfileRef.current) setUserProfile(null);
+                            localStorage.removeItem('hr_user_profile');
+                            setProfileError(`No employee profile found for ${currentUser.email || 'this account'}. Please verify the email in Employees.`);
+                            setProfileResolved(true);
+                            setLoading(false);
+                        }
+                    } catch (err) {
+                        console.error("Error in email fallback profile lookup:", err);
+                        if (!isActive) return;
+                        setProfileError(err?.message || 'Unable to load your employee profile.');
+                        setProfileResolved(true);
+                        setLoading(false);
+                    } finally {
+                        fallbackInFlight = false;
+                    }
+                };
+
+                const q = query(collection(db, "employees"), where("uid", "==", currentUser.uid));
+                
+                const unsubscribe = onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
+                    if (!isActive) return;
+
+                    if (!snapshot.empty) {
+                        const userDoc = snapshot.docs[0];
+                        applyProfile({ id: userDoc.id, ...userDoc.data() });
+                    } else if (snapshot.metadata?.fromCache && navigator.onLine) {
+                        // FIX: Ignore empty cold IndexedDB cache while online; wait for live server response
+                        return;
+                    } else {
+                        // Confirmed empty from server (or offline): attempt email-based lookup & UID self-healing
+                        resolveProfileByEmailFallback();
+                    }
                 }, (error) => {
                     console.error("Error fetching user profile:", error);
+                    if (!isActive) return;
                     setProfileError(error?.message || 'Unable to load your employee profile.');
                     setProfileResolved(true);
                     setLoading(false);
                 });
 
-                return () => unsubscribe();
-            }, [db, currentUser]);
+                return () => {
+                    isActive = false;
+                    unsubscribe();
+                };
+            }, [db, currentUser, auth, profileRetryTick]);
 
-            const value = { db, auth, currentUser, userProfile, loading, profileResolved, profileError };
+            const value = { db, auth, currentUser, userProfile, loading, profileResolved, profileError, retryProfileFetch };
             return <FirebaseContext.Provider value={value}>{children}</FirebaseContext.Provider>;
         };
         
@@ -27146,8 +27248,8 @@ service cloud.firestore {
 
         // --- START MAIN APP COMPONENT ---
         const AppContent = () => {
-            // FIX: Destructure 'currentUser', 'profileResolved', 'profileError' to prevent infinite spinner deadlocks
-            const { userProfile, loading, auth, db, currentUser, profileResolved, profileError } = useFirebase();
+            // FIX: Destructure 'currentUser', 'profileResolved', 'profileError', 'retryProfileFetch' to prevent infinite spinner deadlocks
+            const { userProfile, loading, auth, db, currentUser, profileResolved, profileError, retryProfileFetch } = useFirebase();
             const [activePage, setActivePage] = useState('dashboard');
             
             // FIX: Ensure SDK is ready or handle gracefully. 
@@ -27854,8 +27956,13 @@ service cloud.firestore {
                             <i className="fas fa-user-slash text-4xl text-yellow-400"></i>
                             <h2 className="text-xl font-bold text-white">Profile Unavailable</h2>
                             <p className="text-sm text-slate-400">{profileError || "We could not load your employee profile. Please sign in again."}</p>
+                            {currentUser.email && (
+                                <p className="text-xs text-slate-500 font-mono bg-slate-900/60 px-3 py-1.5 rounded-lg border border-slate-700">
+                                    Signed in as: {currentUser.email}
+                                </p>
+                            )}
                             <div className="flex gap-3 justify-center pt-2">
-                                <Button variant="secondary" onClick={() => window.location.reload()}>Retry</Button>
+                                <Button variant="secondary" onClick={retryProfileFetch}>Retry</Button>
                                 <Button variant="danger" onClick={() => auth && window.firebaseSDK.signOut(auth)}>Sign Out</Button>
                             </div>
                         </div>
