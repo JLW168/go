@@ -22,8 +22,8 @@
     <noscript><link href="https://fonts.googleapis.com/css2?family=Battambang:wght@400;700&family=Inter:wght@400;500;600;700&family=Moul&family=Siemreap&display=swap" rel="stylesheet"></noscript>
 
     <!-- External Libraries -->
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script>
+    <script data-cfasync="false" src="https://cdn.tailwindcss.com"></script>
+    <script data-cfasync="false">
         tailwind.config = {
             theme: {
                 extend: {
@@ -44,8 +44,9 @@
     <!-- PHASE 3C: CropperJS CSS is now lazy-loaded inside ImageCropperModal -->
 
     <!-- OPTIMIZATION: Switched to CDNJS for React (Faster Delivery) -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <!-- CLOUDFLARE FIX: data-cfasync="false" prevents Cloudflare Rocket Loader from deferring/reordering core scripts -->
+    <script data-cfasync="false" src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <script data-cfasync="false" src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
     <!-- 0MS PHASE 2: Removed synchronous babel.min.js from <head>; Babel is now lazy-loaded ONLY on cache miss -->
     
     <!-- OPTIMIZATION: Moved heavy, non-critical libraries to the bottom of <body>. 
@@ -239,10 +240,10 @@
     <!-- PHASE 3C & 3D: html2canvas, jspdf, xlsx, dompurify, qrious, html5-qrcode, cropperjs, and quill are now lazy-loaded on-demand -->
     
     <!-- NEW: IndexedDB Wrapper for Caching (Bypasses 5MB LocalStorage Limit) -->
-    <script src="https://cdn.jsdelivr.net/npm/idb-keyval@6/dist/umd.js" defer></script>
+    <script data-cfasync="false" src="https://cdn.jsdelivr.net/npm/idb-keyval@6/dist/umd.js" defer></script>
 
     <!-- Firebase SDK Module -->
-    <script type="module">
+    <script data-cfasync="false" type="module">
         // Firebase SDK imports
         import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
         // MODIFIED: Added sendPasswordResetEmail
@@ -393,6 +394,19 @@
             // OPTIMIZATION: If we have a cached profile, we are NOT loading visually.
             // This shows the Dashboard instantly while the network check happens in the background.
             const [loading, setLoading] = useState(!userProfile);
+            // FIX: Track when the Firestore profile lookup has resolved so missing/errored profiles never spin forever
+            const [profileResolved, setProfileResolved] = useState(Boolean(userProfile));
+            const [profileError, setProfileError] = useState(null);
+
+            // Safety timeout: never trap the user on the initial auth/profile loading screen
+            useEffect(() => {
+                if (!loading && profileResolved) return;
+                const safetyTimer = setTimeout(() => {
+                    setLoading(false);
+                    setProfileResolved(true);
+                }, 8000);
+                return () => clearTimeout(safetyTimer);
+            }, [loading, profileResolved]);
 
             // Initialize Firebase and Auth state listener
             useEffect(() => {
@@ -415,6 +429,8 @@
                         if (!user) {
                             // User logged out: Clear Cache & State
                             setUserProfile(null);
+                            setProfileError(null);
+                            setProfileResolved(true);
                             localStorage.removeItem('hr_user_profile'); 
                             // --- FIX: Ensure security locks are completely wiped on logout ---
                             localStorage.removeItem('hr_is_locked'); 
@@ -423,12 +439,17 @@
                         } else {
                             // User logged in: If we don't have a cached profile, we must show loading.
                             // If we DO have a cache, 'loading' stays false (Instant Load).
-                            if (!userProfile) setLoading(true);
+                            if (!userProfile) {
+                                setLoading(true);
+                                setProfileResolved(false);
+                            }
                         }
                     });
                     return () => unsubscribe();
                 } catch (error) { 
                     console.error("Firebase initialization error:", error); 
+                    setProfileError(error?.message || 'Firebase initialization failed.');
+                    setProfileResolved(true);
                     setLoading(false);
                 } 
             }, []);
@@ -445,6 +466,7 @@
                     if (!snapshot.empty) {
                         const userDoc = snapshot.docs[0];
                         const profileData = { id: userDoc.id, ...userDoc.data() };
+                        setProfileError(null);
                         
                         // Only update state if data actually changed to prevent re-renders
                         // We serialize to compare simply
@@ -467,18 +489,22 @@
                         console.warn("Authenticated user has no employee profile in Firestore.");
                         // Only clear if we really expected one
                         if (userProfile) setUserProfile(null);
+                        setProfileError("No employee profile found for this account.");
                     }
                     // Always turn off loading once the network check completes
+                    setProfileResolved(true);
                     setLoading(false);
                 }, (error) => {
                     console.error("Error fetching user profile:", error);
+                    setProfileError(error?.message || 'Unable to load your employee profile.');
+                    setProfileResolved(true);
                     setLoading(false);
                 });
 
                 return () => unsubscribe();
             }, [db, currentUser]);
 
-            const value = { db, auth, currentUser, userProfile, loading };
+            const value = { db, auth, currentUser, userProfile, loading, profileResolved, profileError };
             return <FirebaseContext.Provider value={value}>{children}</FirebaseContext.Provider>;
         };
         
@@ -4376,7 +4402,7 @@
                                                     </div>
                                                     <div>
                                                         <label className="text-sm text-slate-400">Email (Login ID)</label>
-                                                        <input type="email" name="email" value={formData.email || ''} onChange={handleChange} className="input" disabled={isViewOnly || (!!employee && userProfile.role !== 'Admin')} placeholder="e.g. staff@company.com (Optional)" />
+                                                        <input type="email" name="email" value={formData.email || ''} onChange={handleChange} className="input" disabled={isViewOnly || (!!employee && userProfile.role !== 'Admin')} placeholder={"e.g. staff" + "@" + "company.com (Optional)"} />
                                                     </div>
 
                                                     {/* Password / Reset Logic */}
@@ -4871,7 +4897,7 @@
                 const headers = [
                     {
                         'Name': 'Sok Dara', 
-                        'Email': 'sokdara@example.com', 
+                        'Email': 'sokdara' + '@' + 'example.com', 
                         'Password': 'password123', 
                         'Sex': 'M', 
                         'DOB': '1995-12-31', 
@@ -27120,8 +27146,8 @@ service cloud.firestore {
 
         // --- START MAIN APP COMPONENT ---
         const AppContent = () => {
-            // FIX: Destructure 'currentUser' from useFirebase to bridge the auth-to-database micro-gap
-            const { userProfile, loading, auth, db, currentUser } = useFirebase();
+            // FIX: Destructure 'currentUser', 'profileResolved', 'profileError' to prevent infinite spinner deadlocks
+            const { userProfile, loading, auth, db, currentUser, profileResolved, profileError } = useFirebase();
             const [activePage, setActivePage] = useState('dashboard');
             
             // FIX: Ensure SDK is ready or handle gracefully. 
@@ -27817,8 +27843,25 @@ service cloud.firestore {
             };
             
             // --- EARLY RETURNS (Now Safe because hooks are above) ---
-            // FIX: Prevent Login Page flash. If currentUser is authenticated but userProfile hasn't downloaded yet, force the loading screen.
-            if (loading || (currentUser && !userProfile)) return <div className="flex items-center justify-center min-h-screen bg-slate-900 text-white"><i className="fas fa-spinner fa-spin text-4xl mr-3"></i> Loading System...</div>;
+            // FIX: Only show loading spinner while auth/profile is actively resolving; never spin infinitely if profile is missing or errored
+            if (loading || (currentUser && !userProfile && !profileResolved)) {
+                return <div className="flex items-center justify-center min-h-screen bg-slate-900 text-white"><i className="fas fa-spinner fa-spin text-4xl mr-3"></i> Loading System...</div>;
+            }
+            if (currentUser && !userProfile && profileResolved) {
+                return (
+                    <div className="flex items-center justify-center min-h-screen bg-slate-900 p-4">
+                        <div className="w-full max-w-md p-6 bg-slate-800 rounded-2xl border border-slate-700 text-center space-y-4 shadow-xl">
+                            <i className="fas fa-user-slash text-4xl text-yellow-400"></i>
+                            <h2 className="text-xl font-bold text-white">Profile Unavailable</h2>
+                            <p className="text-sm text-slate-400">{profileError || "We could not load your employee profile. Please sign in again."}</p>
+                            <div className="flex gap-3 justify-center pt-2">
+                                <Button variant="secondary" onClick={() => window.location.reload()}>Retry</Button>
+                                <Button variant="danger" onClick={() => auth && window.firebaseSDK.signOut(auth)}>Sign Out</Button>
+                            </div>
+                        </div>
+                    </div>
+                );
+            }
             if (!userProfile) return <LoginPage />;
 
             const activePageKey = activePage.split(':')[0];
@@ -28112,10 +28155,33 @@ service cloud.firestore {
     </script>
 
     <!-- 0MS PHASE 2: JIT Compiled-JSX Cache Engine (0ms Babel on repeat visits) -->
-    <script>
+    <!-- CLOUDFLARE FIX: data-cfasync="false" prevents Cloudflare Rocket Loader from breaking the bootstrapper -->
+    <script data-cfasync="false">
         (async function bootAppWithJITCache() {
+            const splash = document.getElementById('splash-screen');
+            const showStartupError = (title, detail) => {
+                if (!splash) return;
+                splash.innerHTML =
+                    '<div style="color:#f87171;text-align:center;padding:24px;max-width:420px;font-family:sans-serif;">' +
+                    '<h2 style="font-size:18px;font-weight:700;margin-bottom:8px;">' + title + '</h2>' +
+                    '<p style="font-size:13px;color:#cbd5e1;margin-bottom:16px;word-break:break-word;">' + detail + '</p>' +
+                    '<button onclick="indexedDB.deleteDatabase(\'hr_jit_cache_db\');location.reload();" ' +
+                    'style="background:#2563eb;color:#fff;border:none;padding:10px 18px;border-radius:8px;font-weight:600;cursor:pointer;">' +
+                    'Clear Cache & Reload</button></div>';
+            };
+
+            // Single-file cleanup: remove any stale Service Worker from earlier deployments so old caches cannot trap hr.html
+            if ('serviceWorker' in navigator) {
+                navigator.serviceWorker.getRegistrations()
+                    .then((regs) => regs.forEach((r) => r.unregister().catch(() => {})))
+                    .catch(() => {});
+            }
+
             const sourceEl = document.getElementById('app-jsx-source');
-            if (!sourceEl) return;
+            if (!sourceEl) {
+                showStartupError('Startup Error', 'Application source block (#app-jsx-source) was not found.');
+                return;
+            }
             const jsxCode = sourceEl.textContent;
 
             // 1. Fast dual FNV-1a hash of the JSX source so any code edit auto-invalidates cache
@@ -28134,34 +28200,46 @@ service cloud.firestore {
             const DB_NAME = 'hr_jit_cache_db';
             const STORE_NAME = 'compiled';
 
-            // 2. Lightweight native IndexedDB helper (zero external dependencies)
+            // 2. Lightweight native IndexedDB helper with timeout & onblocked fallback (never hangs)
+            const withTimeout = (promise, ms, fallbackValue) => Promise.race([
+                promise,
+                new Promise((resolve) => setTimeout(() => resolve(fallbackValue), ms))
+            ]);
+
             const idb = {
                 open: () => new Promise((resolve, reject) => {
-                    const req = indexedDB.open(DB_NAME, 1);
-                    req.onupgradeneeded = () => {
-                        if (!req.result.objectStoreNames.contains(STORE_NAME)) {
-                            req.result.createObjectStore(STORE_NAME);
-                        }
-                    };
-                    req.onsuccess = () => resolve(req.result);
-                    req.onerror = () => reject(req.error);
+                    try {
+                        const req = indexedDB.open(DB_NAME, 1);
+                        req.onupgradeneeded = () => {
+                            if (!req.result.objectStoreNames.contains(STORE_NAME)) {
+                                req.result.createObjectStore(STORE_NAME);
+                            }
+                        };
+                        req.onsuccess = () => resolve(req.result);
+                        req.onerror = () => reject(req.error);
+                        req.onblocked = () => reject(new Error('IndexedDB blocked'));
+                    } catch (err) {
+                        reject(err);
+                    }
                 }),
                 get: async (key) => {
                     try {
-                        const db = await idb.open();
-                        return await new Promise((resolve, reject) => {
+                        const db = await withTimeout(idb.open(), 1500, null);
+                        if (!db) return null;
+                        return await withTimeout(new Promise((resolve, reject) => {
                             const tx = db.transaction(STORE_NAME, 'readonly');
                             const req = tx.objectStore(STORE_NAME).get(key);
                             req.onsuccess = () => resolve(req.result || null);
                             req.onerror = () => reject(req.error);
-                        });
+                        }), 1500, null);
                     } catch (err) {
                         return null;
                     }
                 },
                 set: async (key, val) => {
                     try {
-                        const db = await idb.open();
+                        const db = await withTimeout(idb.open(), 1500, null);
+                        if (!db) return;
                         await new Promise((resolve, reject) => {
                             const tx = db.transaction(STORE_NAME, 'readwrite');
                             const store = tx.objectStore(STORE_NAME);
@@ -28173,13 +28251,36 @@ service cloud.firestore {
                     } catch (err) {
                         // Graceful no-op in restricted/private browsing modes
                     }
+                },
+                clear: async () => {
+                    try {
+                        const db = await withTimeout(idb.open(), 1000, null);
+                        if (!db) return;
+                        const tx = db.transaction(STORE_NAME, 'readwrite');
+                        tx.objectStore(STORE_NAME).clear();
+                    } catch (err) {}
                 }
             };
 
-            // 3. Ensure Firebase v11 ESM module has finished attaching window.firebaseSDK
-            const waitForFirebase = () => window.firebaseSDK
-                ? Promise.resolve()
-                : new Promise((resolve) => window.addEventListener('firebase-sdk-ready', resolve, { once: true }));
+            // 3. Ensure React, ReactDOM, and Firebase v11 ESM are ready (with timeout instead of hanging forever)
+            const waitForCondition = (checkFn, eventName, timeoutMs, label) => {
+                if (checkFn()) return Promise.resolve();
+                return new Promise((resolve, reject) => {
+                    let done = false;
+                    const finish = (ok, err) => {
+                        if (done) return;
+                        done = true;
+                        clearInterval(poll);
+                        clearTimeout(timer);
+                        if (eventName) window.removeEventListener(eventName, onEvent);
+                        ok ? resolve() : reject(err);
+                    };
+                    const onEvent = () => { if (checkFn()) finish(true); };
+                    if (eventName) window.addEventListener(eventName, onEvent);
+                    const poll = setInterval(() => { if (checkFn()) finish(true); }, 100);
+                    const timer = setTimeout(() => finish(false, new Error(label + ' timed out while loading.')), timeoutMs);
+                });
+            };
 
             try {
                 // 4. Attempt Cache HIT first (0ms Babel download & 0ms transpile)
@@ -28189,29 +28290,34 @@ service cloud.firestore {
                     // Cache MISS (first load or updated code): Lazy-load Babel once
                     await new Promise((resolve, reject) => {
                         const babelScript = document.createElement('script');
+                        babelScript.setAttribute('data-cfasync', 'false');
                         babelScript.src = 'https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js';
                         babelScript.crossOrigin = 'anonymous';
                         babelScript.referrerPolicy = 'no-referrer';
                         babelScript.onload = resolve;
-                        babelScript.onerror = reject;
+                        babelScript.onerror = () => reject(new Error('Failed to load Babel compiler from CDN.'));
                         document.head.appendChild(babelScript);
                     });
                     compiledCode = window.Babel.transform(jsxCode, { presets: ['react'] }).code;
                     idb.set(codeHash, compiledCode); // Persist asynchronously in background
                 }
 
-                await waitForFirebase();
+                await Promise.all([
+                    waitForCondition(() => Boolean(window.React && window.ReactDOM), null, 12000, 'React SDK'),
+                    waitForCondition(() => Boolean(window.firebaseSDK), 'firebase-sdk-ready', 12000, 'Firebase v11 SDK')
+                ]);
 
-                // 5. Execute pre-compiled JS directly
-                const execScript = document.createElement('script');
-                execScript.textContent = compiledCode;
-                document.body.appendChild(execScript);
+                // 5. Execute pre-compiled JS inside try/catch so runtime errors are caught instead of spinning forever
+                try {
+                    (new Function(compiledCode))();
+                } catch (runtimeErr) {
+                    // Self-heal: clear JIT cache in case a stale/corrupt bundle caused the failure
+                    await idb.clear();
+                    throw runtimeErr;
+                }
             } catch (error) {
                 console.error('JIT Bootstrapper failed:', error);
-                const splash = document.getElementById('splash-screen');
-                if (splash) {
-                    splash.innerHTML = '<div style="color:#f87171;text-align:center;padding:24px;font-family:sans-serif;"><h2 style="font-size:18px;font-weight:700;margin-bottom:8px;">Startup Error</h2><p style="font-size:13px;color:#cbd5e1;">Unable to initialize application. Please refresh the page.</p></div>';
-                }
+                showStartupError('Startup Error', error?.message || 'Unable to initialize application. Please refresh the page.');
             }
         })();
     </script>
