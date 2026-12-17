@@ -378,6 +378,17 @@
         const FirebaseContext = createContext(null);
         const useFirebase = () => useContext(FirebaseContext);
 
+        // IFRAME FIX: Safe storage helpers prevent SecurityError in partitioned/embedded iframes
+        const safeLocalStorage = {
+            get: (key) => { try { return localStorage.getItem(key); } catch (e) { return null; } },
+            set: (key, val) => { try { localStorage.setItem(key, val); } catch (e) {} },
+            remove: (key) => { try { localStorage.removeItem(key); } catch (e) {} }
+        };
+        const safeSessionStorage = {
+            get: (key) => { try { return sessionStorage.getItem(key); } catch (e) { return null; } },
+            set: (key, val) => { try { sessionStorage.setItem(key, val); } catch (e) {} }
+        };
+
         const FirebaseProvider = ({ children }) => {
             const [db, setDb] = useState(null);
             const [auth, setAuth] = useState(null);
@@ -386,7 +397,7 @@
             // OPTIMIZATION: Load cached profile immediately to skip the 8s wait
             const [userProfile, setUserProfile] = useState(() => {
                 try {
-                    const cached = localStorage.getItem('hr_user_profile');
+                    const cached = safeLocalStorage.get('hr_user_profile');
                     return cached ? JSON.parse(cached) : null;
                 } catch(e) { return null; }
             });
@@ -397,6 +408,8 @@
             // FIX: Track when the Firestore profile lookup has resolved so missing/errored profiles never spin forever
             const [profileResolved, setProfileResolved] = useState(Boolean(userProfile));
             const [profileError, setProfileError] = useState(null);
+            const userProfileRef = useRef(userProfile);
+            userProfileRef.current = userProfile;
 
             // Safety timeout: never trap the user on the initial auth/profile loading screen
             useEffect(() => {
@@ -412,34 +425,43 @@
             useEffect(() => {
                 try {
                     const { initializeApp, getFirestore, getAuth, onAuthStateChanged, enableIndexedDbPersistence } = window.firebaseSDK;
-                    const app = initializeApp(activeFirebaseConfig);
+                    // ROOT CAUSE FIX: Use a dedicated named Firebase app ('smart-hr-app') so HR's
+                    // email/password Auth session is completely isolated from App Center's [DEFAULT]
+                    // anonymous Auth session on the same domain (jlwapp.us).
+                    const app = initializeApp(activeFirebaseConfig, 'smart-hr-app');
                     const dbInstance = getFirestore(app);
                     
-                    // Enable offline persistence
-                    enableIndexedDbPersistence(dbInstance).catch((err) => {
-                        // console.warn("Persistence error (harmless):", err.code);
-                    });
+                    // IFRAME FIX: Skip IndexedDB persistence lock when embedded inside App Center iframe
+                    // to avoid multi-frame Firestore persistence contention on the same origin.
+                    const isEmbeddedIframe = (() => {
+                        try { return window.self !== window.top; } catch (e) { return true; }
+                    })();
+                    if (!isEmbeddedIframe) {
+                        enableIndexedDbPersistence(dbInstance).catch((err) => {
+                            // console.warn("Persistence error (harmless):", err.code);
+                        });
+                    }
 
                     const authInstance = getAuth(app);
                     setAuth(authInstance);
                     setDb(dbInstance);
 
                     const unsubscribe = onAuthStateChanged(authInstance, (user) => {
-                        setCurrentUser(user);
-                        if (!user) {
-                            // User logged out: Clear Cache & State
+                        // ROOT CAUSE FIX: Ignore anonymous sessions (such as App Center's anonymous auth)
+                        if (!user || user.isAnonymous) {
+                            setCurrentUser(null);
                             setUserProfile(null);
                             setProfileError(null);
                             setProfileResolved(true);
-                            localStorage.removeItem('hr_user_profile'); 
-                            // --- FIX: Ensure security locks are completely wiped on logout ---
-                            localStorage.removeItem('hr_is_locked'); 
-                            localStorage.removeItem('hr_last_activity'); 
+                            safeLocalStorage.remove('hr_user_profile'); 
+                            safeLocalStorage.remove('hr_is_locked'); 
+                            safeLocalStorage.remove('hr_last_activity'); 
                             setLoading(false);
                         } else {
+                            setCurrentUser(user);
                             // User logged in: If we don't have a cached profile, we must show loading.
                             // If we DO have a cache, 'loading' stays false (Instant Load).
-                            if (!userProfile) {
+                            if (!userProfileRef.current) {
                                 setLoading(true);
                                 setProfileResolved(false);
                             }
@@ -470,7 +492,7 @@
                         
                         // Only update state if data actually changed to prevent re-renders
                         // We serialize to compare simply
-                        if (JSON.stringify(profileData) !== JSON.stringify(userProfile)) {
+                        if (JSON.stringify(profileData) !== JSON.stringify(userProfileRef.current)) {
                             // OPTIMIZATION: Concurrent Rendering
                             if (typeof startTransition === 'function') {
                                 startTransition(() => setUserProfile(profileData));
@@ -478,17 +500,17 @@
                                 setUserProfile(profileData);
                             }
                             
-                            // OPTIMIZATION: Non-blocking cache write prevents UI stuttering
+                            // OPTIMIZATION: Non-blocking safe cache write prevents UI stuttering & iframe errors
                             if (window.requestIdleCallback) {
-                                window.requestIdleCallback(() => localStorage.setItem('hr_user_profile', JSON.stringify(profileData)));
+                                window.requestIdleCallback(() => safeLocalStorage.set('hr_user_profile', JSON.stringify(profileData)));
                             } else {
-                                setTimeout(() => localStorage.setItem('hr_user_profile', JSON.stringify(profileData)), 10);
+                                setTimeout(() => safeLocalStorage.set('hr_user_profile', JSON.stringify(profileData)), 10);
                             }
                         }
                     } else {
                         console.warn("Authenticated user has no employee profile in Firestore.");
                         // Only clear if we really expected one
-                        if (userProfile) setUserProfile(null);
+                        if (userProfileRef.current) setUserProfile(null);
                         setProfileError("No employee profile found for this account.");
                     }
                     // Always turn off loading once the network check completes
@@ -3843,7 +3865,7 @@
             const [cropImageSrc, setCropImageSrc] = useState(null);
             const [isCropModalOpen, setIsCropModalOpen] = useState(false);
 
-            const { db } = useFirebase(); 
+            const { db, auth } = useFirebase(); 
             const { positions, shifts, shops, systemSettings, banks } = useAppData(); 
 
             // Determine available shops for the modal dropdown based on user role
@@ -4446,7 +4468,7 @@
                                                                         if(!formData.email) return alert("No email address found.");
                                                                         if(!confirm(`Send password reset email to ${formData.email}?`)) return;
                                                                         try {
-                                                                            await window.firebaseSDK.sendPasswordResetEmail(window.firebaseSDK.getAuth(), formData.email);
+                                                                            await window.firebaseSDK.sendPasswordResetEmail(auth, formData.email);
                                                                             setResetSent(true);
                                                                             alert("Link sent!");
                                                                         } catch(e) { alert("Error sending reset email: " + e.message); }
@@ -27159,7 +27181,7 @@ service cloud.firestore {
             // --- NEW: Idle Auto-Logout / Security Lock ---
             // FIX: Initialize securely from storage so the lock state survives page refreshes
             const [isLocked, setIsLocked] = useState(() => {
-                return localStorage.getItem('hr_is_locked') === 'true';
+                return safeLocalStorage.get('hr_is_locked') === 'true';
             });
             const [unlockInput, setUnlockInput] = useState('');
             const [unlockError, setUnlockError] = useState('');
@@ -27175,13 +27197,13 @@ service cloud.firestore {
             useEffect(() => {
                 if (!userProfile || idleTimeoutMinutes <= 0 || isLocked) return;
                 
-                const lastActiveStr = localStorage.getItem('hr_last_activity');
+                const lastActiveStr = safeLocalStorage.get('hr_last_activity');
                 if (lastActiveStr) {
                     const timeSinceLastActive = Date.now() - parseInt(lastActiveStr, 10);
                     // If the time since they last touched the app exceeds the timeout, lock it instantly
                     if (timeSinceLastActive > idleTimeoutMinutes * 60 * 1000) {
                         setIsLocked(true);
-                        localStorage.setItem('hr_is_locked', 'true');
+                        safeLocalStorage.set('hr_is_locked', 'true');
                     }
                 }
             }, [userProfile, idleTimeoutMinutes]); 
@@ -27192,14 +27214,14 @@ service cloud.firestore {
                 // --- FIX: Persist last activity securely across refreshes (Throttled to 5 seconds to save CPU) ---
                 const now = Date.now();
                 if (now - lastActivityWrite.current > 5000) {
-                    localStorage.setItem('hr_last_activity', now.toString());
+                    safeLocalStorage.set('hr_last_activity', now.toString());
                     lastActivityWrite.current = now;
                 }
 
                 if (idleTimer.current) clearTimeout(idleTimer.current);
                 idleTimer.current = setTimeout(() => {
                     setIsLocked(true);
-                    localStorage.setItem('hr_is_locked', 'true'); // FIX: Lock the browser session physically
+                    safeLocalStorage.set('hr_is_locked', 'true'); // FIX: Lock the browser session physically
                 }, idleTimeoutMinutes * 60 * 1000);
             }, [isLocked, idleTimeoutMinutes]);
 
@@ -27216,7 +27238,7 @@ service cloud.firestore {
 
                 // FIX: Ensure we write the absolute latest time exactly when they leave the page or refresh
                 const handleBeforeUnload = () => {
-                    if (!isLocked) localStorage.setItem('hr_last_activity', Date.now().toString());
+                    if (!isLocked) safeLocalStorage.set('hr_last_activity', Date.now().toString());
                 };
                 window.addEventListener('beforeunload', handleBeforeUnload);
 
@@ -27237,8 +27259,8 @@ service cloud.firestore {
                         // Quick PIN Verification
                         if (unlockInput === userProfile.pinCode) {
                             setIsLocked(false);
-                            localStorage.removeItem('hr_is_locked'); // FIX: Remove lock state
-                            localStorage.setItem('hr_last_activity', Date.now().toString()); // Reset activity timer
+                            safeLocalStorage.remove('hr_is_locked'); // FIX: Remove lock state
+                            safeLocalStorage.set('hr_last_activity', Date.now().toString()); // Reset activity timer
                             setUnlockInput('');
                         } else {
                             setUnlockError("Incorrect PIN");
@@ -27250,8 +27272,8 @@ service cloud.firestore {
                         
                         await window.firebaseSDK.signInWithEmailAndPassword(auth, email, unlockInput);
                         setIsLocked(false);
-                        localStorage.removeItem('hr_is_locked'); // FIX: Remove lock state
-                        localStorage.setItem('hr_last_activity', Date.now().toString()); // Reset activity timer
+                        safeLocalStorage.remove('hr_is_locked'); // FIX: Remove lock state
+                        safeLocalStorage.set('hr_last_activity', Date.now().toString()); // Reset activity timer
                         setUnlockInput('');
                     }
                 } catch (err) {
@@ -27477,18 +27499,17 @@ service cloud.firestore {
             // --- EFFECTS ---
 
             // Splash Screen Removal
+            // IFRAME FIX: Remove splash screen immediately using setTimeout instead of
+            // requestAnimationFrame, because browsers pause rAF inside hidden iframes.
             useEffect(() => {
                 if (!loading) {
                     const splash = document.getElementById('splash-screen');
                     if (splash) {
-                        // PERFORMANCE FIX: Use requestAnimationFrame to ensure React has painted 
-                        // the initial UI frame (Skeleton or Login) before fading out the splash.
-                        requestAnimationFrame(() => {
-                            setTimeout(() => {
-                                splash.style.opacity = '0';
-                                setTimeout(() => splash.remove(), 500);
-                            }, 100); // Small buffer for visual smoothness
-                        });
+                        splash.style.opacity = '0';
+                        splash.style.pointerEvents = 'none';
+                        setTimeout(() => {
+                            if (splash && splash.parentNode) splash.remove();
+                        }, 300);
                     }
                 }
             }, [loading]);
@@ -28102,52 +28123,109 @@ service cloud.firestore {
                                                 disabled={isCheckingUpdate}
                                                 className="block w-full text-left px-4 py-2 text-sm text-blue-400 hover:bg-slate-700 border-b border-slate-700 disabled:opacity-50"
                                             >
-                                                <i className={`fas ${isCheckingUpdate ? 'fa-spinner fa-spin' : 'fa-sync-alt'} mr-2`}></i> 
-                                                {isCheckingUpdate ? "Checking..." : "Check Updates"}
+                                                <i className={`fas ${isCheckingUpdate ? 'fa-spinner fa-spin' : 'fa-sync-alt'} mr-2`}></i>
+                                                {isCheckingUpdate ? "Checking..." : "Check for Updates"}
                                             </button>
-                                            <a href="#" onClick={(e) => { e.preventDefault(); window.firebaseSDK.signOut(auth); setIsHeaderProfileOpen(false); }} className="block px-4 py-2 text-sm text-red-400 hover:bg-slate-700"><i className="fas fa-sign-out-alt mr-2"></i> Sign out</a>
+
+                                            <a 
+                                                href="#" 
+                                                onClick={(e) => { 
+                                                    e.preventDefault(); 
+                                                    window.firebaseSDK.signOut(auth); 
+                                                    setIsHeaderProfileOpen(false); 
+                                                }} 
+                                                className="block px-4 py-2 text-sm text-red-400 hover:bg-slate-700"
+                                            >
+                                                <i className="fas fa-sign-out-alt mr-2"></i> Sign out
+                                            </a>
                                         </div>
                                     )}
                                 </div>
                             </div>
                         </header>
 
-                        <main className="flex-1 overflow-y-auto p-4 sm:p-6 pb-24 relative scroll-smooth w-full max-w-7xl mx-auto">
-                            {/* PHASE 1 OPTIMIZATION: Do not mount heavy pages (like Dashboard) behind the Launch Pad */}
-                            {!isLaunchPadOpen && renderActivePage()}
+                        <main className="flex-1 overflow-y-auto p-4 sm:p-6 custom-scrollbar">
+                            {renderActivePage()}
                         </main>
-
-                        <PendingMeetingsModal isOpen={isMeetingAlertOpen} onClose={handleCloseAlert} meetings={pendingMeetingInvites} onRespond={handleAlertRespond} />
-                        
-                        <BirthdayCelebrationModal 
-                            isOpen={isBirthdayPopupOpen} 
-                            onClose={() => setIsBirthdayPopupOpen(false)} 
-                            celebrants={birthdayNotifications}
-                            onJoin={() => { setIsBirthdayPopupOpen(false); setActivePage('companyHub:celebrate'); }} 
-                        />
-
-                        {/* NEW: Shop Anniversary Modal */}
-                        <ShopAnniversaryModal 
-                            isOpen={isShopBirthdayPopupOpen}
-                            onClose={() => setIsShopBirthdayPopupOpen(false)}
-                            celebrants={shopBirthdayNotifications}
-                        />
-
-                        {/* NEW: Self-Service PIN Modal */}
-                        <ChangePinModal isOpen={isChangePinModalOpen} onClose={() => setIsChangePinModalOpen(false)} userProfile={userProfile} />
                     </div>
+
+                    <PendingMeetingsModal
+                        isOpen={isMeetingAlertOpen}
+                        onClose={handleCloseAlert}
+                        meetings={pendingMeetingInvites}
+                        onRespond={handleAlertRespond}
+                    />
+                    <BirthdayCelebrationModal
+                        isOpen={isBirthdayPopupOpen}
+                        onClose={() => setIsBirthdayPopupOpen(false)}
+                        celebrants={birthdayNotifications}
+                        onJoin={() => {
+                            setIsBirthdayPopupOpen(false);
+                            setActivePage('dashboard');
+                            setIsLaunchPadOpen(false);
+                        }}
+                    />
+                    <ShopAnniversaryModal
+                        isOpen={isShopBirthdayPopupOpen}
+                        onClose={() => setIsShopBirthdayPopupOpen(false)}
+                        celebrants={shopBirthdayNotifications}
+                    />
+                    <ChangePinModal
+                        isOpen={isChangePinModalOpen}
+                        onClose={() => setIsChangePinModalOpen(false)}
+                        userProfile={userProfile}
+                    />
                 </div>
             );
         };
 
+        // IFRAME FIX: Error Boundary ensures any unexpected runtime error removes #splash-screen
+        // and shows a recovery screen instead of freezing on "Loading System..."
+        class AppErrorBoundary extends React.Component {
+            constructor(props) {
+                super(props);
+                this.state = { hasError: false, message: '' };
+            }
+            static getDerivedStateFromError(error) {
+                return { hasError: true, message: error?.message || 'Unexpected application error.' };
+            }
+            componentDidCatch(error) {
+                console.error('AppErrorBoundary caught error:', error);
+                const splash = document.getElementById('splash-screen');
+                if (splash && splash.parentNode) splash.remove();
+            }
+            render() {
+                if (this.state.hasError) {
+                    return (
+                        <div className="flex items-center justify-center min-h-screen bg-slate-900 p-4 text-center">
+                            <div className="max-w-md w-full bg-slate-800 border border-slate-700 rounded-2xl p-6 space-y-4 shadow-xl">
+                                <i className="fas fa-exclamation-triangle text-4xl text-yellow-400"></i>
+                                <h2 className="text-xl font-bold text-white">Application Recovery</h2>
+                                <p className="text-sm text-slate-400 break-words">{this.state.message}</p>
+                                <button
+                                    onClick={() => window.location.reload()}
+                                    className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg font-semibold text-sm"
+                                >
+                                    Reload Application
+                                </button>
+                            </div>
+                        </div>
+                    );
+                }
+                return this.props.children;
+            }
+        }
+
         const App = () => (
-            <ConnectivityProvider>
-                <FirebaseProvider>
-                    <AppDataProvider>
-                        <AppContent />
-                    </AppDataProvider>
-                </FirebaseProvider>
-            </ConnectivityProvider>
+            <AppErrorBoundary>
+                <ConnectivityProvider>
+                    <FirebaseProvider>
+                        <AppDataProvider>
+                            <AppContent />
+                        </AppDataProvider>
+                    </FirebaseProvider>
+                </ConnectivityProvider>
+            </AppErrorBoundary>
         );
 
         const root = ReactDOM.createRoot(document.getElementById('root'));
