@@ -4059,6 +4059,7 @@
         _reconnectAttempt: 0,
         _lastSeenReceivedAtMs: 0,
         _wakeBound: false,
+        _autoSumCache: new Map(),
 
         _bindWakeListeners() {
             if (this._wakeBound || typeof window === 'undefined') return;
@@ -4150,77 +4151,117 @@
                 const rawRec = khqr.normalizeEpochMs(rawItem.receivedAt)
                     || khqr.normalizeEpochMs(rawItem.date)
                     || khqr.normalizeEpochMs(c.receivedAt);
-                const paidAtStr = String(c.paidAtStr || '').trim();
-                const paidInfo = paidAtStr ? khqr.parseAbaPaidAtInfo(paidAtStr, rawRec || null) : { parsed: false, timestampMs: 0, rangeStartMs: 0, rangeEndMs: 0, hasSeconds: false };
-                const parsedPaidMs = khqr.normalizeEpochMs(c.paidTimestamp) || paidInfo.timestampMs;
-                const paymentChannel = c.paymentChannel || 'ABA PAY';
+                const paidAtStr = String(c.paidAtStr || rawItem.paidAtStr || '').trim();
+                const paidInfo = paidAtStr
+                    ? khqr.parseAbaPaidAtInfo(paidAtStr, rawRec || null)
+                    : { parsed: false, timestampMs: 0, rangeStartMs: 0, rangeEndMs: 0, hasSeconds: false };
+                const paidTimestamp = khqr.normalizeEpochMs(c.paidTimestamp)
+                    || khqr.normalizeEpochMs(rawItem.paidTimestamp)
+                    || paidInfo.timestampMs;
+                const paymentChannel = String(c.paymentChannel || rawItem.paymentChannel || 'ABA PAY').trim();
                 const isOutdoor = /ABA\s*KHQR/i.test(paymentChannel);
                 parsed = {
                     isValid: true,
-                    currency: c.currency || 'KHR',
+                    currency: String(c.currency || rawItem.currency || 'KHR').toUpperCase(),
                     amount: parsedAmount,
-                    payerName: c.payerName || 'ABA Customer',
-                    maskedAccount: c.maskedAccount || '*ABA',
+                    payerName: String(c.payerName || rawItem.payerName || 'ABA Customer').trim(),
+                    maskedAccount: String(c.maskedAccount || rawItem.maskedAccount || '*ABA').trim(),
                     paidAtStr,
-                    paidTimestamp: parsedPaidMs,
-                    paidTimeRangeStart: paidInfo.parsed ? paidInfo.rangeStartMs : parsedPaidMs,
-                    paidTimeRangeEnd: paidInfo.parsed ? paidInfo.rangeEndMs : parsedPaidMs,
-                    paidTimeHasSeconds: paidInfo.parsed ? paidInfo.hasSeconds : false,
+                    paidTimestamp,
+                    paidTimeRangeStart: khqr.normalizeEpochMs(c.paidTimeRangeStart) || (paidInfo.parsed ? paidInfo.rangeStartMs : paidTimestamp),
+                    paidTimeRangeEnd: khqr.normalizeEpochMs(c.paidTimeRangeEnd) || (paidInfo.parsed ? paidInfo.rangeEndMs : paidTimestamp),
+                    paidTimeHasSeconds: typeof c.paidTimeHasSeconds === 'boolean' ? c.paidTimeHasSeconds : (paidInfo.parsed ? paidInfo.hasSeconds : false),
                     receivedAt: rawRec,
                     paymentChannel,
                     paymentCategory: c.paymentCategory || (isOutdoor ? 'OUTDOOR_KHQR' : 'INDOOR_ABA'),
-                    sourceBank: c.sourceBank || 'ABA Bank',
-                    merchantName: String(c.merchantName || '').trim(),
+                    sourceBank: String(c.sourceBank || rawItem.sourceBank || (isOutdoor ? 'External Bank' : 'ABA Bank')).trim(),
+                    merchantName: String(c.merchantName || rawItem.merchantName || '').trim(),
                     trxId: String(c.trxId).trim(),
-                    apv: String(c.apv || '').trim(),
-                    rawText: c.rawText || rawItem.text || '',
-                    chatId: String(c.chatId || rawItem.chatId || '').trim(),
+                    apv: String(c.apv || rawItem.apv || '').trim(),
+                    rawText: String(c.rawText || rawItem.rawText || rawItem.text || '').trim(),
+                    chatId: String(rawItem.chatId || c.chatId || '').trim(),
                     claimedByOrderId: rawItem.claimedByOrderId || c.claimedByOrderId || null,
                     claimedByInvoiceNo: rawItem.claimedByInvoiceNo || c.claimedByInvoiceNo || null
                 };
-            } else if (typeof rawItem === 'string' || rawItem.rawText || rawItem.text) {
-                const rawRec = typeof rawItem === 'object'
-                    ? (khqr.normalizeEpochMs(rawItem.receivedAt) || khqr.normalizeEpochMs(rawItem.date))
-                    : 0;
-                parsed = khqr.parseABAPayWayMessage(typeof rawItem === 'string' ? rawItem : (rawItem.rawText || rawItem.text));
-                if (parsed?.isValid) {
-                    parsed.chatId = String((typeof rawItem === 'object' ? rawItem.chatId : '') || parsed.chatId || '').trim();
-                    parsed.receivedAt = rawRec;
-                    if (parsed.paidAtStr) {
-                        const paidInfo = khqr.parseAbaPaidAtInfo(parsed.paidAtStr, rawRec || null);
-                        parsed.paidTimestamp = paidInfo.timestampMs;
-                        parsed.paidTimeRangeStart = paidInfo.rangeStartMs;
-                        parsed.paidTimeRangeEnd = paidInfo.rangeEndMs;
-                        parsed.paidTimeHasSeconds = paidInfo.hasSeconds;
+            } else {
+                const rawText = rawItem.rawText || rawItem.text || c?.rawText || c?.text || '';
+                if (rawText) {
+                    const p = khqr.parseABAPayWayMessage(rawText);
+                    if (p?.isValid) {
+                        const rawRec = khqr.normalizeEpochMs(rawItem.receivedAt)
+                            || khqr.normalizeEpochMs(rawItem.date)
+                            || khqr.normalizeEpochMs(c?.receivedAt);
+                        parsed = {
+                            ...p,
+                            receivedAt: rawRec,
+                            chatId: String(rawItem.chatId || c?.chatId || '').trim(),
+                            claimedByOrderId: rawItem.claimedByOrderId || c?.claimedByOrderId || null,
+                            claimedByInvoiceNo: rawItem.claimedByInvoiceNo || c?.claimedByInvoiceNo || null
+                        };
                     }
-                    parsed.claimedByOrderId = (typeof rawItem === 'object' ? rawItem.claimedByOrderId : null) || null;
-                    parsed.claimedByInvoiceNo = (typeof rawItem === 'object' ? rawItem.claimedByInvoiceNo : null) || null;
                 }
             }
-            return parsed?.isValid && parsed?.trxId ? parsed : null;
+            return parsed && parsed.isValid && parsed.trxId ? parsed : null;
         },
 
-        ingestRenderPayload(rawItem, sourceTag = 'Render Live SSE') {
-            const parsed = this.normalizeRenderItem(rawItem);
-            if (parsed?.isValid && parsed?.trxId) {
-                const cid = String((typeof rawItem === 'object' && rawItem ? rawItem.chatId : '') || parsed.chatId || '').trim();
-                if (!window.SolarisKHQREngine.isChatIdAllowed(cid)) return false;
-                const recMs = window.SolarisKHQREngine.normalizeEpochMs(
-                    (typeof rawItem === 'object' && rawItem ? (rawItem.receivedAt || rawItem.date) : 0) || parsed.receivedAt
-                );
-                if (recMs > this._lastSeenReceivedAtMs) {
-                    this._lastSeenReceivedAtMs = recMs;
-                }
-                window.SolarisKHQREngine.broadcastDetectedAbaPayment(parsed, cid, sourceTag, recMs || null);
-                return true;
+        ingestRenderPayload(rawItem, sourceLabel = 'Render Live SSE') {
+            if (!this.isShiftAuthorized || !rawItem) return false;
+            const norm = this.normalizeRenderItem(rawItem);
+            if (!norm || !norm.isValid || !norm.trxId) return false;
+            const recMs = Number(norm.receivedAt) || 0;
+            if (recMs > this._lastSeenReceivedAtMs) {
+                this._lastSeenReceivedAtMs = recMs;
             }
-            return false;
+            window.SolarisKHQREngine.broadcastDetectedAbaPayment(norm, norm.chatId || '', sourceLabel, recMs || null);
+            return true;
         },
 
-        // Dedicated non-blocking fetch for Bank AutoSum (strictly scoped to Shop Chat ID + Opening Shift startMs, or Date Range Review Mode)
-        async fetchShiftPaymentsFromRender({ chatId = '', startMs = 0, endMs = Date.now(), includeHistory = false, allowReviewWithoutShift = false, signal = null } = {}) {
+        // Dedicated non-blocking fetch for Bank AutoSum (progressive streaming + SWR cache + zero broadcast storm)
+        getCachedAutoSumPayments(cacheKey, maxAgeMs = 30000) {
+            if (!cacheKey || !this._autoSumCache.has(cacheKey)) return null;
+            const entry = this._autoSumCache.get(cacheKey);
+            if (!entry || !Array.isArray(entry.items)) return null;
+            return {
+                items: entry.items,
+                ageMs: Date.now() - (entry.fetchedAt || 0),
+                isFresh: (Date.now() - (entry.fetchedAt || 0)) <= maxAgeMs
+            };
+        },
+
+        async fetchShiftPaymentsFromRender({
+            chatId = '',
+            startMs = 0,
+            endMs = 0,
+            includeHistory = false,
+            forceScan = false,
+            forceRefresh = false,
+            allowReviewWithoutShift = false,
+            onBatch = null,
+            signal = null
+        } = {}) {
             if (!this.baseUrl || (!this.isShiftAuthorized && !allowReviewWithoutShift)) return [];
+            const cleanChatId = String(chatId || '').trim();
+            const safeStartMs = Number(startMs) > 0 ? Math.floor(Number(startMs)) : 0;
+            const safeEndMs = Number(endMs) > 0 ? Math.floor(Number(endMs)) : 0;
+
+            const now = new Date();
+            const startOfTodayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).getTime();
+            const isHistoricalOnly = safeEndMs > 0 && safeEndMs < startOfTodayMs;
+            const cacheKey = `${cleanChatId || 'ALL'}|${Math.floor(safeStartMs / 60000)}|${isHistoricalOnly ? Math.floor(safeEndMs / 60000) : 'LIVE'}|${includeHistory ? 'H' : 'R'}`;
+            const cacheTtlMs = isHistoricalOnly ? 120000 : 25000;
+
+            if (!forceRefresh) {
+                const cached = this.getCachedAutoSumPayments(cacheKey, cacheTtlMs);
+                if (cached && cached.isFresh) {
+                    if (typeof onBatch === 'function' && cached.items.length > 0) {
+                        try { onBatch(cached.items, 'cache'); } catch (e) {}
+                    }
+                    return cached.items;
+                }
+            }
+
             const resultsMap = new Map();
+            const recentIngestCutoffMs = Date.now() - (10 * 60 * 1000);
 
             const fetchEndpoint = async (path, paramsObj, timeoutMs) => {
                 const ctrl = new AbortController();
@@ -4249,15 +4290,27 @@
                     this.isConnected = true;
                     const d = await r.json();
                     const arr = d.payments || d.recentPayments || d.items || (Array.isArray(d) ? d : []);
-                    arr.forEach(item => {
+                    const batchNorm = [];
+                    for (let i = 0; i < arr.length; i++) {
+                        const item = arr[i];
                         const norm = this.normalizeRenderItem(item);
                         if (norm?.trxId) {
                             resultsMap.set(norm.trxId, norm);
-                            if (this.isShiftAuthorized) {
-                                this.ingestRenderPayload(item, `Render (${path})`);
+                            batchNorm.push(norm);
+                            // Only sync genuinely recent live payments into POS memory (prevents 1,000x history broadcast storm)
+                            if (
+                                path === '/recent' &&
+                                this.isShiftAuthorized &&
+                                (Number(norm.receivedAt) || 0) >= recentIngestCutoffMs &&
+                                !window.SolarisPayWayVerifier?.inMemoryAbaPayments?.has(norm.trxId)
+                            ) {
+                                this.ingestRenderPayload(item, 'Render (/recent)');
                             }
                         }
-                    });
+                    }
+                    if (typeof onBatch === 'function' && batchNorm.length > 0 && !signal?.aborted) {
+                        try { onBatch(batchNorm, path); } catch (e) {}
+                    }
                 } catch (e) {
                 } finally {
                     clearTimeout(tid);
@@ -4266,34 +4319,47 @@
             };
 
             const sharedParams = {
-                chatId: String(chatId || '').trim(),
-                startMs: Number(startMs) > 0 ? Math.floor(Number(startMs)) : '',
-                endMs: Number(endMs) > 0 ? Math.floor(Number(endMs)) : ''
+                chatId: cleanChatId,
+                startMs: safeStartMs > 0 ? safeStartMs : '',
+                endMs: safeEndMs > 0 ? safeEndMs : ''
             };
 
-            const tasks = [
-                // 1. Live /recent feed (captures real-time & in-memory recent payments)
-                fetchEndpoint('/recent', {
-                    scan: '1',
-                    limit: '300',
-                    ...sharedParams
-                }, 6000)
-            ];
+            const tasks = [];
+            const rangeSpanMs = safeStartMs > 0 ? ((safeEndMs || Date.now()) - safeStartMs) : 0;
 
-            // 2. Always fetch /history in parallel when requested (Today / Yesterday / This Week / Custom / Refresh)
-            const rangeAgeMs = Number(startMs) > 0 ? (Date.now() - Number(startMs)) : 0;
-            if (includeHistory || rangeAgeMs > 5 * 60 * 1000) {
+            // 1. Live /recent feed (skip for purely historical dates; only force Telegram scan when requested or SSE is offline)
+            if (!isHistoricalOnly) {
+                tasks.push(
+                    fetchEndpoint('/recent', {
+                        ...(forceScan || !this.isConnected ? { scan: '1' } : {}),
+                        limit: '150',
+                        ...sharedParams
+                    }, 5000)
+                );
+            }
+
+            // 2. /history feed (run in parallel with tight limit; /recent streams to UI first while /history backfills)
+            const rangeAgeMs = safeStartMs > 0 ? (Date.now() - safeStartMs) : 0;
+            if (isHistoricalOnly || includeHistory || rangeAgeMs > 10 * 60 * 1000) {
+                const historyLimit = rangeSpanMs > (2 * 86400000) ? '800' : '400';
                 tasks.push(
                     fetchEndpoint('/history', {
-                        limit: '1000',
+                        limit: historyLimit,
                         ...sharedParams
-                    }, 12000)
+                    }, 9000)
                 );
             }
 
             await Promise.all(tasks);
 
-            return Array.from(resultsMap.values());
+            const finalItems = Array.from(resultsMap.values());
+            if (!signal?.aborted) {
+                if (this._autoSumCache.size > 20) {
+                    this._autoSumCache.delete(this._autoSumCache.keys().next().value);
+                }
+                this._autoSumCache.set(cacheKey, { items: finalItems, fetchedAt: Date.now() });
+            }
+            return finalItems;
         },
 
         ensureConnected() {
@@ -14217,6 +14283,7 @@
         const isAdmin = isAdminUser(userProfile);
         const canReviewAll = canReviewBankAutoSumWithoutShift(userProfile);
         const isOwnedShift = isShiftOwnedByUser(currentShift, userProfile);
+        const ROW_PAGE_SIZE = window.__SOLARIS_LOW_RAM__ ? 40 : 60;
 
         const selectableShops = useMemo(
             () => [...getUserAccessibleShops(shops, userProfile)].sort((a, b) => String(a?.name || '').localeCompare(String(b?.name || ''))),
@@ -14236,13 +14303,25 @@
         const [searchQuery, setSearchQuery] = useState('');
         const [payments, setPayments] = useState([]);
         const [loading, setLoading] = useState(false);
+        const [isBackfilling, setIsBackfilling] = useState(false);
+        const [fetchMeta, setFetchMeta] = useState({ latencyMs: 0, source: '' });
+        const [visibleRowsLimit, setVisibleRowsLimit] = useState(ROW_PAGE_SIZE);
         const [refreshTick, setRefreshTick] = useState(0);
+        const prevShowRef = useRef(false);
+
+        // Reset defaults only on closed -> open transition (prevents redundant double-fetch on open)
+        useEffect(() => {
+            if (show && !prevShowRef.current) {
+                setDatePreset(canReviewAll ? 'TODAY' : 'SHIFT');
+                setSelectedShopFilter(shop?.id || (isAdmin ? 'ALL' : (selectableShops[0]?.id || '')));
+                setVisibleRowsLimit(ROW_PAGE_SIZE);
+            }
+            prevShowRef.current = show;
+        }, [show, shop?.id, canReviewAll, isAdmin, selectableShops, ROW_PAGE_SIZE]);
 
         useEffect(() => {
-            if (!show) return;
-            setDatePreset(canReviewAll ? (isOwnedShift ? 'TODAY' : 'TODAY') : 'SHIFT');
-            setSelectedShopFilter(shop?.id || (isAdmin ? 'ALL' : (selectableShops[0]?.id || '')));
-        }, [show, shop?.id, canReviewAll, isOwnedShift, isAdmin]);
+            setVisibleRowsLimit(ROW_PAGE_SIZE);
+        }, [datePreset, selectedShopFilter, searchQuery, customStartDate, customEndDate, ROW_PAGE_SIZE]);
 
         const effectivePreset = canReviewAll ? datePreset : 'SHIFT';
         const effectiveShopId = isAdmin
@@ -14295,7 +14374,8 @@
                     || startOfToday.getTime();
                 return {
                     startMs: sMs,
-                    endMs: Date.now() + 60000,
+                    endMs: 0, // Open-ended live window (stable across re-renders)
+                    isLiveWindow: true,
                     titleLabel: `Active ${currentShift.shiftName || 'AM'} Shift Window`,
                     rangeText: `Since ${safeFormatDateTime(sMs, 'Shift Start')}`,
                     kpiPrefix: 'Shift'
@@ -14307,6 +14387,7 @@
                 return {
                     startMs: s.getTime(),
                     endMs: e.getTime(),
+                    isLiveWindow: false,
                     titleLabel: 'Yesterday Bank Transactions',
                     rangeText: toLocalDateStr(s),
                     kpiPrefix: 'Yesterday'
@@ -14317,6 +14398,7 @@
                 return {
                     startMs: s.getTime(),
                     endMs: endOfToday.getTime(),
+                    isLiveWindow: true,
                     titleLabel: 'Last 7 Days Bank Transactions',
                     rangeText: `${toLocalDateStr(s)} → ${toLocalDateStr(now)}`,
                     kpiPrefix: '7-Day'
@@ -14325,9 +14407,11 @@
             if (effectivePreset === 'CUSTOM') {
                 const s = customStartDate ? new Date(`${customStartDate}T00:00:00`) : startOfToday;
                 const e = customEndDate ? new Date(`${customEndDate}T23:59:59.999`) : endOfToday;
+                const resolvedEnd = isNaN(e.getTime()) ? endOfToday.getTime() : e.getTime();
                 return {
                     startMs: isNaN(s.getTime()) ? startOfToday.getTime() : s.getTime(),
-                    endMs: isNaN(e.getTime()) ? endOfToday.getTime() : e.getTime(),
+                    endMs: resolvedEnd,
+                    isLiveWindow: resolvedEnd >= startOfToday.getTime(),
                     titleLabel: 'Custom Date Range',
                     rangeText: `${customStartDate || toLocalDateStr(startOfToday)} → ${customEndDate || toLocalDateStr(now)}`,
                     kpiPrefix: 'Range'
@@ -14336,66 +14420,99 @@
             return {
                 startMs: startOfToday.getTime(),
                 endMs: endOfToday.getTime(),
+                isLiveWindow: true,
                 titleLabel: "Today's Bank Transactions",
                 rangeText: toLocalDateStr(now),
                 kpiPrefix: 'Today'
             };
-        }, [effectivePreset, isOwnedShift, currentShift, customStartDate, customEndDate, toLocalDateStr]);
+        }, [effectivePreset, isOwnedShift, currentShift?.id, currentShift?.shiftName, currentShift?.startTime, currentShift?.openedAtClientMs, customStartDate, customEndDate, toLocalDateStr]);
+
+        const normalizeAutoSumPayment = useCallback((raw) => {
+            if (!raw) return null;
+            const khqr = window.SolarisKHQREngine;
+            const p = raw.parsedAba || raw;
+            const trxId = String(p.trxId || raw.id || '').trim();
+            const amount = Number(p.amount) || 0;
+            if (!trxId || amount <= 0) return null;
+
+            const chatId = String(raw.chatId || p.chatId || '').trim();
+            const normCid = khqr?.normalizeChatId?.(chatId) || '';
+            if (shopScopeMeta.normTargetIds.length > 0) {
+                if (normCid && !shopScopeMeta.normTargetIds.includes(normCid)) return null;
+            } else if (shopScopeMeta.fallbackAliases.length > 0) {
+                const merch = String(p.merchantName || '').toUpperCase();
+                if (merch && !shopScopeMeta.fallbackAliases.some(a => merch.includes(a.toUpperCase()) || a.toUpperCase().includes(merch))) return null;
+            }
+
+            const tsMs = khqr?.normalizeEpochMs?.(p.receivedAt || raw.date || p.paidTimestamp) || 0;
+            if (tsMs > 0) {
+                if (activeDateRange.startMs > 0 && tsMs < activeDateRange.startMs) return null;
+                if (activeDateRange.endMs > 0 && tsMs > activeDateRange.endMs) return null;
+            }
+
+            const isClaimedMem = window.SolarisPayWayVerifier?.processedTrxIdsMemory?.has(trxId);
+            return {
+                id: trxId,
+                trxId,
+                apv: String(p.apv || '').trim(),
+                amount,
+                currency: String(p.currency || 'KHR').toUpperCase(),
+                payerName: p.payerName || 'ABA Customer',
+                maskedAccount: p.maskedAccount || '',
+                paymentChannel: p.paymentChannel || 'ABA PAY',
+                sourceBank: p.sourceBank || 'ABA Bank',
+                receivedAt: tsMs,
+                paidTimestamp: khqr?.normalizeEpochMs?.(p.paidTimestamp) || tsMs,
+                claimedByOrderId: raw.claimedByOrderId || p.claimedByOrderId || (isClaimedMem ? 'CLAIMED' : null),
+                claimedByInvoiceNo: raw.claimedByInvoiceNo || p.claimedByInvoiceNo || null,
+                _shopName: shopScopeMeta.shopByChatId.get(normCid) || headerTitleShop
+            };
+        }, [shopScopeMeta, activeDateRange.startMs, activeDateRange.endMs, headerTitleShop]);
 
         useEffect(() => {
             if (!show) return;
             let active = true;
             const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-            setLoading(true);
+            const startedAt = performance.now();
+            const byTrx = new Map();
 
-            const loadPayments = async () => {
-                const khqr = window.SolarisKHQREngine;
-                const byTrx = new Map();
+            const flushSorted = () => {
+                if (!active) return;
+                const sorted = Array.from(byTrx.values()).sort((a, b) => (b.receivedAt || 0) - (a.receivedAt || 0));
+                setPayments(sorted);
+            };
 
-                const ingestItem = (raw) => {
-                    if (!raw) return;
-                    const p = raw.parsedAba || raw;
-                    const trxId = String(p.trxId || raw.id || '').trim();
-                    const amount = Number(p.amount) || 0;
-                    if (!trxId || amount <= 0) return;
-
-                    const chatId = String(raw.chatId || p.chatId || '').trim();
-                    const normCid = khqr?.normalizeChatId?.(chatId) || '';
-                    if (shopScopeMeta.normTargetIds.length > 0) {
-                        if (normCid && !shopScopeMeta.normTargetIds.includes(normCid)) return;
-                    } else if (shopScopeMeta.fallbackAliases.length > 0) {
-                        const merch = String(p.merchantName || '').toUpperCase();
-                        if (merch && !shopScopeMeta.fallbackAliases.some(a => merch.includes(a.toUpperCase()) || a.toUpperCase().includes(merch))) return;
+            const ingestMany = (items) => {
+                if (!Array.isArray(items) || items.length === 0) return false;
+                let changed = false;
+                for (let i = 0; i < items.length; i++) {
+                    const row = normalizeAutoSumPayment(items[i]);
+                    if (row) {
+                        byTrx.set(row.trxId, row);
+                        changed = true;
                     }
-
-                    const tsMs = khqr?.normalizeEpochMs?.(p.receivedAt || raw.date || p.paidTimestamp) || 0;
-                    if (tsMs > 0 && (tsMs < activeDateRange.startMs || tsMs > activeDateRange.endMs)) return;
-
-                    const isClaimedMem = window.SolarisPayWayVerifier?.processedTrxIdsMemory?.has(trxId);
-                    byTrx.set(trxId, {
-                        id: trxId,
-                        trxId,
-                        apv: String(p.apv || '').trim(),
-                        amount,
-                        currency: String(p.currency || 'KHR').toUpperCase(),
-                        payerName: p.payerName || 'ABA Customer',
-                        maskedAccount: p.maskedAccount || '',
-                        paymentChannel: p.paymentChannel || 'ABA PAY',
-                        sourceBank: p.sourceBank || 'ABA Bank',
-                        receivedAt: tsMs,
-                        paidTimestamp: khqr?.normalizeEpochMs?.(p.paidTimestamp) || tsMs,
-                        claimedByOrderId: raw.claimedByOrderId || p.claimedByOrderId || (isClaimedMem ? 'CLAIMED' : null),
-                        claimedByInvoiceNo: raw.claimedByInvoiceNo || p.claimedByInvoiceNo || null,
-                        _shopName: shopScopeMeta.shopByChatId.get(normCid) || headerTitleShop
-                    });
-                };
-
-                // 1. Seed from in-memory live ABA payments
-                if (window.SolarisPayWayVerifier?.inMemoryAbaPayments) {
-                    window.SolarisPayWayVerifier.inMemoryAbaPayments.forEach(entry => ingestItem(entry));
                 }
+                return changed;
+            };
 
-                // 2. Pull live & history from Render Bridge
+            // 1. 0ms Instant Seed from in-memory live ABA payments (no waiting for network!)
+            if (window.SolarisPayWayVerifier?.inMemoryAbaPayments?.size > 0) {
+                ingestMany(Array.from(window.SolarisPayWayVerifier.inMemoryAbaPayments.values()));
+            }
+            const hasInstantData = byTrx.size > 0;
+            if (hasInstantData) {
+                flushSorted();
+                setLoading(false);
+                setIsBackfilling(true);
+            } else {
+                setPayments([]);
+                setLoading(true);
+                setIsBackfilling(false);
+            }
+
+            // 2. Progressive Streaming Fetch from Render Bridge (/recent paints immediately, /history backfills seamlessly)
+            const loadPayments = async () => {
+                let lastSource = 'Live';
                 try {
                     const chatParam = isAllShopsMode ? '' : (targetShopObj?.khqrConfig?.paywayChatId || '');
                     const list = await window.SolarisRenderBridge?.fetchShiftPaymentsFromRender?.({
@@ -14403,25 +14520,69 @@
                         startMs: activeDateRange.startMs,
                         endMs: activeDateRange.endMs,
                         includeHistory: effectivePreset !== 'SHIFT' || refreshTick > 0,
+                        forceScan: refreshTick > 0,
+                        forceRefresh: refreshTick > 0,
                         allowReviewWithoutShift: canReviewAll,
-                        signal: ctrl?.signal || null
+                        signal: ctrl?.signal || null,
+                        onBatch: (batchItems, src) => {
+                            if (!active) return;
+                            lastSource = src === 'cache' ? 'Cached' : (src === '/recent' ? 'Live' : 'Synced');
+                            if (ingestMany(batchItems)) {
+                                flushSorted();
+                            }
+                            setLoading(false);
+                            setIsBackfilling(src !== 'cache');
+                        }
                     });
-                    if (Array.isArray(list)) list.forEach(ingestItem);
-                } catch (e) {}
-
-                if (active) {
-                    const sorted = Array.from(byTrx.values()).sort((a, b) => (b.receivedAt || 0) - (a.receivedAt || 0));
-                    setPayments(sorted);
-                    setLoading(false);
+                    if (active && Array.isArray(list) && list.length > 0) {
+                        ingestMany(list);
+                        flushSorted();
+                    }
+                } catch (e) {
+                } finally {
+                    if (active) {
+                        setLoading(false);
+                        setIsBackfilling(false);
+                        setFetchMeta({
+                            latencyMs: Math.round(performance.now() - startedAt),
+                            source: lastSource
+                        });
+                    }
                 }
             };
 
             loadPayments();
+
+            // 3. Live SSE Subscription while modal is open on an active date range (0ms real-time updates)
+            let unsubLive = () => {};
+            if (activeDateRange.isLiveWindow && window.SolarisPayWayVerifier?.subscribe) {
+                unsubLive = window.SolarisPayWayVerifier.subscribe((entry) => {
+                    if (!active || !entry) return;
+                    const row = normalizeAutoSumPayment(entry);
+                    if (!row) return;
+                    byTrx.set(row.trxId, row);
+                    flushSorted();
+                });
+            }
+
             return () => {
                 active = false;
+                unsubLive();
                 if (ctrl) ctrl.abort();
             };
-        }, [show, effectiveShopId, isAllShopsMode, targetShopObj?.khqrConfig?.paywayChatId, activeDateRange.startMs, activeDateRange.endMs, effectivePreset, canReviewAll, shopScopeMeta, headerTitleShop, refreshTick]);
+        }, [
+            show,
+            effectiveShopId,
+            isAllShopsMode,
+            targetShopObj?.khqrConfig?.paywayChatId,
+            activeDateRange.startMs,
+            activeDateRange.endMs,
+            activeDateRange.isLiveWindow,
+            effectivePreset,
+            canReviewAll,
+            normalizeAutoSumPayment,
+            refreshTick
+        ]);
 
         const visiblePayments = useMemo(() => {
             const q = searchQuery.trim().toLowerCase();
@@ -14430,6 +14591,12 @@
                 `${p.payerName} ${p.apv} ${p.trxId} ${p.amount} ${p.sourceBank} ${p.paymentChannel} ${p.claimedByInvoiceNo || ''}`.toLowerCase().includes(q)
             );
         }, [payments, searchQuery]);
+
+        const renderedPayments = useMemo(
+            () => visiblePayments.slice(0, visibleRowsLimit),
+            [visiblePayments, visibleRowsLimit]
+        );
+        const remainingRowsCount = Math.max(0, visiblePayments.length - renderedPayments.length);
 
         const { totalKHR, totalUSD, verifiedCount } = useMemo(() => {
             let khr = 0;
@@ -14581,8 +14748,18 @@
                             </div>
                             <div className="text-left sm:text-right">
                                 <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">POS Verification Status</p>
-                                <p className="text-sm text-slate-200 font-mono mt-1">
-                                    <span className="text-emerald-400 font-bold">{verifiedCount} Claimed</span> / {visiblePayments.length} Total
+                                <p className="text-sm text-slate-200 font-mono mt-1 flex items-center sm:justify-end gap-2 flex-wrap">
+                                    <span><span className="text-emerald-400 font-bold">{verifiedCount} Claimed</span> / {visiblePayments.length} Total</span>
+                                    {isBackfilling ? (
+                                        <span className="px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-300 border border-blue-500/35 text-[10px] font-sans font-bold inline-flex items-center gap-1">
+                                            <i className="fas fa-sync-alt fa-spin text-[9px]"></i>
+                                            <span>Syncing history...</span>
+                                        </span>
+                                    ) : fetchMeta.source ? (
+                                        <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] text-slate-400 font-mono">
+                                            {fetchMeta.source} • {fetchMeta.latencyMs}ms
+                                        </span>
+                                    ) : null}
                                 </p>
                             </div>
                         </div>
@@ -14640,7 +14817,7 @@
                         </div>
 
                         <div className="bg-slate-900/60 rounded-xl border border-slate-700 overflow-hidden">
-                            {loading ? (
+                            {loading && visiblePayments.length === 0 ? (
                                 <div className="p-8 flex flex-col items-center justify-center gap-2 text-slate-400 text-xs">
                                     <div className="loader"></div>
                                     <span>Loading bank transactions...</span>
@@ -14667,7 +14844,7 @@
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y divide-slate-800">
-                                            {visiblePayments.map(p => (
+                                            {renderedPayments.map(p => (
                                                 <tr key={p.id} className="hover:bg-slate-800/50">
                                                     <td className="px-3 py-2.5 font-mono text-slate-300 whitespace-nowrap">
                                                         {safeFormatDateTime(p.receivedAt || p.paidTimestamp, '-')}
@@ -14708,6 +14885,29 @@
                                             ))}
                                         </tbody>
                                     </table>
+                                    {remainingRowsCount > 0 && (
+                                        <div className="p-2.5 bg-slate-950/60 border-t border-slate-800 flex items-center justify-between gap-2 text-xs">
+                                            <span className="text-slate-400 font-mono">
+                                                Showing {renderedPayments.length} of {visiblePayments.length}
+                                            </span>
+                                            <div className="flex items-center gap-1.5">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setVisibleRowsLimit(prev => prev + 100)}
+                                                    className="px-3 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-[11px] transition"
+                                                >
+                                                    Load +{Math.min(100, remainingRowsCount)}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setVisibleRowsLimit(visiblePayments.length)}
+                                                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-[11px] transition"
+                                                >
+                                                    Show All
+                                                </button>
+                                            </div>
+                                        </div>
+                                    )}
                                 </div>
                             )}
                         </div>
@@ -14717,13 +14917,13 @@
                 <ModalFooter>
                     <button
                         type="button"
-                        disabled={loading}
+                        disabled={loading || isBackfilling}
                         onClick={() => setRefreshTick(t => t + 1)}
                         className="bg-blue-600 hover:bg-blue-500 text-white font-bold py-2.5 px-4 rounded-xl text-sm flex items-center justify-center gap-1.5 disabled:opacity-50"
-                        title="Refresh live feed & backfill history"
+                        title="Force live scan & backfill history"
                     >
-                        <i className={`fas fa-sync-alt ${loading ? 'fa-spin' : ''}`}></i>
-                        <span>{loading ? 'Syncing...' : 'Refresh'}</span>
+                        <i className={`fas fa-sync-alt ${loading || isBackfilling ? 'fa-spin' : ''}`}></i>
+                        <span>{loading || isBackfilling ? 'Syncing...' : 'Refresh'}</span>
                     </button>
                     <button type="button" onClick={onClose} className="bg-slate-600 text-white font-bold py-2.5 px-6 rounded-xl hover:bg-slate-500 w-full sm:w-auto shadow-sm transition text-sm">
                         Close AutoSum
