@@ -466,8 +466,8 @@
             measurementId: "G-8HQDG2LTKP"
         });
 
-        // Initialize Firebase App, Firestore, and Auth (strictly private to this module)
-        const app = initializeApp(firebaseConfig);
+        // Initialize Firebase App with a dedicated name so embedded apps do not collide with this anonymous session
+        const app = initializeApp(firebaseConfig, "app-center-host");
         const db = getFirestore(app);
         const auth = getAuth(app);
 
@@ -841,7 +841,7 @@
                             <div class="spinner mx-auto mb-4"></div>
                             <p class="loading-label text-lg"></p>
                         </div>
-                        <iframe frameborder="0" class="w-full h-full hidden"></iframe>
+                        <iframe frameborder="0" allow="geolocation; camera; microphone; clipboard-write; fullscreen" allowfullscreen class="w-full h-full hidden"></iframe>
                     `;
                     viewDiv.querySelector('.loading-label').textContent = `Loading ${appItem.name}...`;
                     const iframe = viewDiv.querySelector('iframe');
