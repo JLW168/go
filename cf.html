@@ -50,12 +50,11 @@
         
         <!-- External Libraries -->
         <script src="https://cdn.tailwindcss.com"></script>
-        <!-- UPDATED: React 18 (Security Update) -->
-        <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
-        <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+        <!-- UPDATED: React 18 Production Builds (Phase 1A: Low-RAM Ready) -->
+        <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+        <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
         <script src="https://unpkg.com/@babel/standalone@7.24.7/babel.min.js"></script>
-        <script src="https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js"></script>
-        <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+        <!-- Phase 1C: xlsx & html2canvas are now lazy-loaded on demand (Low-RAM Ready) -->
         
         <!-- App Styles -->
         <style>
@@ -121,6 +120,7 @@
             };
     
             // Initialize Firebase and make services globally available for Babel
+            window.FIREBASE_CONFIG = firebaseConfig; // Phase 1D: Single Firebase config source
             const app = initializeApp(firebaseConfig);
             window.db = getFirestore(app);
             
@@ -173,31 +173,42 @@
                     { id: 'maintenance', label: 'Maintenance Tracker' },
                     { id: 'cashflowReport', label: 'CashFlow Report' }, 
                     { id: 'settings', label: 'Settings' },
-                ],
-                MAKE_WEBHOOK_URL: 'https://hook.eu2.make.com/zdwmgoi1rnj2n5u1c74uzw93zhx4mvxe'
+                ]
+                // Phase 1D: Removed unused MAKE_WEBHOOK_URL constant
             };
     
             const getCambodiaISODate = (date = new Date()) => date.toLocaleDateString('en-CA', { timeZone: 'Asia/Phnom_Penh' });
-            
-            // --- FIXED: Date formatters now safely handle both Firebase Timestamps and Native Date objects ---
+
+            // --- Phase 2A-1: Unified Safe Date & Month Key Helpers ---
+            const toDateSafe = (ts) => {
+                if (!ts) return null;
+                if (ts instanceof Date) return isNaN(ts.getTime()) ? null : ts;
+                const d = typeof ts.toDate === 'function' ? ts.toDate() : new Date(ts);
+                return isNaN(d.getTime()) ? null : d;
+            };
+
+            const toMonthKey = (ts) => {
+                if (!ts) return '';
+                if (typeof ts === 'string' && /^\d{4}-\d{2}(?:-\d{2})?$/.test(ts)) return ts.slice(0, 7);
+                const d = toDateSafe(ts);
+                return d ? d.toISOString().slice(0, 7) : '';
+            };
+
             const formatInCambodiaTime = (ts) => {
-                if (!ts) return 'N/A';
-                const d = ts.toDate ? ts.toDate() : new Date(ts);
-                if (isNaN(d)) return 'N/A';
+                const d = toDateSafe(ts);
+                if (!d) return 'N/A';
                 return d.toLocaleString('en-GB', { timeZone: 'Asia/Phnom_Penh', year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: true }).replace(',', '');
             };
     
             const formatInCambodiaDateOnly = (ts) => {
-                if (!ts) return 'N/A';
-                const d = ts.toDate ? ts.toDate() : new Date(ts);
-                if (isNaN(d)) return 'N/A';
+                const d = toDateSafe(ts);
+                if (!d) return 'N/A';
                 return d.toLocaleDateString('en-GB', { timeZone: 'Asia/Phnom_Penh' }).split('/').reverse().join('-');
             };
             
             const formatInCambodiaDateAndTime = (ts) => {
-                if (!ts) return 'N/A';
-                const dateObj = ts.toDate ? ts.toDate() : new Date(ts);
-                if (isNaN(dateObj)) return 'N/A';
+                const dateObj = toDateSafe(ts);
+                if (!dateObj) return 'N/A';
                 const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Phnom_Penh', year: '2-digit', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: true }).formatToParts(dateObj).reduce((acc, part) => { acc[part.type] = part.value; return acc; }, {});
                 const d = String(parts.day).padStart(2, '0');
                 const m = String(parts.month).padStart(2, '0');
@@ -206,7 +217,7 @@
                 const ampm = parts.dayPeriod?.toLowerCase() || '';
                 return `${d}-${m}-${parts.year} -${h}:${min} ${ampm}`;
             };
-            // -------------------------------------------------------------------------------------------------
+            // ---------------------------------------------------------
     
             const createTimestampFromDateAndCurrentTime = (dateString) => {
                 const now = new Date();
@@ -216,6 +227,89 @@
             };
             const parseFormattedNumber = (val) => parseFloat(String(val).replace(/,/g, '')) || 0;
             
+            // --- Phase 2A-2: Unified Currency Conversion Helper (KHR + USD * rate) ---
+            const calcAmountKhr = (amountKhr, amountUsd, exchangeRate = 4100) => {
+                return (amountKhr || 0) + ((amountUsd || 0) * (exchangeRate || 4100));
+            };
+            // -------------------------------------------------------------------------
+
+            // --- Phase 2A-3: Unified Margin Lookup Helpers ---
+            const buildMarginMap = (saleMarginHistory) => {
+                const map = new Map();
+                if (saleMarginHistory) {
+                    saleMarginHistory.forEach(h => map.set(`${h.shop}|${h.month}`, h.margin));
+                }
+                return map;
+            };
+
+            const resolveEffectiveMargin = (record, shopName, defaultMargin, marginMap) => {
+                if (record?.customMarginEnabled) return record.customMargin;
+                const monthKey = toMonthKey(record?.createdAt);
+                if (!monthKey) return defaultMargin;
+                const key = `${shopName}|${monthKey}`;
+                return marginMap && marginMap.has(key) ? marginMap.get(key) : defaultMargin;
+            };
+            // -------------------------------------------------
+
+            // --- Phase 2A-4: Unified Clipboard & Safe ID Helpers ---
+            const copyTextToClipboard = async (text) => {
+                const str = String(text ?? '');
+                // 1. Primary path: Modern Clipboard API in secure contexts
+                if (window.isSecureContext && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                    try {
+                        await navigator.clipboard.writeText(str);
+                        return true;
+                    } catch (err) {
+                        // Fall through to execCommand fallback (e.g., sandboxed iframe permissions)
+                    }
+                }
+                // 2. Fallback path: Isolated off-screen textarea (no scroll jump or mobile keyboard flash)
+                const textArea = document.createElement('textarea');
+                textArea.value = str;
+                textArea.setAttribute('readonly', '');
+                textArea.style.position = 'fixed';
+                textArea.style.top = '0';
+                textArea.style.left = '0';
+                textArea.style.width = '1px';
+                textArea.style.height = '1px';
+                textArea.style.padding = '0';
+                textArea.style.border = 'none';
+                textArea.style.outline = 'none';
+                textArea.style.boxShadow = 'none';
+                textArea.style.background = 'transparent';
+                textArea.style.opacity = '0';
+                textArea.style.pointerEvents = 'none';
+                document.body.appendChild(textArea);
+                try {
+                    textArea.select();
+                    textArea.setSelectionRange(0, str.length);
+                    return document.execCommand('copy');
+                } catch (err) {
+                    console.error('Clipboard copy fallback failed:', err);
+                    return false;
+                } finally {
+                    if (textArea.parentNode) {
+                        textArea.parentNode.removeChild(textArea);
+                    }
+                }
+            };
+
+            const generateSafeId = () => {
+                // Tier 1: Native RFC 4122 v4 UUID (HTTPS / modern browsers)
+                if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+                    return window.crypto.randomUUID();
+                }
+                // Tier 2: Cryptographically strong random hex (works in non-HTTPS contexts)
+                if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+                    const bytes = new Uint8Array(16);
+                    window.crypto.getRandomValues(bytes);
+                    return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+                }
+                // Tier 3: Universal fallback (no deprecated .substr)
+                return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`;
+            };
+            // -------------------------------------------------------
+
             // --- NEW: Helper for Smart Inputs ---
             const formatInputAsCurrency = (val) => {
                 if (!val) return '';
@@ -231,17 +325,62 @@
                 return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2 }).format(num);
             };
             
-            const exportToExcel = (data, filename, sheetName = 'Sheet1') => {
-                if (!window.XLSX) {
-                    console.error("Excel library not loaded yet.");
+            // --- Phase 1C: On-Demand Lazy Script Loader (Zero Startup Overhead) ---
+            const _lazyScriptPromises = {};
+            const loadExternalScript = (src) => {
+                if (_lazyScriptPromises[src]) return _lazyScriptPromises[src];
+                _lazyScriptPromises[src] = new Promise((resolve, reject) => {
+                    const existing = document.querySelector(`script[src="${src}"]`);
+                    if (existing && existing.dataset.loaded === 'true') {
+                        resolve();
+                        return;
+                    }
+                    const script = existing || document.createElement('script');
+                    if (!existing) {
+                        script.src = src;
+                        script.async = true;
+                        document.head.appendChild(script);
+                    }
+                    script.addEventListener('load', () => {
+                        script.dataset.loaded = 'true';
+                        resolve();
+                    }, { once: true });
+                    script.addEventListener('error', () => {
+                        delete _lazyScriptPromises[src];
+                        reject(new Error(`Failed to load library: ${src}`));
+                    }, { once: true });
+                });
+                return _lazyScriptPromises[src];
+            };
+
+            const ensureXLSX = async () => {
+                if (window.XLSX) return window.XLSX;
+                await loadExternalScript('https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js');
+                if (!window.XLSX) throw new Error('Excel library failed to initialize.');
+                return window.XLSX;
+            };
+
+            const ensureHtml2Canvas = async () => {
+                if (window.html2canvas) return window.html2canvas;
+                await loadExternalScript('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js');
+                if (!window.html2canvas) throw new Error('Image capture library failed to initialize.');
+                return window.html2canvas;
+            };
+
+            const exportToExcel = async (data, filename, sheetName = 'Sheet1') => {
+                try {
+                    const XLSX = await ensureXLSX();
+                    const ws = XLSX.utils.json_to_sheet(data);
+                    const wb = XLSX.utils.book_new();
+                    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+                    XLSX.writeFile(wb, filename);
+                    return true;
+                } catch (err) {
+                    console.error("Excel export error:", err);
                     return false;
                 }
-                const ws = window.XLSX.utils.json_to_sheet(data);
-                const wb = window.XLSX.utils.book_new();
-                window.XLSX.utils.book_append_sheet(wb, ws, sheetName);
-                window.XLSX.writeFile(wb, filename);
-                return true;
             };
+            // ----------------------------------------------------------------------
 
             // --- NEW: Dynamic Virtual Injection Engine ---
             const generateVirtualFixed = (fixedExpenses, startDate, endDate, exchangeRate, closedMonths) => {
@@ -272,7 +411,7 @@
                             if (validToMonth && monthStr > validToMonth) return; // Expired
                             // --------------------------------
 
-                            const totalAmountKhr = (fe.amountKhr || 0) + ((fe.amountUsd || 0) * (exchangeRate || 4100));
+                            const totalAmountKhr = calcAmountKhr(fe.amountKhr, fe.amountUsd, exchangeRate);
                             virtualRecords.push({
                                 id: `virtual-${monthStr}-${fe.id}`,
                                 isVirtualFixed: true, 
@@ -325,43 +464,7 @@
                 return { execute, isMutating };
             };
             
-            const useDataTable = (initialData, initialConfig = {}) => {
-                const {
-                    initialFilters = {},
-                    initialRowsPerPage = 10,
-                    filterFn,
-                    sortFn,
-                } = initialConfig;
-    
-                const [filters, setFilters] = useState(initialFilters);
-                const [currentPage, setCurrentPage] = useState(1);
-                const [rowsPerPage, setRowsPerPage] = useState(initialRowsPerPage);
-    
-                const handleFilterChange = useCallback((e) => {
-                    const { name, value } = e.target;
-                    setFilters(prev => ({ ...prev, [name]: value }));
-                    setCurrentPage(1);
-                }, []);
-                
-                const processedData = useMemo(() => {
-                    let items = Array.isArray(initialData) ? [...initialData] : [];
-                    if (filterFn) items = filterFn(items, filters);
-                    if (sortFn) items = sortFn(items);
-                    return items;
-                }, [initialData, filters, filterFn, sortFn]);
-    
-                const totalPages = useMemo(() => (rowsPerPage === 'All' ? 1 : Math.ceil(processedData.length / rowsPerPage)), [processedData, rowsPerPage]);
-                
-                const paginatedData = useMemo(() => {
-                    if (rowsPerPage === 'All') return processedData;
-                    const startIndex = (currentPage - 1) * Number(rowsPerPage);
-                    return processedData.slice(startIndex, startIndex + Number(rowsPerPage));
-                }, [processedData, currentPage, rowsPerPage]);
-    
-                const paginationProps = { currentPage, totalPages, totalResults: processedData.length, rowsPerPage, onPageChange: setCurrentPage, onRowsPerPageChange: (newRows) => { setRowsPerPage(newRows); setCurrentPage(1); }, };
-    
-                return { filters, handleFilterChange, setFilters, paginatedData, paginationProps, processedData };
-            };
+            // Phase 1D: Removed unused useDataTable hook
             // #endregion
             
             // =================================================================================
@@ -374,6 +477,44 @@
             const useAuth = () => useContext(AuthContext);
             const useData = () => useContext(DataContext);
             const useNotification = () => useContext(NotificationContext);
+
+            // --- Phase 2B: Centralized Permission & Shop Access Hook ---
+            const useShopAccess = ({ adminOnlyAllShops = false } = {}) => {
+                const { shops, userData } = useData();
+
+                return useMemo(() => {
+                    const normalizedRole = userData?.role ? String(userData.role).trim() : '';
+                    const isAdmin = normalizedRole === 'Admin';
+                    const isManagement = normalizedRole === 'Management';
+                    const isShopManager = normalizedRole === 'Shop Manager';
+                    const isStaff = normalizedRole === 'Staff';
+                    const isAdminOrManagement = isAdmin || isManagement;
+                    const canManage = isAdmin || isManagement || isShopManager;
+
+                    let availableShops = [];
+                    if (userData && shops) {
+                        const hasAllShops = adminOnlyAllShops ? isAdmin : isAdminOrManagement;
+                        availableShops = hasAllShops
+                            ? shops
+                            : shops.filter(s => userData.shopIds?.includes(s.id));
+                    }
+
+                    const availableShopNames = availableShops.map(s => s.name);
+
+                    return {
+                        normalizedRole,
+                        isAdmin,
+                        isManagement,
+                        isShopManager,
+                        isStaff,
+                        isAdminOrManagement,
+                        canManage,
+                        availableShops,
+                        availableShopNames
+                    };
+                }, [shops, userData, adminOnlyAllShops]);
+            };
+            // -----------------------------------------------------------
     
             const NotificationProvider = ({ children }) => {
                 const [notification, setNotification] = useState(null);
@@ -535,8 +676,7 @@
                     { type: 'orderBy', field: 'timestamp', dir: 'desc' },
                     { type: 'limit', val: 100 }
                 ];
-                const closedMonths = useCollection('closedMonths'); // <-- NEW: Month-End Close Snapshot
-                const lossAndRecovery = useCollection('lossAndRecovery'); // <-- ADDED Phase 1
+                // Phase 1B: Removed duplicate standalone closedMonths & lossAndRecovery listeners (already in collections below)
 
                 const collections = {
                     shops: useCollection('shops'),
@@ -549,8 +689,7 @@
                     internalTransfers: useCollection('internalTransfers', financialDateQuery),
                     businessExpenses: useCollection('businessExpenses', financialDateQuery),
                     familyExpenses: useCollection('familyExpenses', financialDateQuery),
-                    bankStatements: useCollection('bankStatements', financialDateQuery),
-                    personalCashflowStatements: useCollection('personalCashflowStatements', financialDateQuery),
+                    // Phase 1B: Removed dead bankStatements & personalCashflowStatements listeners (never referenced)
                     saleMarginHistory: useCollection('saleMarginHistory'),
                     shopTargetHistory: useCollection('shopTargetHistory'), 
                     socialPosts: useCollection('socialPosts', socialFeedQuery),
@@ -670,16 +809,8 @@
     
                 const checkMonthLock = useCallback((dateValue) => {
                     if (!dateValue || !collections.closedMonths) return false;
-                    let monthStr = '';
-                    try {
-                        if (typeof dateValue === 'string') {
-                            monthStr = dateValue.slice(0, 7);
-                        } else if (dateValue.toDate) {
-                            monthStr = dateValue.toDate().toISOString().slice(0, 7);
-                        } else if (dateValue instanceof Date) {
-                            monthStr = dateValue.toISOString().slice(0, 7);
-                        }
-                    } catch(e) { return false; }
+                    const monthStr = toMonthKey(dateValue);
+                    if (!monthStr) return false;
                     return collections.closedMonths.some(cm => cm.month === monthStr);
                 }, [collections.closedMonths]);
                 // ------------------------------------------
@@ -828,6 +959,19 @@
             };
     
             const Card = ({ children, className = "", ...props }) => ( <div className={`bg-slate-800/50 border border-slate-700 rounded-lg shadow-lg p-6 ${className}`} {...props}> {children} </div> );
+
+            // --- Phase 2C: Shared TabButton UI Module ---
+            const TabButton = React.memo(({ tabName, label, icon, isActive, onClick, className = '' }) => (
+                <button
+                    type="button"
+                    onClick={() => onClick(tabName)}
+                    className={`flex items-center gap-2 px-3 py-2 text-sm sm:px-4 sm:py-2 font-semibold rounded-t-lg transition-colors whitespace-nowrap ${isActive ? 'border-b-2 border-blue-500 text-blue-400' : 'text-slate-400 hover:bg-slate-700/50'} ${className}`}
+                >
+                    {icon && <Icon name={icon} size={16} />}
+                    {label}
+                </button>
+            ));
+            // --------------------------------------------
             
             // --- MOVED: SearchableSelect (Global UI Component) ---
             const SearchableSelect = ({ label, options, value, onSelect, placeholder, required }) => {
@@ -910,16 +1054,10 @@
             // =================================================================================
             // --- NEW COMPONENT: SOPHistoryModal ---
             const SOPHistoryModal = ({ isOpen, onClose, onSelect }) => {
-                const { sops, shops, userData } = useData();
+                const { sops } = useData();
+                const { availableShops } = useShopAccess();
                 const [filterShop, setFilterShop] = useState('');
                 const [filterMonth, setFilterMonth] = useState(new Date().toISOString().slice(0, 7));
-    
-                // Filter logic
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    if (userData.role === 'Admin' || userData.role === 'Management') return shops;
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
     
                 const filteredHistory = useMemo(() => {
                     if (!sops) return [];
@@ -1003,7 +1141,8 @@
     
             // --- UPDATED COMPONENT: Daily SOP Tab ---
             const DailySOPTab = () => {
-                const { shops, userData, sops, sopSettings } = useData(); // <-- Get sopSettings
+                const { userData, sops, sopSettings } = useData(); // <-- Get sopSettings
+                const { availableShops, canManage } = useShopAccess();
                 const { showNotification } = useNotification();
                 const { addDoc, collection, doc, updateDoc, deleteDoc, Timestamp, setDoc } = window.Firebase;
                 
@@ -1016,12 +1155,6 @@
                 const [isEditing, setIsEditing] = useState(false);
                 const [isManageModalOpen, setIsManageModalOpen] = useState(false);
                 const [isHistoryOpen, setIsHistoryOpen] = useState(false); // <-- NEW STATE
-    
-                // Permission Check
-                const canManage = useMemo(() => {
-                    const role = userData?.role || '';
-                    return ['Admin', 'Management', 'Shop Manager'].includes(role);
-                }, [userData]);
     
                 // --- UPDATED: Dynamic Task List with Fallback ---
                 const TASK_LIST = useMemo(() => {
@@ -1051,13 +1184,6 @@
                     };
                 }, [sopSettings]);
                 // ------------------------------------------------
-    
-                // Filter shops based on permission
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    if (userData.role === 'Admin' || userData.role === 'Management') return shops;
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
     
                 // Set default shop
                 useEffect(() => {
@@ -1430,16 +1556,6 @@
             const CashDropPage = () => {
                 // This page now only focuses on Input (Cash Drop & Expenses)
                 const [activeTab, setActiveTab] = useState('newDrop'); 
-    
-                const TabButton = ({ tabName, label, icon, isActive, onClick }) => (
-                    <button 
-                        onClick={() => onClick(tabName)} 
-                        className={`flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-t-lg transition-colors ${isActive ? 'border-b-2 border-blue-500 text-blue-400' : 'text-slate-400 hover:bg-slate-700/50'}`}
-                    >
-                        {icon && <Icon name={icon} size={16} />}
-                        {label}
-                    </button>
-                );
                 
                 return (
                     <div className="space-y-8">
@@ -1563,25 +1679,7 @@
                 </Modal>
             ));
     
-            const PaginationControls = React.memo(({ paginationProps }) => {
-                const { currentPage, totalPages, totalResults, rowsPerPage, onPageChange, onRowsPerPageChange, } = paginationProps;
-                const startResult = totalResults === 0 ? 0 : Math.min((currentPage - 1) * Number(rowsPerPage) + 1, totalResults);
-                const endResult = Math.min(currentPage * Number(rowsPerPage), totalResults);
-    
-                return (
-                    <div className="flex flex-col sm:flex-row justify-between items-center pt-4 gap-4">
-                        <div className="text-sm text-slate-400">
-                            Showing <span className="font-semibold text-slate-200">{startResult}</span> to <span className="font-semibold text-slate-200">{endResult}</span> of <span className="font-semibold text-slate-200">{totalResults}</span> results
-                        </div>
-                        <div className="flex items-center gap-2">
-                             <FormSelect name="rowsPerPage" value={rowsPerPage} onChange={e => onRowsPerPageChange(e.target.value)} options={[{value:10, label:'10 rows'}, {value:30, label:'30 rows'}, {value:50, label:'50 rows'}, {value:'All', label:'All'}]} />
-                            <Button onClick={() => onPageChange(p => Math.max(1, p - 1))} disabled={currentPage === 1} variant="secondary">Prev</Button>
-                            <span className="text-sm font-medium px-2">{currentPage} / {totalPages}</span>
-                            <Button onClick={() => onPageChange(p => Math.min(totalPages, p + 1))} disabled={currentPage === totalPages || totalPages === 0} variant="secondary">Next</Button>
-                        </div>
-                    </div>
-                );
-            });
+            // Phase 1D: Removed unused PaginationControls component
     
             const Notification = ({ message, type, onClose }) => {
                 const baseClasses = "fixed top-5 right-5 z-[100] flex items-center w-full max-w-xs p-4 space-x-4 rounded-lg shadow-lg space-x border";
@@ -1831,6 +1929,8 @@
                 };
     
                 // ... (Keep Edit Handlers) ...
+                // Phase 1E: Fixed missing handleStartEditPost handler
+                const handleStartEditPost = (post) => { setEditingPost({ id: post.id, content: post.content || '' }); };
                 const handleCancelEditPost = () => { setEditingPost(null); };
                 const handleSaveEditPost = async () => {
                     if (!editingPost || !editingPost.content.trim()) return;
@@ -1869,7 +1969,7 @@
                     e.preventDefault();
                     const text = commentInputs[postId]?.trim();
                     if (!text) return;
-                    const newComment = { id: crypto.randomUUID(), content: text, authorId: userData.uid, authorName: userData.name, createdAt: Timestamp.now() };
+                    const newComment = { id: generateSafeId(), content: text, authorId: userData.uid, authorName: userData.name, createdAt: Timestamp.now() };
                     try {
                         await updateDoc(doc(window.db, "socialPosts", postId), { comments: window.Firebase.arrayUnion(newComment) });
                         setCommentInputs(prev => ({ ...prev, [postId]: '' })); 
@@ -2210,23 +2310,14 @@
     
             // --- NEW COMPONENT: Maintenance Page ---
             const MaintenancePage = () => {
-                const { issues, shops, userData } = useData();
+                const { issues } = useData();
+                const { availableShops, canManage } = useShopAccess();
                 const { showNotification } = useNotification();
                 const { addDoc, collection, updateDoc, doc, Timestamp } = window.Firebase;
                 
                 const [activeTab, setActiveTab] = useState('active'); // active, completed
                 const [isReportModalOpen, setIsReportModalOpen] = useState(false);
                 const [editingIssue, setEditingIssue] = useState(null);
-                
-                // Permissions
-                const canManage = useMemo(() => ['Admin', 'Management', 'Shop Manager'].includes(userData?.role), [userData]);
-    
-                // Filter Logic
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    if (userData.role === 'Admin' || userData.role === 'Management') return shops;
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
     
                 // --- UPDATED: Advanced Stats & Trend Logic ---
                 const { filteredIssues, stats } = useMemo(() => {
@@ -2757,7 +2848,8 @@
     
             // --- NEW PAGE: Dashboard Page ---
             const DashboardPage = () => {
-                const { shops, userData, cashDrops, purchaseOrders, internalTransfers, businessExpenses, appSettings, saleMarginHistory, targetHistory, lossAndRecovery, gcaHistory } = useData();
+                const { cashDrops, purchaseOrders, internalTransfers, businessExpenses, appSettings, saleMarginHistory, targetHistory, lossAndRecovery, gcaHistory } = useData();
+                const { availableShops } = useShopAccess();
                 const { showNotification } = useNotification();
     
                 const [filters, setFilters] = useState({
@@ -2765,14 +2857,6 @@
                     startDate: '',
                     endDate: ''
                 });
-    
-                // 1. Filter Shops based on Permissions
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    const normalizedRole = userData.role ? String(userData.role).trim() : '';
-                    if (normalizedRole === 'Admin' || normalizedRole === 'Management') return shops;
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
     
                 // 2. Prepare Data Metrics (OPTIMIZED & DYNAMIC)
                 const { dashboardData, globalStats, periodLabels } = useMemo(() => {
@@ -2847,13 +2931,13 @@
     
                     const add = (shop, field, val) => { if (stats[shop]) stats[shop][field] += val; };
     
-                    const marginHistoryMap = new Map();
-                    if (saleMarginHistory) saleMarginHistory.forEach(h => marginHistoryMap.set(`${h.shop}|${h.month}`, h.margin));
+                    const marginHistoryMap = buildMarginMap(saleMarginHistory);
     
                     // 1. Cash Drops
                     cashDrops.forEach(cd => {
                         if (!stats[cd.shop]) return;
-                        const d = cd.createdAt?.toDate ? cd.createdAt.toDate() : new Date(cd.createdAt);
+                        const d = toDateSafe(cd.createdAt);
+                        if (!d) return;
                         const amount = cd.grandTotalKhr || 0;
     
                         if (d >= currStart && d <= currEnd) add(cd.shop, 'salesCurr', amount);
@@ -2863,7 +2947,8 @@
                     // 2. Business Expenses
                     businessExpenses.forEach(e => {
                         if (!stats[e.shop] || e.type !== 'Business') return;
-                        const d = e.date?.toDate ? e.date.toDate() : new Date(e.date);
+                        const d = toDateSafe(e.date);
+                        if (!d) return;
                         const amount = e.totalAmountKhr || 0;
                         if (d >= currStart && d <= currEnd) add(e.shop, 'expCurr', amount);
                         if (d >= prevStart && d <= prevEnd) add(e.shop, 'expPrev', amount);
@@ -2872,8 +2957,9 @@
                     // 3. Purchase Orders
                     purchaseOrders.forEach(po => {
                         if (!stats[po.shop]) return;
-                        const d = po.date?.toDate ? po.date.toDate() : new Date(po.date);
-                        const amount = (po.amountKhr || 0) + ((po.amountUsd || 0) * exchangeRate);
+                        const d = toDateSafe(po.date);
+                        if (!d) return;
+                        const amount = calcAmountKhr(po.amountKhr, po.amountUsd, exchangeRate);
                         if (d >= currStart && d <= currEnd) add(po.shop, 'poCurr', amount);
                         if (d >= prevStart && d <= prevEnd) add(po.shop, 'poPrev', amount);
                         stats[po.shop].poAllTime += amount;
@@ -2882,7 +2968,7 @@
     
                     // 4. Internal Transfers
                     internalTransfers.forEach(it => {
-                        const amount = (it.amountKhr || 0) + ((it.amountUsd || 0) * exchangeRate);
+                        const amount = calcAmountKhr(it.amountKhr, it.amountUsd, exchangeRate);
                         const status = it.status || 'Confirmed';
                         if (status === 'Pending') {
                             if (stats[it.fromShop] || stats[it.toShop]) {
@@ -2891,7 +2977,8 @@
                             return; 
                         }
                         if (status !== 'Confirmed') return; // Ignore other non-confirmed transfers
-                        const d = it.date?.toDate ? it.date.toDate() : new Date(it.date);
+                        const d = toDateSafe(it.date);
+                        if (!d) return;
                         
                         if (stats[it.toShop]) {
                             if (d >= currStart && d <= currEnd) add(it.toShop, 'transInCurr', amount);
@@ -2905,17 +2992,10 @@
     
                     // --- Calculate Sales Contribution, Promo Received (Promo Paid omitted from direct GCA deductions) ---
                     cashDrops.forEach(cd => {
-                        const dateObj = cd.createdAt?.toDate ? cd.createdAt.toDate() : new Date(cd.createdAt);
-                        const month = dateObj.toISOString().slice(0, 7);
-    
                         // 1. Process Source Shop metrics
                         if (stats[cd.shop]) {
                             const defaultMargin = shopConfig[cd.shop]?.defaultMargin || 0;
-                            const effectiveMargin = cd.customMarginEnabled 
-                                ? cd.customMargin 
-                                : (marginHistoryMap.has(`${cd.shop}|${month}`) 
-                                    ? marginHistoryMap.get(`${cd.shop}|${month}`) 
-                                    : defaultMargin);
+                            const effectiveMargin = resolveEffectiveMargin(cd, cd.shop, defaultMargin, marginHistoryMap);
                             
                             const amount = (cd.grandTotalKhr || 0) * (1 - (effectiveMargin / 100));
                             stats[cd.shop].salesContributionAllTime += amount;
@@ -2940,7 +3020,7 @@
                         lossAndRecovery.forEach(loss => {
                             if (!stats[loss.shop]) return;
                             if (loss.status === 'Repaid') {
-                                const amount = (loss.amountKhr || 0) + ((loss.amountUsd || 0) * exchangeRate);
+                                const amount = calcAmountKhr(loss.amountKhr, loss.amountUsd, exchangeRate);
                                 stats[loss.shop].repaidLossesAllTime += amount;
                             }
                         });
@@ -3226,7 +3306,8 @@
             
             // --- ADDED: Missing DailyExpenseModal ---
             const DailyExpenseModal = ({ onClose }) => {
-                const { shops, businessCategories, userData, checkMonthLock } = useData();
+                const { businessCategories, userData, checkMonthLock } = useData();
+                const { availableShops } = useShopAccess();
                 const { showNotification } = useNotification();
                 const { addDoc, collection, Timestamp } = window.Firebase;
                 const [isSubmitting, setIsSubmitting] = useState(false);
@@ -3236,13 +3317,6 @@
                     isMounted.current = true;
                     return () => { isMounted.current = false; };
                 }, []);
-    
-                // Filter shops based on permission
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    if (userData.role === 'Admin' || userData.role === 'Management') return shops;
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
     
                 const [formData, setFormData] = useState({
                     date: getCambodiaISODate(),
@@ -3354,6 +3428,7 @@
     
             const DailyOperationExpenseTab = () => {
                 const { businessExpenses, shops, userData, checkMonthLock } = useData();
+                const { availableShops } = useShopAccess();
                 const { showNotification } = useNotification();
                 const { deleteDoc, doc } = window.Firebase;
     
@@ -3361,14 +3436,6 @@
                 const [searchTerm, setSearchTerm] = useState('');
                 const [filterMonth, setFilterMonth] = useState(new Date().toISOString().slice(0, 7)); // Default to current month YYYY-MM
                 const [filterShop, setFilterShop] = useState('');
-    
-                // Get available shops for dropdown based on permissions
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    return (userData.role === 'Admin' || userData.role === 'Management') 
-                        ? shops 
-                        : shops.filter(s => userData?.shopIds?.includes(s.id));
-                }, [shops, userData]);
     
                 // Filter expenses
                 const expenseList = useMemo(() => {
@@ -3386,11 +3453,7 @@
                             if (e.isVirtualFixed || e.isLockedFixed) return false;
     
                             // 2. Month Filter
-                            if (filterMonth) {
-                                const dateObj = e.date?.toDate ? e.date.toDate() : new Date(e.date);
-                                const monthStr = dateObj.toISOString().slice(0, 7); // YYYY-MM
-                                if (monthStr !== filterMonth) return false;
-                            }
+                            if (filterMonth && toMonthKey(e.date) !== filterMonth) return false;
     
                             // 3. Shop Filter (Dropdown)
                             if (filterShop && e.shop !== filterShop) return false;
@@ -3935,11 +3998,7 @@
                     }));
                 };
     
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    if (userData.role === 'Admin' || userData.role === 'Management') return shops;
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
+                const { availableShops } = useShopAccess();
     
                 useEffect(() => {
                     if (availableShops.length > 0 && !filters.shop) {
@@ -3970,12 +4029,7 @@
                 const caRefillAmount = useMemo(() => {
                     if ((filters.week !== '4' && filters.week !== 'Monthly') || !businessExpenses || !filters.shop || !filters.month) return 0; // <-- UPDATED to include Monthly
                     return businessExpenses
-                        .filter(e => {
-                            if (!e.date) return false;
-                            const dateObj = e.date.toDate ? e.date.toDate() : new Date(e.date);
-                            const monthStr = dateObj.toISOString().slice(0, 7);
-                            return (e.shop === filters.shop && monthStr === filters.month && e.category === 'Shop Monthly');
-                        })
+                        .filter(e => e.shop === filters.shop && toMonthKey(e.date) === filters.month && e.category === 'Shop Monthly')
                         .reduce((sum, e) => sum + (e.totalAmountKhr || e.amountKhr || 0), 0);
                 }, [businessExpenses, filters.shop, filters.month, filters.week]);
     
@@ -4006,8 +4060,8 @@
                     if (!cashDrops || !filters.shop || !dateRange.start) return { khr: 0, usd: 0, grossKhr: 0, bankKhr: 0, bankUsd: 0 };
                     const rawTotals = cashDrops.filter(cd => {
                         if (cd.shop !== filters.shop) return false;
-                        const cdDate = cd.createdAt?.toDate ? cd.createdAt.toDate() : new Date(cd.createdAt);
-                        return cdDate >= dateRange.start && cdDate <= dateRange.end;
+                        const cdDate = toDateSafe(cd.createdAt);
+                        return cdDate && cdDate >= dateRange.start && cdDate <= dateRange.end;
                     }).reduce((acc, cd) => {
                         acc.khr += (cd.cashKhr || 0);
                         acc.usd += (cd.cashUsd || 0);
@@ -4385,10 +4439,9 @@
     
                                                 <div className="max-h-40 overflow-y-auto pr-1 space-y-1 custom-scrollbar">
                                                     {weeklyCashPayments.list.map(po => {
-                                                        const rate = appSettings.exchangeRate || 4100;
                                                         const khr = po.amountKhr || 0;
                                                         const usd = po.amountUsd || 0;
-                                                        const total = khr + (usd * rate);
+                                                        const total = calcAmountKhr(khr, usd, appSettings.exchangeRate);
                                                         
                                                         return (
                                                             <div key={po.id} className="grid grid-cols-12 gap-1 text-[10px] text-slate-400 hover:bg-blue-500/10 p-1 rounded transition-colors items-center">
@@ -4970,7 +5023,7 @@
                     }
                     
                     setFormData(prev => {
-                        const nextItems = [...prev.promoItems, { ...currentPromoItem, id: Math.random().toString(36).substr(2, 9) }];
+                        const nextItems = [...prev.promoItems, { ...currentPromoItem, id: generateSafeId() }];
                         let totalQty = 0;
                         let totalBaseAmount = 0;
                         let details = [];
@@ -5276,9 +5329,7 @@
                         if (!r.promoEnabled) return false;
     
                         // Date/Month match
-                        const rDate = r.createdAt?.toDate ? r.createdAt.toDate() : new Date(r.createdAt);
-                        const rMonth = rDate.toISOString().slice(0, 7);
-                        if (filters.month && rMonth !== filters.month) return false;
+                        if (filters.month && toMonthKey(r.createdAt) !== filters.month) return false;
     
                         // Search query match
                         const searchLower = filters.search.toLowerCase();
@@ -5298,46 +5349,43 @@
     
                         return true;
                     }).sort((a, b) => {
-                        const tA = a.createdAt?.toDate ? a.createdAt.toDate().getTime() : 0;
-                        const tB = b.createdAt?.toDate ? b.createdAt.toDate().getTime() : 0;
+                        const tA = toDateSafe(a.createdAt)?.getTime() || 0;
+                        const tB = toDateSafe(b.createdAt)?.getTime() || 0;
                         return tB - tA; // Newest first
                     });
                 }, [reports, filters]);
     
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    if (userData.role === 'Admin' || userData.role === 'Management') return shops;
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
+                const { availableShops, canManage } = useShopAccess();
     
-                const handleExport = useCallback(() => {
-                    if (!window.XLSX) {
-                        showNotification("Excel library not loaded yet.", "error");
-                        return;
+                const handleExport = useCallback(async () => {
+                    try {
+                        const XLSX = await ensureXLSX();
+                        const ledgerExport = promoReports.map(r => {
+                            return {
+                                "Date & Time": formatInCambodiaDateAndTime(r.createdAt),
+                                "Staff": r.staff || 'N/A',
+                                "From Shop": r.shop,
+                                "To Shop": r.promoPayToShop,
+                                "QTY": r.promoQty || 1,
+                                "Base Amount": r.promoBaseAmount || 0,
+                                "Disc": r.promoDisc || '30%',
+                                "Total Payout": r.promoAmount || 0,
+                                "Total Cost": r.promoTotalCost !== undefined ? r.promoTotalCost : 'N/A',
+                                "Net Profit": r.promoNetProfit !== undefined ? r.promoNetProfit : 'N/A',
+                                "Detail": r.promoDetail || ''
+                            };
+                        });
+    
+                        const wb = XLSX.utils.book_new();
+                        const wsLedger = XLSX.utils.json_to_sheet(ledgerExport);
+                        XLSX.utils.book_append_sheet(wb, wsLedger, "Detailed Ledger");
+    
+                        XLSX.writeFile(wb, `Cross_Shop_Promotion_Report_${filters.month}.xlsx`);
+                        showNotification("Exported successfully!", "success");
+                    } catch (err) {
+                        console.error("Cross-Shop Promo export error:", err);
+                        showNotification("Failed to load Excel library.", "error");
                     }
-                    
-                    const ledgerExport = promoReports.map(r => {
-                        return {
-                            "Date & Time": formatInCambodiaDateAndTime(r.createdAt),
-                            "Staff": r.staff || 'N/A',
-                            "From Shop": r.shop,
-                            "To Shop": r.promoPayToShop,
-                            "QTY": r.promoQty || 1,
-                            "Base Amount": r.promoBaseAmount || 0,
-                            "Disc": r.promoDisc || '30%',
-                            "Total Payout": r.promoAmount || 0,
-                            "Total Cost": r.promoTotalCost !== undefined ? r.promoTotalCost : 'N/A',
-                            "Net Profit": r.promoNetProfit !== undefined ? r.promoNetProfit : 'N/A',
-                            "Detail": r.promoDetail || ''
-                        };
-                    });
-    
-                    const wb = window.XLSX.utils.book_new();
-                    const wsLedger = window.XLSX.utils.json_to_sheet(ledgerExport);
-                    window.XLSX.utils.book_append_sheet(wb, wsLedger, "Detailed Ledger");
-    
-                    window.XLSX.writeFile(wb, `Cross_Shop_Promotion_Report_${filters.month}.xlsx`);
-                    showNotification("Exported successfully!", "success");
                 }, [promoReports, filters.month, showNotification]);
     
                 const globalPromoTotal = useMemo(() => {
@@ -5463,11 +5511,6 @@
                         setDeletingPromo(null);
                     }
                 };
-    
-                const canManage = useMemo(() => {
-                    const role = userData?.role || '';
-                    return ['Admin', 'Management', 'Shop Manager'].includes(role);
-                }, [userData]);
     
                 return (
                     <div className="space-y-6 animate-in fade-in duration-300">
@@ -5612,7 +5655,8 @@
     
             // --- NEW COMPONENT: ComparisonReport ---
             const ComparisonReport = () => {
-                const { cashDrops, shops, userData } = useData();
+                const { cashDrops, shops } = useData();
+                const { availableShops } = useShopAccess();
                 const { showNotification } = useNotification();
     
                 // Default State: Compare Today (Period A) vs Yesterday (Period B)
@@ -5683,11 +5727,6 @@
                 const comparisonData = useMemo(() => {
                     if (!shops || !cashDrops) return [];
     
-                    // A. Filter Shops based on permission
-                    const availableShops = (userData?.role === 'Admin' || userData?.role === 'Management') 
-                        ? shops 
-                        : shops.filter(s => userData?.shopIds?.includes(s.id));
-    
                     // B. Get Time Ranges
                     const rangeA = getDateRange(filters.periodA, filters.customStartA, filters.customEndA);
                     const rangeB = getDateRange(filters.periodB, filters.customStartB, filters.customEndB);
@@ -5722,12 +5761,12 @@
                     // Sort by Variance Value (Biggest winners first)
                     return data.sort((a,b) => b.salesA - a.salesA);
     
-                }, [cashDrops, shops, userData, filters, getDateRange]);
+                }, [cashDrops, shops, availableShops, filters, getDateRange]);
     
                 // 3. Handlers
                 const handleFilterChange = (e) => setFilters(prev => ({ ...prev, [e.target.name]: e.target.value }));
     
-                const handleExport = () => {
+                const handleExport = async () => {
                      const dataToExport = comparisonData.map(row => ({
                         "Shop": row.shopName,
                         [`Period A (${filters.periodA})`]: row.salesA,
@@ -5735,8 +5774,9 @@
                         "Variance (Val)": row.varianceVal,
                         "Variance (%)": row.variancePct.toFixed(2) + '%'
                     }));
-                    exportToExcel(dataToExport, "Comparison_Report.xlsx", "Comparison");
-                    showNotification("Exported successfully!", "success");
+                    const success = await exportToExcel(dataToExport, "Comparison_Report.xlsx", "Comparison");
+                    if (success) showNotification("Exported successfully!", "success");
+                    else showNotification("Failed to load Excel library.", "error");
                 };
     
                 const grandTotals = useMemo(() => {
@@ -5851,15 +5891,10 @@
             // ==========================================
             const LossAndBreakageModal = ({ item, onClose }) => {
                 const { shops, staffList, userData } = useData();
+                const { availableShops } = useShopAccess();
                 const { showNotification } = useNotification();
                 const { addDoc, collection, doc, updateDoc, Timestamp } = window.Firebase;
                 const [isSubmitting, setIsSubmitting] = useState(false);
-    
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    if (userData.role === 'Admin' || userData.role === 'Management') return shops;
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
     
                 const [formData, setFormData] = useState({
                     date: getCambodiaISODate(),
@@ -5977,7 +6012,8 @@
             };
     
             const LossAndBreakageTab = () => {
-                const { lossAndRecovery, shops, userData, appSettings, checkMonthLock } = useData();
+                const { lossAndRecovery, userData, appSettings, checkMonthLock } = useData();
+                const { availableShops } = useShopAccess();
                 const { showNotification } = useNotification();
                 const { doc, deleteDoc, updateDoc, Timestamp } = window.Firebase;
     
@@ -5992,12 +6028,6 @@
                 // --- NEW: Search Term State ---
                 const [searchTerm, setSearchTerm] = useState('');
                 // ------------------------------
-    
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    if (userData.role === 'Admin' || userData.role === 'Management') return shops;
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
     
                 const filteredData = useMemo(() => {
                     if (!lossAndRecovery) return [];
@@ -6027,28 +6057,20 @@
     
                 const totalPendingKhr = useMemo(() => {
                     return filteredData.filter(i => i.status === 'Pending').reduce((sum, i) => {
-                        const khr = i.amountKhr || 0;
-                        const usd = i.amountUsd || 0;
-                        return sum + khr + (usd * (appSettings.exchangeRate || 4100));
+                        return sum + calcAmountKhr(i.amountKhr, i.amountUsd, appSettings.exchangeRate);
                     }, 0);
                 }, [filteredData, appSettings.exchangeRate]);
     
                 // --- NEW: Calculate Total Repaid ---
                 const totalRepaidKhr = useMemo(() => {
                     return filteredData.filter(i => i.status === 'Repaid').reduce((sum, i) => {
-                        const khr = i.amountKhr || 0;
-                        const usd = i.amountUsd || 0;
-                        return sum + khr + (usd * (appSettings.exchangeRate || 4100));
+                        return sum + calcAmountKhr(i.amountKhr, i.amountUsd, appSettings.exchangeRate);
                     }, 0);
                 }, [filteredData, appSettings.exchangeRate]);
                 // -----------------------------------
     
                 // --- RESTORED: Missing Handlers ---
-                const handleExport = useCallback(() => {
-                    if (!window.XLSX) {
-                        showNotification("Excel library not loaded yet.", "error");
-                        return;
-                    }
+                const handleExport = useCallback(async () => {
                     const dataToExport = filteredData.map(item => ({
                         "Date": formatInCambodiaDateOnly(item.date),
                         "Shop": item.shop,
@@ -6061,8 +6083,9 @@
                         "Reported By": item.createdByName || 'Unknown',
                         "Note": item.note || ''
                     }));
-                    exportToExcel(dataToExport, `Loss_And_Breakage_Report_${new Date().toISOString().split('T')[0]}.xlsx`, "Loss & Breakage");
-                    showNotification("Exported successfully!", "success");
+                    const success = await exportToExcel(dataToExport, `Loss_And_Breakage_Report_${new Date().toISOString().split('T')[0]}.xlsx`, "Loss & Breakage");
+                    if (success) showNotification("Exported successfully!", "success");
+                    else showNotification("Failed to load Excel library.", "error");
                 }, [filteredData, showNotification]);
     
                 const handleDelete = async () => {
@@ -6410,7 +6433,7 @@
                     }
                     
                     setFormData(prev => {
-                        const nextItems = [...prev.promoItems, { ...currentPromoItem, id: Math.random().toString(36).substr(2, 9) }];
+                        const nextItems = [...prev.promoItems, { ...currentPromoItem, id: generateSafeId() }];
                         let totalQty = 0;
                         let totalBaseAmount = 0;
                         let details = [];
@@ -6624,12 +6647,7 @@
                     setLastSubmittedData(null);
                 }, [getInitialState]);
     
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    return (userData.role === 'Admin' || userData.role === 'Management') 
-                        ? shops 
-                        : shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
+                const { availableShops } = useShopAccess();
                 
                 const SubmitConfirmationModalKhmer = ({ onConfirm, onClose, isSubmitting }) => (
                     <Modal title="បញ្ជាក់ការបញ្ជូនរបាយការណ៍" onClose={onClose} size="sm">
@@ -7265,13 +7283,8 @@
                 };
                 // --------------------------------
     
-                // --- UPDATED: Added safety check ?. for shopIds ---
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    return (userData.role === 'Admin' || userData.role === 'Management') 
-                        ? shops 
-                        : shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
+                // --- Phase 2B: Centralized Shop Access ---
+                const { availableShops } = useShopAccess();
     
                 // --- NEW: Calculate Today's Sales per Shop for Summary Cards ---
                 const todayShopSales = useMemo(() => {
@@ -7577,7 +7590,7 @@
                     }, { cashUsd: 0, cashKhr: 0, bankUsd: 0, bankKhr: 0, cashExchange: 0, netSale: 0 })
                 }, [filteredAndAggregatedData]);
                 
-                const handleExport = useCallback(() => {
+                const handleExport = useCallback(async () => {
                     if (!filteredAndAggregatedData?.data) return;
                     const dataToExport = filteredAndAggregatedData.data.map(row => 
                         (filteredAndAggregatedData.type === 'detailed') ? {
@@ -7589,8 +7602,9 @@
                             'Cash USD': row.cashUsd, 'Cash KHR': row.cashKhr, 'Bank USD': row.bankUsd, 'Bank KHR': row.bankKhr
                         }
                     );
-                    const success = exportToExcel(dataToExport, `Cash_Drop_Report_${new Date().toISOString().split('T')[0]}.xlsx`);
-                    if(success) showNotification("Exported successfully!", "success");
+                    const success = await exportToExcel(dataToExport, `Cash_Drop_Report_${new Date().toISOString().split('T')[0]}.xlsx`);
+                    if (success) showNotification("Exported successfully!", "success");
+                    else showNotification("Failed to load Excel library.", "error");
     
                 }, [filteredAndAggregatedData, filters.dueTime, showNotification]);
                 
@@ -7957,22 +7971,7 @@
                 </Modal>
             );
             
-            const CustomDateRangeModal = ({ isOpen, onClose, onApply }) => {
-                const [dates, setDates] = useState({ startDate: '', endDate: '' });
-                const handleApply = () => { onApply(dates); onClose(); };
-                return (
-                    <Modal isOpen={isOpen} onClose={onClose} title="Select Custom Date Range">
-                        <div className="space-y-4">
-                            <FormInput label="Start Date" type="date" value={dates.startDate} onChange={e => setDates(d => ({...d, startDate: e.target.value}))} />
-                            <FormInput label="End Date" type="date" value={dates.endDate} onChange={e => setDates(d => ({...d, endDate: e.target.value}))} />
-                        </div>
-                        <div className="bg-slate-900/50 px-6 py-3 flex justify-end items-center gap-3 rounded-b-lg">
-                            <Button onClick={onClose} variant="secondary">Cancel</Button>
-                            <Button onClick={handleApply}>Apply</Button>
-                        </div>
-                    </Modal>
-                );
-            };
+            // Phase 1D: Removed unused CustomDateRangeModal component
             // --- END: Cash Drop Report Page ---
     
             // --- START: Purchase Order Page ---
@@ -8053,7 +8052,7 @@
                     return Object.values(filteredTransfers.reduce((acc, transfer) => {
                         const key = `${transfer.toShop}-${transfer.fromShop}`;
                         if (!acc[key]) { acc[key] = { payee: transfer.toShop, receiver: transfer.fromShop, totalAmount: 0 }; }
-                        acc[key].totalAmount += (transfer.amountKhr || 0) + ((transfer.amountUsd || 0) * data.exchangeRate);
+                        acc[key].totalAmount += calcAmountKhr(transfer.amountKhr, transfer.amountUsd, data.exchangeRate);
                         return acc;
                     }, {}));
                 }, [data, payeeFilter, receiverFilter, searchTerm]);
@@ -8062,11 +8061,12 @@
                     return iitPaymentData.reduce((sum, item) => sum + item.totalAmount, 0);
                 }, [iitPaymentData]);
                 
-                const handleExport = useCallback(() => {
+                const handleExport = useCallback(async () => {
                     const dataToExport = iitPaymentData.map((item, index) => ({ "No.": index + 1, "Source Shop": item.receiver, "Des. Shop": item.payee, "Total Amount (៛)": item.totalAmount }));
                     dataToExport.push({ "No.": "", "Source Shop": "Sub-Total", "Des. Shop": "", "Total Amount (៛)": subtotal });
-                    exportToExcel(dataToExport, "IIT_Payment_Report.xlsx", "IIT Payments");
-                    showNotification("IIT Payment Report exported!", "success");
+                    const success = await exportToExcel(dataToExport, "IIT_Payment_Report.xlsx", "IIT Payments");
+                    if (success) showNotification("IIT Payment Report exported!", "success");
+                    else showNotification("Failed to load Excel library.", "error");
                 }, [iitPaymentData, subtotal, showNotification]);
     
                 const dateRangeText = { 'this_month': 'This Month', 'last_month': 'Last Month', 'this_year': 'This Year', 'by_month': `Month: ${filters.month}` }[filters.dateRangeType];
@@ -8186,23 +8186,25 @@
                  useEffect(() => {
                     isMounted.current = true;
                     return () => { isMounted.current = false; };
-                }, []);
-                
-                const handleFilterChange = (e) => {
-                    const { name, value } = e.target;
-                    setFilters(prev => ({...prev, [name]: value}));
-                };
-    
-                const handleDownloadImage = useCallback(async () => {
+                 }, []);
+
+                 useEffect(() => {
+                    if (initialTab) setActiveTab(initialTab);
+                 }, [initialTab]);
+
+                 const handleFilterChange = (e) => setFilters(prev => ({ ...prev, [e.target.name]: e.target.value }));
+
+                 const handleDownloadImage = useCallback(async () => {
                     if (!printRef.current || !isMounted.current) return;
                     setIsCapturing(true);
                     setTimeout(async () => {
                         try {
-                            const canvas = await html2canvas(printRef.current, { useCORS: true, scale: 2, backgroundColor: '#0f172a' });
+                            const h2c = await ensureHtml2Canvas();
+                            const canvas = await h2c(printRef.current, { useCORS: true, scale: 2, backgroundColor: '#0f172a' });
                             const image = canvas.toDataURL("image/png", 1.0);
                             const link = document.createElement('a');
                             link.href = image;
-                            link.download = `iit-payment-report-${filters.dateRangeType}-${filters.month}.png`;
+                            link.download = `iit-payment-report-${filters.month}.png`;
                             document.body.appendChild(link);
                             link.click();
                             document.body.removeChild(link);
@@ -8211,100 +8213,53 @@
                             console.error("Image capture error:", error);
                             showNotification("Failed to download image.", "error");
                         } finally {
-                            if(isMounted.current) setIsCapturing(false);
+                            if (isMounted.current) setIsCapturing(false);
                         }
                     }, 100);
-                }, [filters, showNotification]);
-    
-                return (
-                     <div className="space-y-6">
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-slate-800/60 p-4 rounded-2xl border border-slate-700 shadow-lg">
-                            <FormSelect 
-                                label="PO Menu" 
-                                labelIcon="ShoppingCart"
-                                name="poMenu" 
-                                value={['pos', 'loss_breakage'].includes(activeTab) ? activeTab : ''} 
-                                onChange={(e) => e.target.value && setActiveTab(e.target.value)} 
-                                options={[
-                                    {value: '', label: '-- Select Action --'},
-                                    {value: 'pos', label: 'Purchase Orders'},
-                                    {value: 'loss_breakage', label: 'Loss & Breakage'}
-                                ]} 
-                            />
-                            <FormSelect 
-                                label="Transfer Menu" 
-                                labelIcon="ArrowRightLeft"
-                                name="transferMenu" 
-                                value={['internal_transfer', 'iit_payment'].includes(activeTab) ? activeTab : ''} 
-                                onChange={(e) => e.target.value && setActiveTab(e.target.value)} 
-                                options={[
-                                    {value: '', label: '-- Select Transfer --'},
-                                    {value: 'internal_transfer', label: 'Internal Transfer'},
-                                    {value: 'iit_payment', label: 'IIT Payment Report'}
-                                ]} 
-                            />
-                            <FormSelect 
-                                label="Vendor Menu" 
-                                labelIcon="Truck"
-                                name="vendorMenu" 
-                                value={['vendor_tracking', 'vendors'].includes(activeTab) ? activeTab : ''} 
-                                onChange={(e) => e.target.value && setActiveTab(e.target.value)} 
-                                options={[
-                                    {value: '', label: '-- Select Vendor Action --'},
-                                    {value: 'vendor_tracking', label: 'Vendor Tracking'},
-                                    {value: 'vendors', label: 'Vendors'}
-                                ]} 
-                            />
+                 }, [filters.month, showNotification]);
+
+                 return (
+                    <div className="space-y-6">
+                        <div className="border-b border-slate-700 flex space-x-1 sm:space-x-2 overflow-x-auto">
+                            <TabButton tabName="pos" label="Purchase Orders" icon="ShoppingCart" isActive={activeTab === 'pos'} onClick={setActiveTab} />
+                            <TabButton tabName="internal_transfer" label="Internal Transfers" icon="ArrowRightLeft" isActive={activeTab === 'internal_transfer'} onClick={setActiveTab} />
+                            <TabButton tabName="iit_payment" label="IIT Payment" icon="FileText" isActive={activeTab === 'iit_payment'} onClick={setActiveTab} />
+                            <TabButton tabName="vendor_tracking" label="Vendor Tracking" icon="BarChart3" isActive={activeTab === 'vendor_tracking'} onClick={setActiveTab} />
+                            <TabButton tabName="vendors" label="Vendors" icon="Truck" isActive={activeTab === 'vendors'} onClick={setActiveTab} />
+                            <TabButton tabName="loss_breakage" label="Loss & Breakage" icon="XCircle" isActive={activeTab === 'loss_breakage'} onClick={setActiveTab} />
                         </div>
-                        <div className="mt-4">
-                            <div className={activeTab === 'pos' ? '' : 'hidden'}><PurchaseOrdersTab /></div>
-                            <div className={activeTab === 'internal_transfer' ? '' : 'hidden'}><InternalTransferTab /></div>
-                            <div className={activeTab === 'loss_breakage' ? '' : 'hidden'}><LossAndBreakageTab /></div>
-                            <div className={activeTab === 'vendor_tracking' ? '' : 'hidden'}><VendorTrackingTab /></div>
-                            <div className={activeTab === 'vendors' ? '' : 'hidden'}><ManageVendorsSection /></div>
-                            
-                            {activeTab === 'iit_payment' && (
-                                <div className="space-y-4">
-                                    <div className="flex justify-end">
-                                         <Button onClick={handleDownloadImage} disabled={isCapturing} variant="secondary" icon={isCapturing ? 'LoaderCircle' : 'Download'}>
-                                            {isCapturing ? 'Capturing...' : 'Download Image'}
-                                        </Button>
-                                    </div>
-                                    <div ref={printRef} className="bg-slate-900 p-4 rounded-lg">
-                                        <IitPaymentTab filters={filters} onFilterChange={handleFilterChange} isCapturing={isCapturing} />
-                                    </div>
-                                </div>
-                            )}
+
+                        <div className={activeTab === 'pos' ? '' : 'hidden'}><PurchaseOrdersTab /></div>
+                        <div className={activeTab === 'internal_transfer' ? '' : 'hidden'}><InternalTransferTab /></div>
+                        <div className={activeTab === 'iit_payment' ? '' : 'hidden'}>
+                            <div className="flex justify-end mb-4">
+                                <Button onClick={handleDownloadImage} disabled={isCapturing} variant="secondary" icon={isCapturing ? 'LoaderCircle' : 'Download'}>
+                                    {isCapturing ? 'Capturing...' : 'Download Image'}
+                                </Button>
+                            </div>
+                            <div ref={printRef} className="bg-slate-900 p-2 rounded-lg">
+                                <IitPaymentTab filters={filters} onFilterChange={handleFilterChange} isCapturing={isCapturing} />
+                            </div>
                         </div>
+                        <div className={activeTab === 'vendor_tracking' ? '' : 'hidden'}><VendorTrackingTab /></div>
+                        <div className={activeTab === 'vendors' ? '' : 'hidden'}><ManageVendorsSection /></div>
+                        <div className={activeTab === 'loss_breakage' ? '' : 'hidden'}><LossAndBreakageTab /></div>
                     </div>
-                );
+                 );
             };
-            
+
             const PurchaseOrderModal = ({ po, onClose }) => {
-                const { 
-                    shops, vendors, staffList, userData, checkMonthLock, appSettings,
-                    cashDrops, purchaseOrders, internalTransfers, lossAndRecovery, gcaHistory, saleMarginHistory 
-                } = useData();
+                const { shops, vendors, staffList, userData, appSettings, checkMonthLock, cashDrops, purchaseOrders, internalTransfers, lossAndRecovery, gcaHistory, saleMarginHistory } = useData();
+                const { availableShops, isStaff, canManage: canDirectlySubmit } = useShopAccess();
                 const { showNotification } = useNotification();
-                const { doc, addDoc, updateDoc, collection, Timestamp } = window.Firebase;
+                const { addDoc, collection, doc, updateDoc, Timestamp } = window.Firebase;
                 const [isSubmitting, setIsSubmitting] = useState(false);
                 const isMounted = useRef(true);
-    
+
                 useEffect(() => {
                     isMounted.current = true;
                     return () => { isMounted.current = false; };
                 }, []);
-    
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    if (userData.role === 'Admin' || userData.role === 'Management') return shops;
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
-
-                // --- NEW: Role checks ---
-                const userRole = userData?.role ? String(userData.role).trim() : '';
-                const isStaff = userRole === 'Staff';
-                const canDirectlySubmit = ['Admin', 'Management', 'Shop Manager'].includes(userRole);
                 
                 const [formData, setFormData] = useState({
                     poDate: getCambodiaISODate(),
@@ -8393,10 +8348,7 @@
                     const defaultMargin = sObj.saleMargin || 0;
                     const rate = appSettings.exchangeRate || 4100;
     
-                    const marginMap = new Map();
-                    if (saleMarginHistory) {
-                        saleMarginHistory.forEach(h => marginMap.set(`${h.shop}|${h.month}`, h.margin));
-                    }
+                    const marginMap = buildMarginMap(saleMarginHistory);
     
                     // 1. Sales Contribution & Promo Received
                     let salesContribution = 0;
@@ -8404,9 +8356,7 @@
                     let promoPaid = 0;
                     if (cashDrops) {
                         cashDrops.filter(cd => cd.shop === sObj.name).forEach(cd => {
-                            const d = cd.createdAt?.toDate ? cd.createdAt.toDate() : new Date(cd.createdAt);
-                            const monthKey = d.toISOString().slice(0, 7);
-                            const effectiveMargin = cd.customMarginEnabled ? cd.customMargin : (marginMap.has(`${sObj.name}|${monthKey}`) ? marginMap.get(`${sObj.name}|${monthKey}`) : defaultMargin);
+                            const effectiveMargin = resolveEffectiveMargin(cd, sObj.name, defaultMargin, marginMap);
                             salesContribution += (cd.grandTotalKhr || 0) * (1 - (effectiveMargin / 100));
                             
                             if (cd.promoEnabled) {
@@ -8424,7 +8374,7 @@
                     if (purchaseOrders) {
                         // --- FIX 2: Exclude the currently editing PO so we don't double-deduct it in the UI ---
                         purchaseOrders.filter(poItem => poItem.shop === sObj.name && poItem.id !== po?.id).forEach(poItem => {
-                            poTotal += (poItem.amountKhr || 0) + ((poItem.amountUsd || 0) * rate);
+                            poTotal += calcAmountKhr(poItem.amountKhr, poItem.amountUsd, rate);
                         });
                     }
     
@@ -8434,10 +8384,10 @@
                     if (internalTransfers) {
                         // --- FIX 1: Enforce 'Confirmed' status to match Dashboard accounting ---
                         internalTransfers.filter(it => it.toShop === sObj.name && it.status === 'Confirmed').forEach(it => {
-                            transIn += (it.amountKhr || 0) + ((it.amountUsd || 0) * rate);
+                            transIn += calcAmountKhr(it.amountKhr, it.amountUsd, rate);
                         });
                         internalTransfers.filter(it => it.fromShop === sObj.name && it.status === 'Confirmed').forEach(it => {
-                            transOut += (it.amountKhr || 0) + ((it.amountUsd || 0) * rate);
+                            transOut += calcAmountKhr(it.amountKhr, it.amountUsd, rate);
                         });
                     }
     
@@ -8445,7 +8395,7 @@
                     let repaidLosses = 0;
                     if (lossAndRecovery) {
                         lossAndRecovery.filter(l => l.shop === sObj.name && l.status === 'Repaid').forEach(l => {
-                            repaidLosses += (l.amountKhr || 0) + ((l.amountUsd || 0) * rate);
+                            repaidLosses += calcAmountKhr(l.amountKhr, l.amountUsd, rate);
                         });
                     }
     
@@ -8463,7 +8413,7 @@
                 const subTotalPOs = useMemo(() => {
                     const khr = parseFormattedNumber(formData.amountKhr);
                     const usd = parseFormattedNumber(formData.amountUsd);
-                    return khr + (usd * (appSettings.exchangeRate || 4100));
+                    return calcAmountKhr(khr, usd, appSettings.exchangeRate);
                 }, [formData, appSettings]);
     
                 const handleSubmit = async (e) => {
@@ -8680,10 +8630,7 @@
                     const exchangeRate = appSettings.exchangeRate || 4100;
     
                     const runningGCA = {};
-                    const marginMap = new Map();
-                    if (saleMarginHistory) {
-                        saleMarginHistory.forEach(h => marginMap.set(`${h.shop}|${h.month}`, h.margin));
-                    }
+                    const marginMap = buildMarginMap(saleMarginHistory);
     
                     shops.forEach(s => {
                         runningGCA[s.name] = s.gca || 0; 
@@ -8693,9 +8640,9 @@
     
                     if (cashDrops) {
                         cashDrops.forEach(cd => {
-                            const d = cd.createdAt?.toDate ? cd.createdAt.toDate() : new Date(cd.createdAt);
-                            const monthKey = d.toISOString().slice(0, 7);
-                            const effectiveMargin = cd.customMarginEnabled ? cd.customMargin : (marginMap.has(`${cd.shop}|${monthKey}`) ? marginMap.get(`${cd.shop}|${monthKey}`) : (shops.find(s=>s.name===cd.shop)?.saleMargin || 0));
+                            const d = toDateSafe(cd.createdAt);
+                            if (!d) return;
+                            const effectiveMargin = resolveEffectiveMargin(cd, cd.shop, shops.find(s => s.name === cd.shop)?.saleMargin || 0, marginMap);
                             const amount = (cd.grandTotalKhr || 0) * (1 - (effectiveMargin / 100));
                             events.push({ time: d.getTime(), type: 'sale', shop: cd.shop, amount });
     
@@ -8710,8 +8657,9 @@
     
                     if (purchaseOrders) {
                         purchaseOrders.forEach(po => {
-                            const d = po.date?.toDate ? po.date.toDate() : new Date(po.date);
-                            const amount = (po.amountKhr || 0) + ((po.amountUsd || 0) * exchangeRate);
+                            const d = toDateSafe(po.date);
+                            if (!d) return;
+                            const amount = calcAmountKhr(po.amountKhr, po.amountUsd, exchangeRate);
                             events.push({ time: d.getTime(), type: 'po', shop: po.shop, amount, poId: po.id });
                         });
                     }
@@ -8720,8 +8668,9 @@
                         internalTransfers.forEach(t => {
                             const status = t.status || 'Confirmed';
                             if (status !== 'Confirmed') return; // <-- FIX: Ignore Pending transfers in PO GCA Chronology
-                            const d = t.date?.toDate ? t.date.toDate() : new Date(t.date);
-                            const amount = (t.amountKhr || 0) + ((t.amountUsd || 0) * exchangeRate);
+                            const d = toDateSafe(t.date);
+                            if (!d) return;
+                            const amount = calcAmountKhr(t.amountKhr, t.amountUsd, exchangeRate);
                             events.push({ time: d.getTime(), type: 'transOut', shop: t.fromShop, amount });
                             events.push({ time: d.getTime(), type: 'transIn', shop: t.toShop, amount });
                         });
@@ -8730,8 +8679,8 @@
                     if (lossAndRecovery) {
                         lossAndRecovery.forEach(loss => {
                             if (loss.status === 'Repaid') {
-                                const d = loss.repaidAt?.toDate ? loss.repaidAt.toDate() : new Date();
-                                const amount = (loss.amountKhr || 0) + ((loss.amountUsd || 0) * exchangeRate);
+                                const d = toDateSafe(loss.repaidAt) || new Date();
+                                const amount = calcAmountKhr(loss.amountKhr, loss.amountUsd, exchangeRate);
                                 events.push({ time: d.getTime(), type: 'repaidLoss', shop: loss.shop, amount });
                             }
                         });
@@ -8739,7 +8688,8 @@
     
                     if (gcaHistory) {
                         gcaHistory.forEach(adj => {
-                            const d = adj.adjustedAt?.toDate ? adj.adjustedAt.toDate() : new Date(adj.adjustedAt);
+                            const d = toDateSafe(adj.adjustedAt);
+                            if (!d) return;
                             events.push({ time: d.getTime(), type: 'adjustment', shop: adj.shopName, amount: adj.adjustmentAmount || 0 });
                         });
                     }
@@ -8775,12 +8725,9 @@
                 }, [shops, cashDrops, purchaseOrders, internalTransfers, saleMarginHistory, lossAndRecovery, gcaHistory, appSettings.exchangeRate]);
                 // -----------------------------------------------------------
     
-                // --- UPDATED: Robust Role Check ---
-                const normalizedRole = useMemo(() => userData?.role ? userData.role.trim() : '', [userData]);
-                const isAdmin = normalizedRole === 'Admin';
-                const isShopManager = normalizedRole === 'Shop Manager';
-                const canVerifyRequests = ['Admin', 'Management', 'Shop Manager'].includes(normalizedRole);
-                // ----------------------------------
+                // --- Phase 2B: Centralized Shop Access (Admin-only all shops rule preserved) ---
+                const { isAdmin, isShopManager, canManage: canVerifyRequests, availableShops } = useShopAccess({ adminOnlyAllShops: true });
+                // -------------------------------------------------------------------------------
     
                 const [filters, setFilters] = useState({ 
                     shop: '', 
@@ -8802,28 +8749,17 @@
                     return () => { isMounted.current = false; };
                 }, []);
                 
-                // --- NEW: Copy Handler ---
-                const handleCopy = (value, label) => {
-                    const text = String(value || 0); // Convert to string, ensure no nulls
-                    const textArea = document.createElement("textarea");
-                    textArea.value = text;
-                    document.body.appendChild(textArea);
-                    textArea.select();
-                    try {
-                        document.execCommand('copy');
+                // --- Phase 2A-4: Unified Copy Handler (preserves "0" values) ---
+                const handleCopy = async (value, label) => {
+                    const text = String(value || 0);
+                    const copied = await copyTextToClipboard(text);
+                    if (copied) {
                         showNotification(`Copied ${label}: ${text}`, "success");
-                    } catch (err) {
+                    } else {
                         showNotification("Failed to copy.", "error");
                     }
-                    document.body.removeChild(textArea);
                 };
-                // -------------------------
-    
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    if (isAdmin) return shops; 
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData, isAdmin]);
+                // ---------------------------------------------------------------
     
                 const totalGCABalance = useMemo(() => {
                     if (!currentGCAByShop) return 0;
@@ -8892,7 +8828,7 @@
                 const stats = useMemo(() => {
                     const rate = appSettings.exchangeRate || 4100;
                     return baseFilteredPOs.reduce((acc, po) => {
-                        const total = (po.amountKhr || 0) + ((po.amountUsd || 0) * rate);
+                        const total = calcAmountKhr(po.amountKhr, po.amountUsd, rate);
                         acc.totalPurchase += total;
                         if (po.status === 'Unpaid') {
                             acc.totalUnpaidKhr += (po.amountKhr || 0);
@@ -8932,7 +8868,7 @@
                         const usd = po.amountUsd || 0;
                         acc.khr += khr;
                         acc.usd += usd;
-                        acc.subTotal += khr + (usd * exchangeRate);
+                        acc.subTotal += calcAmountKhr(khr, usd, exchangeRate);
                         return acc;
                     }, { khr: 0, usd: 0, subTotal: 0 });
                 }, [filteredPOs, appSettings.exchangeRate]);
@@ -9000,24 +8936,28 @@
                 };
                 // ---------------------------------
     
-                const handleExport = useCallback(() => {
-                   // ... existing export logic ...
-                   if (!window.XLSX) { showNotification("Excel library not loaded yet.", "error"); return; }
-                    const exchangeRate = appSettings.exchangeRate || 4100;
-                    const dataToExport = filteredPOs.map(po => {
-                        const subTotal = (po.amountKhr || 0) + ((po.amountUsd || 0) * exchangeRate);
-                        const vendorDetails = vendors.find(v => v.name === po.vendor);
-                        const bankInfo = vendorDetails ? `${vendorDetails.bankName || ''} KHR:${vendorDetails.accNoKhr || '-'} USD:${vendorDetails.accNoUsd || '-'}` : '';
-                        return {
-                            "PO Date": formatInCambodiaDateAndTime(po.date), "PO N": po.poNumber || '', "Shop": po.shop, "Vendor": po.vendor, "Vendor Bank": bankInfo, "Order By": po.orderBy,
-                            "Amount KHR": po.amountKhr || 0, "Amount USD": po.amountUsd || 0, "Sub-Total (៛)": subTotal,
-                            "Status": po.status, "Paid At": po.paidAt ? formatInCambodiaTime(po.paidAt) : 'N/A', "Note": po.note || ''
-                        }
-                    });
-                    const ws = window.XLSX.utils.json_to_sheet(dataToExport);
-                    const wb = window.XLSX.utils.book_new();
-                    window.XLSX.utils.book_append_sheet(wb, ws, "PurchaseOrders");
-                    window.XLSX.writeFile(wb, "PurchaseOrder_History.xlsx");
+                const handleExport = useCallback(async () => {
+                    try {
+                        const XLSX = await ensureXLSX();
+                        const exchangeRate = appSettings.exchangeRate || 4100;
+                        const dataToExport = filteredPOs.map(po => {
+                            const subTotal = calcAmountKhr(po.amountKhr, po.amountUsd, exchangeRate);
+                            const vendorDetails = vendors.find(v => v.name === po.vendor);
+                            const bankInfo = vendorDetails ? `${vendorDetails.bankName || ''} KHR:${vendorDetails.accNoKhr || '-'} USD:${vendorDetails.accNoUsd || '-'}` : '';
+                            return {
+                                "PO Date": formatInCambodiaDateAndTime(po.date), "PO N": po.poNumber || '', "Shop": po.shop, "Vendor": po.vendor, "Vendor Bank": bankInfo, "Order By": po.orderBy,
+                                "Amount KHR": po.amountKhr || 0, "Amount USD": po.amountUsd || 0, "Sub-Total (៛)": subTotal,
+                                "Status": po.status, "Paid At": po.paidAt ? formatInCambodiaTime(po.paidAt) : 'N/A', "Note": po.note || ''
+                            };
+                        });
+                        const ws = XLSX.utils.json_to_sheet(dataToExport);
+                        const wb = XLSX.utils.book_new();
+                        XLSX.utils.book_append_sheet(wb, ws, "PurchaseOrders");
+                        XLSX.writeFile(wb, "PurchaseOrder_History.xlsx");
+                    } catch (err) {
+                        console.error("PO export error:", err);
+                        showNotification("Failed to load Excel library.", "error");
+                    }
                 }, [showNotification, filteredPOs, appSettings.exchangeRate, vendors]);
                 
                 return (
@@ -9217,7 +9157,7 @@
                                 </thead>
                                 <tbody className="divide-y divide-slate-700">
                                     {paginatedPOs.map(po => {
-                                        const subTotal = (po.amountKhr || 0) + ((po.amountUsd || 0) * (appSettings.exchangeRate || 4100));
+                                        const subTotal = calcAmountKhr(po.amountKhr, po.amountUsd, appSettings.exchangeRate);
                                         return (
                                         <tr key={po.id} className={`hover:bg-slate-700/50 ${po.status === 'Unpaid' ? 'bg-red-900/30' : ''}`}>
                                             <td className="p-3 whitespace-nowrap">
@@ -9363,7 +9303,7 @@
                         {/* --- MOBILE VIEW (Cards) --- */}
                         <div className="md:hidden space-y-4">
                             {paginatedPOs.map(po => {
-                                const subTotal = (po.amountKhr || 0) + ((po.amountUsd || 0) * (appSettings.exchangeRate || 4100));
+                                const subTotal = calcAmountKhr(po.amountKhr, po.amountUsd, appSettings.exchangeRate);
                                 const isUnpaid = po.status === 'Unpaid';
                                 const isPending = po.status === 'Pending Verification';
                                 
@@ -9649,7 +9589,7 @@
                 const subTotal = useMemo(() => {
                      const khr = parseFormattedNumber(formData.amountKhr);
                      const usd = parseFormattedNumber(formData.amountUsd);
-                     return khr + (usd * (appSettings.exchangeRate || 4100));
+                     return calcAmountKhr(khr, usd, appSettings.exchangeRate);
                 }, [formData, appSettings]);
     
                 return (
@@ -9777,20 +9717,11 @@
                 const [rowsPerPage, setRowsPerPage] = useState(15);
                 const [viewingNote, setViewingNote] = useState(null);
     
-                // ... existing useMemos (normalizedRole, availableShops, filteredTransfers, etc.) ...
-                const normalizedRole = useMemo(() => userData?.role ? userData.role.trim() : '', [userData]);
-                const isAdmin = normalizedRole === 'Admin';
-                const isShopManager = normalizedRole === 'Shop Manager';
-                const isManagement = normalizedRole === 'Management';
-                // ----------------------------------
+                // --- Phase 2B: Centralized Shop Access (Admin-only all shops rule preserved) ---
+                const { isAdmin, isShopManager, isManagement, availableShops } = useShopAccess({ adminOnlyAllShops: true });
+                // -------------------------------------------------------------------------------
     
                 const handleFilterChange = (e) => setFilters(prev => ({...prev, [e.target.name]: e.target.value}));
-    
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    if (isAdmin) return shops;
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData, isAdmin]);
     
                 const filteredTransfers = useMemo(() => {
                      let startDate = null;
@@ -9842,15 +9773,15 @@
                     return filteredTransfers.reduce((acc, t) => {
                         acc.khr += t.amountKhr || 0;
                         acc.usd += t.amountUsd || 0;
-                        acc.subTotal += (t.amountKhr || 0) + ((t.amountUsd || 0) * exchangeRate);
+                        acc.subTotal += calcAmountKhr(t.amountKhr, t.amountUsd, exchangeRate);
                         return acc;
                     }, { khr: 0, usd: 0, subTotal: 0 });
                 }, [filteredTransfers, appSettings.exchangeRate]);
                 
-                const handleExport = useCallback(() => {
-                     const exchangeRate = appSettings.exchangeRate || 4100;
+                const handleExport = useCallback(async () => {
+                    const exchangeRate = appSettings.exchangeRate || 4100;
                     const dataToExport = filteredTransfers.map(t => {
-                        const subTotal = (t.amountKhr || 0) + ((t.amountUsd || 0) * exchangeRate);
+                        const subTotal = calcAmountKhr(t.amountKhr, t.amountUsd, exchangeRate);
                         return { 
                             "Date": formatInCambodiaDateOnly(t.date), 
                             "PO No.": t.poNumber || '',
@@ -9864,8 +9795,9 @@
                             "Note": t.note || '' 
                         };
                     });
-                    exportToExcel(dataToExport, "Internal_Transfers.xlsx", "Transfers");
-                    showNotification("Exported successfully!", "success");
+                    const success = await exportToExcel(dataToExport, "Internal_Transfers.xlsx", "Transfers");
+                    if (success) showNotification("Exported successfully!", "success");
+                    else showNotification("Failed to load Excel library.", "error");
                 }, [filteredTransfers, appSettings.exchangeRate, showNotification]);
     
                 const canEditDelete = isAdmin || isShopManager;
@@ -10008,7 +9940,7 @@
                                 </thead>
                                 <tbody className="divide-y divide-slate-700">
                                     {paginatedTransfers.map(t => {
-                                        const subTotal = (t.amountKhr || 0) + ((t.amountUsd || 0) * (appSettings.exchangeRate || 4100));
+                                        const subTotal = calcAmountKhr(t.amountKhr, t.amountUsd, appSettings.exchangeRate);
                                         const userShopNames = availableShops.map(s => s.name);
                                         const statusVal = t.status || 'Confirmed';
                                         const canConfirm = (isAdmin || isManagement || userShopNames.includes(t.toShop)) && statusVal !== 'Confirmed';
@@ -10165,7 +10097,7 @@
                             acc[vendorName] = { name: vendorName, totalAmountKhr: 0, totalPaidKhr: 0, poCount: 0 };
                         }
     
-                        const poTotalKhr = (po.amountKhr || 0) + ((po.amountUsd || 0) * exchangeRate);
+                        const poTotalKhr = calcAmountKhr(po.amountKhr, po.amountUsd, exchangeRate);
                         acc[vendorName].totalAmountKhr += poTotalKhr;
                         if (po.status === 'Paid') {
                             acc[vendorName].totalPaidKhr += poTotalKhr;
@@ -10201,15 +10133,16 @@
                     return activeVendorsData.slice(startIndex, startIndex + vendorPageSize);
                 }, [activeVendorsData, vendorPage, vendorPageSize]);
                 
-                const handleExport = useCallback(() => {
+                const handleExport = useCallback(async () => {
                     const dataToExport = activeVendorsData.map(vendor => ({
                         "Vendor": vendor.name,
                         "POs": vendor.poCount,
                         "Total Amount (៛)": vendor.totalAmountKhr,
                         "Balance Due (៛)": vendor.balanceDueKhr
                     }));
-                    exportToExcel(dataToExport, "Vendor_Activity.xlsx", "Active Vendors");
-                    showNotification("Vendor activity exported!", "success");
+                    const success = await exportToExcel(dataToExport, "Vendor_Activity.xlsx", "Active Vendors");
+                    if (success) showNotification("Vendor activity exported!", "success");
+                    else showNotification("Failed to load Excel library.", "error");
                 }, [activeVendorsData, showNotification]);
     
                 return (
@@ -10406,21 +10339,18 @@
 
                 const isAdmin = userData?.role === 'Admin';
 
-                const handleCopy = (value, label) => {
+                // --- Phase 2A-4: Unified Copy Handler (preserves empty-account guard) ---
+                const handleCopy = async (value, label) => {
                     if (!value) return;
                     const text = String(value);
-                    const textArea = document.createElement("textarea");
-                    textArea.value = text;
-                    document.body.appendChild(textArea);
-                    textArea.select();
-                    try {
-                        document.execCommand('copy');
+                    const copied = await copyTextToClipboard(text);
+                    if (copied) {
                         showNotification(`Copied ${label}: ${text}`, "success");
-                    } catch (err) {
+                    } else {
                         showNotification("Failed to copy.", "error");
                     }
-                    document.body.removeChild(textArea);
                 };
+                // ----------------------------------------------------------------------
     
                 const openModal = (vendor = null) => {
                     setEditingVendor(vendor);
@@ -10450,7 +10380,7 @@
                     );
                 }, [vendors, searchTerm]);
                 
-                const handleExport = useCallback(() => {
+                const handleExport = useCallback(async () => {
                     const dataToExport = filteredVendors.map(vendor => ({
                         "Name": vendor.name,
                         "Contact Person": vendor.contactPerson || '',
@@ -10460,8 +10390,9 @@
                         "Account No (KHR)": vendor.accNoKhr || '',
                         "Account No (USD)": vendor.accNoUsd || ''
                     }));
-                    exportToExcel(dataToExport, "Vendors_List.xlsx", "Vendors");
-                    showNotification("Vendors list exported!", "success");
+                    const success = await exportToExcel(dataToExport, "Vendors_List.xlsx", "Vendors");
+                    if (success) showNotification("Vendors list exported!", "success");
+                    else showNotification("Failed to load Excel library.", "error");
                 }, [filteredVendors, showNotification]);
     
                 return (
@@ -10671,7 +10602,7 @@
                 const subTotalKhr = useMemo(() => {
                     const khr = parseFormattedNumber(formData.amountKhr);
                     const usd = parseFormattedNumber(formData.amountUsd);
-                    return (usd * (appSettings.exchangeRate || 4100)) + khr;
+                    return calcAmountKhr(khr, usd, appSettings.exchangeRate);
                 }, [formData.amountKhr, formData.amountUsd, appSettings.exchangeRate]);
     
                 const handleChange = (e) => {
@@ -10712,11 +10643,7 @@
                     }
                 };
     
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    if (userData.role === 'Admin' || userData.role === 'Management') return shops;
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
+                const { availableShops } = useShopAccess();
     
                 const expenseTypeOptions = useMemo(() => [
                     { value: 'Business', label: 'Business Expense' },
@@ -10789,11 +10716,7 @@
                     return () => { isMounted.current = false; };
                 }, []);
                 
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    if (userData.role === 'Admin' || userData?.role === 'Management') return shops;
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
+                const { availableShops } = useShopAccess();
     
                 const handleOpenForm = (expense = null) => {
                     setEditingExpense(expense);
@@ -10944,20 +10867,25 @@
                     finally { if (isMounted.current) { setDeletingExpense(null); setIsDeleting(false); } }
                 };
                 
-                const handleExport = useCallback(() => {
-                    if (!window.XLSX) { showNotification("Excel library not loaded yet.", "error"); return; }
-                    const dataToExport = displayedExpenses.map(exp => {
-                        if (isAggregated) {
-                             return { "Shop/Paid By": exp.shop, "Type": exp.type, "Category": exp.category, "Transactions Count": exp.count, "Total KHR": exp.amountKhr, "Total USD": exp.amountUsd, "Grand Total (KHR)": exp.totalAmountKhr };
-                        } else {
-                            return { "Date": formatInCambodiaDateOnly(exp.date), "Type": exp.type, "Shop/Paid By": exp.shop || exp.paidBy || 'N/A', "Category": exp.category, "Recorded By": exp.recordedBy || 'N/A', "Amount KHR": exp.amountKhr || 0, "Amount USD": exp.amountUsd || 0, "Total Amount (KHR)": exp.totalAmountKhr, "Note": exp.note || '' };
-                        }
-                    });
-                    const ws = window.XLSX.utils.json_to_sheet(dataToExport);
-                    const wb = window.XLSX.utils.book_new();
-                    window.XLSX.utils.book_append_sheet(wb, ws, isAggregated ? "Expense Summary" : "Expense Details");
-                    window.XLSX.writeFile(wb, isAggregated ? "Expense_Summary_Report.xlsx" : "Expense_Detailed_Report.xlsx");
-                    showNotification("Exported successfully!", "success");
+                const handleExport = useCallback(async () => {
+                    try {
+                        const XLSX = await ensureXLSX();
+                        const dataToExport = displayedExpenses.map(exp => {
+                            if (isAggregated) {
+                                return { "Shop/Paid By": exp.shop, "Type": exp.type, "Category": exp.category, "Transactions Count": exp.count, "Total KHR": exp.amountKhr, "Total USD": exp.amountUsd, "Grand Total (KHR)": exp.totalAmountKhr };
+                            } else {
+                                return { "Date": formatInCambodiaDateOnly(exp.date), "Type": exp.type, "Shop/Paid By": exp.shop || exp.paidBy || 'N/A', "Category": exp.category, "Recorded By": exp.recordedBy || 'N/A', "Amount KHR": exp.amountKhr || 0, "Amount USD": exp.amountUsd || 0, "Total Amount (KHR)": exp.totalAmountKhr, "Note": exp.note || '' };
+                            }
+                        });
+                        const ws = XLSX.utils.json_to_sheet(dataToExport);
+                        const wb = XLSX.utils.book_new();
+                        XLSX.utils.book_append_sheet(wb, ws, isAggregated ? "Expense Summary" : "Expense Details");
+                        XLSX.writeFile(wb, isAggregated ? "Expense_Summary_Report.xlsx" : "Expense_Detailed_Report.xlsx");
+                        showNotification("Exported successfully!", "success");
+                    } catch (err) {
+                        console.error("Operating Expense export error:", err);
+                        showNotification("Failed to load Excel library.", "error");
+                    }
                 }, [displayedExpenses, isAggregated, showNotification]);
     
                 const ExpenseViewModal = ({ expense, onClose, onEdit, userData }) => {
@@ -11200,16 +11128,11 @@
     
             // --- NEW COMPONENT: Capital Investment Form ---
             const CapitalInvestmentModal = ({ item, onClose }) => {
-                const { shops, userData, appSettings, checkMonthLock } = useData();
+                const { userData, appSettings, checkMonthLock } = useData();
+                const { availableShops } = useShopAccess();
                 const { showNotification } = useNotification();
                 const { doc, addDoc, updateDoc, collection, Timestamp } = window.Firebase;
                 const [isSubmitting, setIsSubmitting] = useState(false);
-    
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    if (userData.role === 'Admin' || userData.role === 'Management') return shops;
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
     
                 const [formData, setFormData] = useState({
                     date: getCambodiaISODate(),
@@ -11248,7 +11171,7 @@
                         description: formData.description,
                         amountKhr: parseFormattedNumber(formData.amountKhr),
                         amountUsd: parseFormattedNumber(formData.amountUsd),
-                        totalAmountKhr: parseFormattedNumber(formData.amountKhr) + (parseFormattedNumber(formData.amountUsd) * (appSettings.exchangeRate || 4100)),
+                        totalAmountKhr: calcAmountKhr(parseFormattedNumber(formData.amountKhr), parseFormattedNumber(formData.amountUsd), appSettings.exchangeRate),
                         note: formData.note,
                         recordedBy: userData.name,
                         updatedAt: Timestamp.now()
@@ -11301,7 +11224,8 @@
     
             // --- NEW COMPONENT: Capital Investment Tab ---
             const CapitalInvestmentTab = () => {
-                const { userData, shops, capitalInvestments, cashDrops, businessExpenses, saleMarginHistory, checkMonthLock } = useData();
+                const { userData, capitalInvestments, cashDrops, businessExpenses, saleMarginHistory, checkMonthLock } = useData();
+                const { availableShops } = useShopAccess();
                 const { showNotification } = useNotification();
                 const { doc, deleteDoc } = window.Firebase;
     
@@ -11311,12 +11235,6 @@
                 const [isDeleting, setIsDeleting] = useState(false);
                 const [filterShop, setFilterShop] = useState('all');
                 const [filterCategory, setFilterCategory] = useState('all');
-    
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    if (userData.role === 'Admin' || userData.role === 'Management') return shops;
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
     
                 const filteredInvestments = useMemo(() => {
                     if (!capitalInvestments) return [];
@@ -11335,10 +11253,7 @@
                     const financials = {};
                     
                     // 1. Prepare Margin Map for quick lookup
-                    const marginMap = new Map();
-                    if (saleMarginHistory) {
-                        saleMarginHistory.forEach(h => marginMap.set(`${h.shop}|${h.month}`, h.margin));
-                    }
+                    const marginMap = buildMarginMap(saleMarginHistory);
     
                     availableShops.forEach(shop => {
                         const shopName = shop.name;
@@ -11350,8 +11265,10 @@
                         // A. Investments
                         if (capitalInvestments) {
                             capitalInvestments.filter(inv => inv.shop === shopName).forEach(inv => {
+                                const d = toDateSafe(inv.date);
+                                if (!d) return;
                                 events.push({
-                                    date: inv.date?.toDate ? inv.date.toDate() : new Date(inv.date),
+                                    date: d,
                                     type: 'investment',
                                     amount: inv.totalAmountKhr || 0
                                 });
@@ -11361,9 +11278,9 @@
                         // B. Sales (Net Profit)
                         if (cashDrops) {
                             cashDrops.filter(cd => cd.shop === shopName).forEach(cd => {
-                                const dateObj = cd.createdAt?.toDate ? cd.createdAt.toDate() : new Date(cd.createdAt);
-                                const month = dateObj.toISOString().slice(0, 7);
-                                const margin = cd.customMarginEnabled ? cd.customMargin : (marginMap.has(`${shopName}|${month}`) ? marginMap.get(`${shopName}|${month}`) : defaultMargin);
+                                const dateObj = toDateSafe(cd.createdAt);
+                                if (!dateObj) return;
+                                const margin = resolveEffectiveMargin(cd, shopName, defaultMargin, marginMap);
                                 
                                 events.push({
                                     date: dateObj,
@@ -11376,8 +11293,10 @@
                         // C. Expenses
                         if (businessExpenses) {
                             businessExpenses.filter(e => e.shop === shopName && e.type === 'Business').forEach(e => {
+                                const d = toDateSafe(e.date);
+                                if (!d) return;
                                 events.push({
-                                    date: e.date?.toDate ? e.date.toDate() : new Date(e.date),
+                                    date: d,
                                     type: 'expense',
                                     amount: e.totalAmountKhr || 0
                                 });
@@ -11581,16 +11500,6 @@
             const ExpenseReportPage = () => {
                 const [activeTab, setActiveTab] = useState('opex');
     
-                const TabButton = ({ tabName, label, icon, isActive, onClick }) => (
-                    <button 
-                        onClick={() => onClick(tabName)} 
-                        className={`flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-t-lg transition-colors ${isActive ? 'border-b-2 border-blue-500 text-blue-400' : 'text-slate-400 hover:bg-slate-700/50'}`}
-                    >
-                        {icon && <Icon name={icon} size={16} />}
-                        {label}
-                    </button>
-                );
-    
                 return (
                     <div className="space-y-6">
                         <div className="border-b border-slate-700 flex space-x-1 sm:space-x-2 flex-wrap">
@@ -11612,12 +11521,6 @@
             const SettingsPage = () => {
                 const { userData } = useAuth();
                 const [activeTab, setActiveTab] = useState('shops');
-    
-                const TabButton = ({ tabName, label, icon, isActive, onClick }) => (
-                    <button onClick={() => onClick(tabName)} className={`flex items-center gap-2 px-3 py-2 text-sm sm:px-4 sm:py-2 font-semibold rounded-t-lg transition-colors ${isActive ? 'border-b-2 border-blue-500 text-blue-400' : 'text-slate-400 hover:bg-slate-700/50'}`}>
-                        <Icon name={icon} /> {label}
-                    </button>
-                );
     
                 return (
                     <div className="space-y-6">
@@ -12017,13 +11920,6 @@
     
                 const isMounted = useRef(true);
     
-                // --- Helper for Safe ID Generation ---
-                const generateId = () => {
-                    if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID();
-                    return Date.now().toString(36) + Math.random().toString(36).substr(2);
-                };
-                // ------------------------------------
-    
                 useEffect(() => {
                     isMounted.current = true;
                     setExchangeRate(appSettings.exchangeRate || 4100);
@@ -12033,7 +11929,7 @@
                 const openModal = (shop = null) => {
                     setEditingShop(shop || { 
                         name: '', address: '', phone: '', gca: 0, saleMargin: 0, 
-                        shareholders: [{id: generateId(), name: '', percentage: 100}] 
+                        shareholders: [{id: generateSafeId(), name: '', percentage: 100}] 
                     });
                     setIsModalOpen(true);
                 };
@@ -12609,8 +12505,8 @@
             // --- NEW: Helper Component for GCA Editing ---
             const GcaLogEditModal = ({ log, onClose, onSave }) => {
                 const getLocalTimeStr = (ts) => {
-                    if(!ts) return '';
-                    const d = ts.toDate ? ts.toDate() : new Date(ts);
+                    const d = toDateSafe(ts);
+                    if (!d) return '';
                     const pad = (n) => String(n).padStart(2, '0');
                     return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
                 }
@@ -12654,13 +12550,6 @@
                 const { showNotification } = useNotification();
                 const { doc, updateDoc, addDoc, collection, Timestamp } = window.Firebase;
                 const { userData, staffList, logActivity } = useData(); // <-- ADDED logActivity
-                
-                // --- Helper for Safe ID Generation ---
-                const generateId = () => {
-                    if (window.crypto && window.crypto.randomUUID) return window.crypto.randomUUID();
-                    return Date.now().toString(36) + Math.random().toString(36).substr(2);
-                };
-                // ------------------------------------
     
                 const [formData, setFormData] = useState({
                     name: '', address: '', phone: '', gca: 0, saleMargin: 0, shareholders: [],
@@ -12684,7 +12573,7 @@
                             ...shop, 
                             shareholders: (shop.shareholders || []).map(s => ({
                                 ...s,
-                                id: s.id || generateId() 
+                                id: s.id || generateSafeId() 
                             })),
                             gca: shop.gca || 0, 
                             logoUrl: shop.logoUrl || '', 
@@ -12697,7 +12586,7 @@
                     } else {
                          setFormData({ 
                             name: '', address: '', phone: '', gca: 0, saleMargin: 0, 
-                            shareholders: [{id: generateId(), name: '', percentage: 100}],
+                            shareholders: [{id: generateSafeId(), name: '', percentage: 100}],
                             logoUrl: '',
                             target: 0,
                             cashFloat: 0,
@@ -12714,7 +12603,7 @@
     
                 const handleChange = (e) => setFormData(prev => ({ ...prev, [e.target.name]: e.target.value }));
                 const handleShareholderChange = (id, field, value) => setFormData(prev => ({ ...prev, shareholders: (prev.shareholders || []).map(s => s.id === id ? { ...s, [field]: value } : s) }));
-                const addShareholder = () => setFormData(prev => ({ ...prev, shareholders: [...(prev.shareholders || []), {id: generateId(), name: '', percentage: 0}] }));
+                const addShareholder = () => setFormData(prev => ({ ...prev, shareholders: [...(prev.shareholders || []), {id: generateSafeId(), name: '', percentage: 0}] }));
                 const removeShareholder = (id) => setFormData(prev => ({ ...prev, shareholders: (prev.shareholders || []).filter(s => s.id !== id) }));
     
                 const handleHolderTypeChange = (e) => {
@@ -13442,9 +13331,8 @@
                     let tempApp;
     
                     try {
-                        // 1. Initialize temporary, secondary app
-                        const firebaseConfig = JSON.parse(document.getElementById('firebase-config-json').textContent);
-                        tempApp = initializeApp(firebaseConfig, tempAppName);
+                        // 1. Initialize temporary, secondary app (Phase 1D: Single Firebase config source)
+                        tempApp = initializeApp(window.FIREBASE_CONFIG, tempAppName);
                         const tempAuth = getAuth(tempApp);
     
                         // 2. Create the user with the temporary auth instance
@@ -13540,23 +13428,29 @@
                     return () => { isMounted.current = false; };
                 }, []);
     
-                const handleDownloadTemplate = () => {
-                    const templateData = [{
-                        name: "John Doe",
-                        nickName: "Johnny",
-                        email: "john.doe@example.com",
-                        password: "password123",
-                        position: "Cashier",
-                        role: "Staff", // Must be Admin, Shop Manager, or Staff
-                        status: "Active", // Must be Active or Inactive
-                        shopNames: "JLW KTL,JLW BKK", // Comma-separated list of shop names
-                        accessiblePages: "cashDrop,purchaseOrder", // Comma-separated list of page IDs
-                        "Instructions / Notes (DELETE THIS ROW)": "role: Must be 'Admin', 'Shop Manager', or 'Staff'. | status: Must be 'Active' or 'Inactive'. | shopNames: Comma-separated list of exact shop names (e.g., JLW KTL,JLW BKK). | accessiblePages: Comma-separated list of page IDs (e.g., cashDrop, purchaseOrder, cashflowReport, settings)."
-                    }];
-                    const ws = window.XLSX.utils.json_to_sheet(templateData);
-                    const wb = window.XLSX.utils.book_new();
-                    window.XLSX.utils.book_append_sheet(wb, ws, "Employees");
-                    window.XLSX.writeFile(wb, "Employee_Import_Template.xlsx");
+                const handleDownloadTemplate = async () => {
+                    try {
+                        const XLSX = await ensureXLSX();
+                        const templateData = [{
+                            name: "John Doe",
+                            nickName: "Johnny",
+                            email: "john.doe@example.com",
+                            password: "password123",
+                            position: "Cashier",
+                            role: "Staff", // Must be Admin, Shop Manager, or Staff
+                            status: "Active", // Must be Active or Inactive
+                            shopNames: "JLW KTL,JLW BKK", // Comma-separated list of shop names
+                            accessiblePages: "cashDrop,purchaseOrder", // Comma-separated list of page IDs
+                            "Instructions / Notes (DELETE THIS ROW)": "role: Must be 'Admin', 'Shop Manager', or 'Staff'. | status: Must be 'Active' or 'Inactive'. | shopNames: Comma-separated list of exact shop names (e.g., JLW KTL,JLW BKK). | accessiblePages: Comma-separated list of page IDs (e.g., cashDrop, purchaseOrder, cashflowReport, settings)."
+                        }];
+                        const ws = XLSX.utils.json_to_sheet(templateData);
+                        const wb = XLSX.utils.book_new();
+                        XLSX.utils.book_append_sheet(wb, ws, "Employees");
+                        XLSX.writeFile(wb, "Employee_Import_Template.xlsx");
+                    } catch (err) {
+                        console.error("Template download error:", err);
+                        showNotification("Failed to load Excel library.", "error");
+                    }
                 };
     
                 const handleFileChange = (e) => {
@@ -13564,15 +13458,23 @@
                     if (!file) return;
     
                     const reader = new FileReader();
-                    reader.onload = (evt) => {
-                        const bstr = evt.target.result;
-                        const wb = window.XLSX.read(bstr, { type: 'binary' });
-                        const wsname = wb.SheetNames[0];
-                        const ws = wb.Sheets[wsname];
-                        const data = window.XLSX.utils.sheet_to_json(ws);
-                        setParsedData(data);
-                        setImportLog([]);
-                        showNotification(`File parsed. Found ${data.length} records.`, "success");
+                    reader.onload = async (evt) => {
+                        try {
+                            const XLSX = await ensureXLSX();
+                            const bstr = evt.target.result;
+                            const wb = XLSX.read(bstr, { type: 'binary' });
+                            const wsname = wb.SheetNames[0];
+                            const ws = wb.Sheets[wsname];
+                            const data = XLSX.utils.sheet_to_json(ws);
+                            if (isMounted.current) {
+                                setParsedData(data);
+                                setImportLog([]);
+                                showNotification(`File parsed. Found ${data.length} records.`, "success");
+                            }
+                        } catch (err) {
+                            console.error("File parse error:", err);
+                            showNotification("Failed to parse Excel file.", "error");
+                        }
                     };
                     reader.readAsBinaryString(file);
                 };
@@ -13595,8 +13497,8 @@
                     let tempAuth;
     
                     try {
-                        const firebaseConfig = JSON.parse(document.getElementById('firebase-config-json').textContent);
-                        tempApp = initializeApp(firebaseConfig, tempAppName);
+                        // Phase 1D: Single Firebase config source
+                        tempApp = initializeApp(window.FIREBASE_CONFIG, tempAppName);
                         tempAuth = getAuth(tempApp);
     
                         for (const [index, row] of parsedData.entries()) {
@@ -13730,16 +13632,10 @@
     
             // --- NEW COMPONENT: CrossPromoProductModal & Section ---
             const CrossPromoProductModal = ({ product, onClose }) => {
-                const { shops, userData } = useData();
+                const { availableShops } = useShopAccess();
                 const { showNotification } = useNotification();
                 const { doc, addDoc, updateDoc, collection } = window.Firebase;
                 const [isSubmitting, setIsSubmitting] = useState(false);
-                
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    if (userData.role === 'Admin' || userData.role === 'Management') return shops;
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
 
                 const [formData, setFormData] = useState({
                     shops: product?.shops || (product?.shop ? [product.shop] : []),
@@ -14269,9 +14165,7 @@
     
             // --- END: Settings Page ---
     
-            const PlaceholderPage = ({title}) => (
-                <PageHeader title={title} subtitle="This section is under construction."/>
-            );
+            // Phase 1D: Removed unused PlaceholderPage component
     
             // --- NEW COMPONENT: DayDetailModal ---
             const DayDetailModal = ({ data, onClose }) => {
@@ -14390,17 +14284,12 @@
             // --- UPDATED: Ops Calendar Modal ---
             // ==========================================
             const OpsCalendarModal = ({ onClose }) => {
-                const { purchaseOrders, issues, sops, reports: cashDrops, shops, userData } = useData();
+                const { purchaseOrders, issues, sops, reports: cashDrops } = useData();
+                const { availableShops } = useShopAccess();
                 
                 const [currentDate, setCurrentDate] = useState(new Date());
                 const [selectedShop, setSelectedShop] = useState('all');
                 const [selectedDayEvents, setSelectedDayEvents] = useState(null);
-    
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    if (userData.role === 'Admin' || userData.role === 'Management') return shops;
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
     
                 const changeMonth = (offset) => {
                     setCurrentDate(prev => {
@@ -14418,9 +14307,8 @@
                     const safeGetDateStr = (ts) => {
                         if (!ts) return null;
                         if (typeof ts === 'string') return ts; // SOPs use string format
-                        const d = ts.toDate ? ts.toDate() : new Date(ts);
-                        if (isNaN(d)) return null;
-                        return d.toLocaleDateString('en-CA', { timeZone });
+                        const d = toDateSafe(ts);
+                        return d ? d.toLocaleDateString('en-CA', { timeZone }) : null;
                     };
     
                     const isShopAllowed = (shopName) => {
@@ -14606,14 +14494,9 @@
             
             // --- NEW COMPONENT: GCA Tracer Tab ---
             const GCATracerTab = ({ globalMonth }) => {
-                const { shops, cashDrops, purchaseOrders, internalTransfers, saleMarginHistory, lossAndRecovery, gcaHistory, appSettings, userData } = useData();
+                const { shops, cashDrops, purchaseOrders, internalTransfers, saleMarginHistory, lossAndRecovery, gcaHistory, appSettings } = useData();
+                const { availableShops } = useShopAccess();
                 const { showNotification } = useNotification();
-                
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    if (userData.role === 'Admin' || userData.role === 'Management') return shops;
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
     
                 const [selectedShop, setSelectedShop] = useState('');
                 // --- UPDATED: Smart Filter States ---
@@ -14645,21 +14528,16 @@
                     const baseGCA = shopObj.gca || 0;
                     const defaultMargin = shopObj.saleMargin || 0;
     
-                    const marginMap = new Map();
-                    if (saleMarginHistory) {
-                        saleMarginHistory.forEach(h => marginMap.set(`${h.shop}|${h.month}`, h.margin));
-                    }
+                    const marginMap = buildMarginMap(saleMarginHistory);
     
                     const events = [];
-    
-                    const getTimestamp = (val) => val?.toDate ? val.toDate() : new Date(val);
     
                     // 1. Sales (IN)
                     if (cashDrops) {
                         cashDrops.filter(cd => cd.shop === selectedShop).forEach(cd => {
-                            const d = getTimestamp(cd.createdAt);
-                            const monthKey = d.toISOString().slice(0, 7);
-                            const effectiveMargin = cd.customMarginEnabled ? cd.customMargin : (marginMap.has(`${selectedShop}|${monthKey}`) ? marginMap.get(`${selectedShop}|${monthKey}`) : defaultMargin);
+                            const d = toDateSafe(cd.createdAt);
+                            if (!d) return;
+                            const effectiveMargin = resolveEffectiveMargin(cd, selectedShop, defaultMargin, marginMap);
                             const amount = (cd.grandTotalKhr || 0) * (1 - (effectiveMargin / 100));
                             events.push({
                                 id: cd.id, time: d.getTime(), dateObj: d, type: 'Sale', inOut: 'IN', amount, 
@@ -14669,7 +14547,8 @@
     
                         // --- NEW: Promo Received (IN) as recipient ---
                         cashDrops.filter(cd => cd.promoEnabled && cd.promoPayToShop === selectedShop).forEach(cd => {
-                            const d = getTimestamp(cd.createdAt);
+                            const d = toDateSafe(cd.createdAt);
+                            if (!d) return;
                             // Phase 2: Only route the COST to GCA (Capital Recovery). Legacy records fallback to full amount.
                             const costRecovery = cd.promoTotalCost !== undefined ? cd.promoTotalCost : (cd.promoAmount || 0);
                             events.push({
@@ -14682,8 +14561,9 @@
                     // 2. POs (OUT)
                     if (purchaseOrders) {
                         purchaseOrders.filter(po => po.shop === selectedShop).forEach(po => {
-                            const d = getTimestamp(po.date);
-                            const amount = (po.amountKhr || 0) + ((po.amountUsd || 0) * exchangeRate);
+                            const d = toDateSafe(po.date);
+                            if (!d) return;
+                            const amount = calcAmountKhr(po.amountKhr, po.amountUsd, exchangeRate);
                             events.push({
                                 id: po.id, time: d.getTime(), dateObj: d, type: 'Purchase Order', inOut: 'OUT', amount, 
                                 desc: `Vendor: ${po.vendor}`, ref: po.orderBy || 'N/A'
@@ -14694,8 +14574,9 @@
                     // 3. Transfers IN (OUT of GCA - Paying for stock)
                     if (internalTransfers) {
                         internalTransfers.filter(it => it.toShop === selectedShop && (it.status || 'Confirmed') === 'Confirmed').forEach(it => {
-                            const d = getTimestamp(it.date);
-                            const amount = (it.amountKhr || 0) + ((it.amountUsd || 0) * exchangeRate);
+                            const d = toDateSafe(it.date);
+                            if (!d) return;
+                            const amount = calcAmountKhr(it.amountKhr, it.amountUsd, exchangeRate);
                             events.push({
                                 id: it.id + '-in', time: d.getTime(), dateObj: d, type: 'Transfer IN', inOut: 'OUT', amount, 
                                 desc: `Stock From: ${it.fromShop}`, ref: it.transferredBy || 'N/A'
@@ -14706,8 +14587,9 @@
                     // 4. Transfers OUT (IN to GCA - Getting paid for stock)
                     if (internalTransfers) {
                         internalTransfers.filter(it => it.fromShop === selectedShop && (it.status || 'Confirmed') === 'Confirmed').forEach(it => {
-                            const d = getTimestamp(it.date);
-                            const amount = (it.amountKhr || 0) + ((it.amountUsd || 0) * exchangeRate);
+                            const d = toDateSafe(it.date);
+                            if (!d) return;
+                            const amount = calcAmountKhr(it.amountKhr, it.amountUsd, exchangeRate);
                             events.push({
                                 id: it.id + '-out', time: d.getTime(), dateObj: d, type: 'Transfer OUT', inOut: 'IN', amount, 
                                 desc: `Stock To: ${it.toShop}`, ref: it.transferredBy || 'N/A'
@@ -14718,8 +14600,9 @@
                     // 5. Repaid Losses (IN)
                     if (lossAndRecovery) {
                         lossAndRecovery.filter(l => l.shop === selectedShop && l.status === 'Repaid').forEach(l => {
-                            const d = getTimestamp(l.repaidAt || l.date); // Fallback to date if repaidAt missing
-                            const amount = (l.amountKhr || 0) + ((l.amountUsd || 0) * exchangeRate);
+                            const d = toDateSafe(l.repaidAt || l.date); // Fallback to date if repaidAt missing
+                            if (!d) return;
+                            const amount = calcAmountKhr(l.amountKhr, l.amountUsd, exchangeRate);
                             events.push({
                                 id: l.id, time: d.getTime(), dateObj: d, type: 'Loss Repaid', inOut: 'IN', amount, 
                                 desc: `Recovered: ${l.itemName}`, ref: l.responsibleParty || 'N/A'
@@ -14730,7 +14613,8 @@
                     // 6. Adjustments (IN or OUT depending on sign)
                     if (gcaHistory) {
                         gcaHistory.filter(adj => adj.shopName === selectedShop).forEach(adj => {
-                            const d = getTimestamp(adj.adjustedAt);
+                            const d = toDateSafe(adj.adjustedAt);
+                            if (!d) return;
                             const rawAmount = adj.adjustmentAmount || 0;
                             events.push({
                                 id: adj.id, time: d.getTime(), dateObj: d, type: 'Manual Adjustment', 
@@ -14809,7 +14693,7 @@
                     // Find opening balance (balance after the last event BEFORE this period)
                     for (let i = 0; i < ledgerData.events.length; i++) {
                         const ev = ledgerData.events[i];
-                        const evPeriod = ev.dateObj.toISOString().slice(0, 7);
+                        const evPeriod = toMonthKey(ev.dateObj);
                         
                         if (evPeriod < periodStart) {
                             opening = ev.balanceAfter;
@@ -14837,12 +14721,7 @@
                 }, [ledgerData, startMonth, endMonth, filterType]);
                 // --------------------------------------------------------------------
     
-                const handleExport = useCallback(() => {
-                    if (!window.XLSX) {
-                        showNotification("Excel library not loaded yet.", "error");
-                        return;
-                    }
-    
+                const handleExport = useCallback(async () => {
                     const dataToExport = [];
     
                     // 1. Opening Balance Row
@@ -14882,10 +14761,12 @@
                     });
     
                     const filename = `GCA_Tracer_Ledger_${selectedShop.replace(/[^a-z0-9]/gi, '_')}_${periodDisplay.replace(' ', '_')}.xlsx`;
-                    const success = exportToExcel(dataToExport, filename, "GCA Tracer");
+                    const success = await exportToExcel(dataToExport, filename, "GCA Tracer");
                     
                     if (success) {
                         showNotification("Exported successfully!", "success");
+                    } else {
+                        showNotification("Failed to load Excel library.", "error");
                     }
                 }, [periodEvents, periodOpening, periodClosing, totalIn, totalOut, selectedShop, periodDisplay, showNotification]);
     
@@ -15051,38 +14932,15 @@
                 const [isMutatingMonth, setIsMutatingMonth] = useState(false);
                 // --------------------------------------
 
-                // --- SECURITY FIX: Filter shops based on user permission ---
-                const availableShops = useMemo(() => {
-                    if (!userData) return [];
-                    if (userData.role === 'Admin' || userData.role === 'Management') return shops;
-                    return shops.filter(s => userData.shopIds?.includes(s.id));
-                }, [shops, userData]);
-                // -----------------------------------------------------------
+                // --- Phase 2B: Centralized Shop Access ---
+                const { availableShops } = useShopAccess();
+                // -----------------------------------------
     
                 // Create a lookup map for faster margin history access
-                const marginHistoryMap = useMemo(() => {
-                    if (!data.saleMarginHistory) return new Map();
-                    // Stores margin as: "ShopName|YYYY-MM" -> marginValue
-                    return data.saleMarginHistory.reduce((map, history) => {
-                        const key = `${history.shop}|${history.month}`;
-                        map.set(key, history.margin);
-                        return map;
-                    }, new Map());
-                }, [data.saleMarginHistory]);
+                const marginHistoryMap = useMemo(() => buildMarginMap(data.saleMarginHistory), [data.saleMarginHistory]);
     
                 const getMarginForReport = useCallback((report, defaultShopMargin) => {
-                    if (report.customMarginEnabled) return report.customMargin; // <-- NEW: Prioritize custom margin override
-                    if (!report.createdAt?.toDate) return defaultShopMargin; // Safety check
-                    
-                    const reportDate = report.createdAt.toDate();
-                    // Format date to "YYYY-MM" string key
-                    const reportMonthKey = reportDate.toISOString().slice(0, 7); 
-                    const historyKey = `${report.shop}|${reportMonthKey}`;
-                    
-                    if (marginHistoryMap.has(historyKey)) {
-                        return marginHistoryMap.get(historyKey); // Use historical margin
-                    }
-                    return defaultShopMargin; // Fallback to current default
+                    return resolveEffectiveMargin(report, report.shop, defaultShopMargin, marginHistoryMap);
                 }, [marginHistoryMap]);
     
                 // --- NEW: Check if this month is already locked ---
@@ -15152,11 +15010,11 @@
                             .filter(cd => cd.promoEnabled && cd.shop === shop.name)
                             .reduce((sum, cd) => sum + (cd.promoAmount || 0), 0);
     
-                        const totalPOsAllTime = data.allPOs.filter(po => po.shop === shop.name).reduce((sum, po) => sum + ((po.amountKhr || 0) + (po.amountUsd || 0) * data.exchangeRate), 0);
-                        const transfersInAllTime = data.allTransfers.filter(it => it.toShop === shop.name && (it.status || 'Confirmed') === 'Confirmed').reduce((sum, it) => sum + (it.amountKhr || 0) + ((it.amountUsd || 0) * data.exchangeRate), 0);
-                        const transfersOutAllTime = data.allTransfers.filter(it => it.fromShop === shop.name && (it.status || 'Confirmed') === 'Confirmed').reduce((sum, it) => sum + (it.amountKhr || 0) + ((it.amountUsd || 0) * data.exchangeRate), 0);
+                        const totalPOsAllTime = data.allPOs.filter(po => po.shop === shop.name).reduce((sum, po) => sum + calcAmountKhr(po.amountKhr, po.amountUsd, data.exchangeRate), 0);
+                        const transfersInAllTime = data.allTransfers.filter(it => it.toShop === shop.name && (it.status || 'Confirmed') === 'Confirmed').reduce((sum, it) => sum + calcAmountKhr(it.amountKhr, it.amountUsd, data.exchangeRate), 0);
+                        const transfersOutAllTime = data.allTransfers.filter(it => it.fromShop === shop.name && (it.status || 'Confirmed') === 'Confirmed').reduce((sum, it) => sum + calcAmountKhr(it.amountKhr, it.amountUsd, data.exchangeRate), 0);
                         
-                        const repaidLossesAllTime = (lossAndRecovery || []).filter(loss => loss.shop === shop.name && loss.status === 'Repaid').reduce((sum, loss) => sum + (loss.amountKhr || 0) + ((loss.amountUsd || 0) * data.exchangeRate), 0);
+                        const repaidLossesAllTime = (lossAndRecovery || []).filter(loss => loss.shop === shop.name && loss.status === 'Repaid').reduce((sum, loss) => sum + calcAmountKhr(loss.amountKhr, loss.amountUsd, data.exchangeRate), 0);
                         const gcaAdjustmentsAllTime = (gcaHistory || []).filter(adj => adj.shopName === shop.name).reduce((sum, adj) => sum + (adj.adjustmentAmount || 0), 0);
     
                         // --- FIXED: Do not deduct promoPaidAllTime from GCA to avoid double deduction. Payout is only deducted via auto-generated Business Expense. ---
@@ -15181,9 +15039,9 @@
                         const totalNetIncomeForMonth = netProfitForMonth - bizExpenseForMonth;
                         
                         // Missing monthly computations for the UI
-                        const totalPOsForMonth = data.filteredPurchaseOrders.filter(po => po.shop === shop.name).reduce((sum, po) => sum + ((po.amountKhr || 0) + (po.amountUsd || 0) * data.exchangeRate), 0);
-                        const transfersInForMonth = data.filteredInternalTransfers.filter(it => it.toShop === shop.name && (it.status || 'Confirmed') === 'Confirmed').reduce((sum, it) => sum + (it.amountKhr || 0) + ((it.amountUsd || 0) * data.exchangeRate), 0);
-                        const transfersOutForMonth = data.filteredInternalTransfers.filter(it => it.fromShop === shop.name && (it.status || 'Confirmed') === 'Confirmed').reduce((sum, it) => sum + (it.amountKhr || 0) + ((it.amountUsd || 0) * data.exchangeRate), 0);
+                        const totalPOsForMonth = data.filteredPurchaseOrders.filter(po => po.shop === shop.name).reduce((sum, po) => sum + calcAmountKhr(po.amountKhr, po.amountUsd, data.exchangeRate), 0);
+                        const transfersInForMonth = data.filteredInternalTransfers.filter(it => it.toShop === shop.name && (it.status || 'Confirmed') === 'Confirmed').reduce((sum, it) => sum + calcAmountKhr(it.amountKhr, it.amountUsd, data.exchangeRate), 0);
+                        const transfersOutForMonth = data.filteredInternalTransfers.filter(it => it.fromShop === shop.name && (it.status || 'Confirmed') === 'Confirmed').reduce((sum, it) => sum + calcAmountKhr(it.amountKhr, it.amountUsd, data.exchangeRate), 0);
 
                         // --- FIX: Strict Mathematical Mapping for GCA and P&L ---
                         let gcaDistributed = false;
@@ -15780,8 +15638,7 @@
                 }, [familyWallet]);
     
                 const lifetimeTotalVal = useMemo(() => {
-                    const rate = appSettings.exchangeRate || 4100;
-                    return lifetimeBalance.khr + (lifetimeBalance.usd * rate);
+                    return calcAmountKhr(lifetimeBalance.khr, lifetimeBalance.usd, appSettings.exchangeRate);
                 }, [lifetimeBalance, appSettings]);
     
                 // 2. Data Filtering based on Scope (Month/Year) & Category
@@ -15804,14 +15661,14 @@
                     const categoryTotals = {};
     
                     const filtered = familyWallet.filter(tx => {
-                        if (!tx.date) return false;
-                        const txDate = tx.date.toDate ? tx.date.toDate() : new Date(tx.date);
+                        const txDate = toDateSafe(tx.date);
+                        if (!txDate) return false;
                         
                         const dateMatch = txDate >= start && txDate <= end;
                         const categoryMatch = categoryFilter === 'all' || tx.category === categoryFilter;
     
                         if (dateMatch && categoryMatch) {
-                            const totalKhr = (tx.amountKhr || 0) + ((tx.amountUsd || 0) * rate);
+                            const totalKhr = calcAmountKhr(tx.amountKhr, tx.amountUsd, rate);
                             if (tx.type === 'Income') {
                                 result.income += totalKhr;
                             } else {
@@ -15825,8 +15682,8 @@
     
                     // Sort newest first
                     result.transactions = filtered.sort((a, b) => {
-                        const tA = a.date?.toDate ? a.date.toDate().getTime() : new Date(a.date).getTime();
-                        const tB = b.date?.toDate ? b.date.toDate().getTime() : new Date(b.date).getTime();
+                        const tA = toDateSafe(a.date)?.getTime() || 0;
+                        const tB = toDateSafe(b.date)?.getTime() || 0;
                         return tB - tA;
                     }).map(tx => ({
                         ...tx,
@@ -15850,13 +15707,23 @@
                     const cats = new Set(familyWallet.map(tx => tx.category).filter(Boolean));
                     return Array.from(cats).sort();
                 }, [familyWallet]);
+
+                // Phase 1E: Defined missing yearOptions for Year filter mode
+                const yearOptions = useMemo(() => {
+                    const currentYear = new Date().getFullYear();
+                    const years = new Set();
+                    for (let y = 2025; y <= currentYear + 1; y++) years.add(y);
+                    if (familyWallet) {
+                        familyWallet.forEach(tx => {
+                            const d = toDateSafe(tx.date);
+                            if (d) years.add(d.getFullYear());
+                        });
+                    }
+                    return Array.from(years).sort((a, b) => b - a);
+                }, [familyWallet]);
     
                 // --- NEW: Export Handler ---
-                const handleExport = useCallback(() => {
-                    if (!window.XLSX) {
-                        showNotification("Excel library not loaded yet.", "error");
-                        return;
-                    }
+                const handleExport = useCallback(async () => {
                     const dataToExport = filteredData.transactions.map(tx => ({
                         "Date": tx.date,
                         "Type": tx.type,
@@ -15866,8 +15733,9 @@
                         "Amount (USD)": tx.amountUsd || 0,
                         "Note": tx.note || ''
                     }));
-                    exportToExcel(dataToExport, `Family_Wallet_${currentPeriodLabel.replace(' ', '_')}.xlsx`, "Wallet Transactions");
-                    showNotification("Exported successfully!", "success");
+                    const success = await exportToExcel(dataToExport, `Family_Wallet_${currentPeriodLabel.replace(' ', '_')}.xlsx`, "Wallet Transactions");
+                    if (success) showNotification("Exported successfully!", "success");
+                    else showNotification("Failed to load Excel library.", "error");
                 }, [filteredData.transactions, currentPeriodLabel, showNotification]);
                 // ---------------------------
     
@@ -16357,7 +16225,8 @@
                     // Allow time for state to update before capturing
                     setTimeout(async () => {
                         try {
-                            const canvas = await html2canvas(printRef.current, { useCORS: true, scale: 2, backgroundColor: '#0f172a' });
+                            const h2c = await ensureHtml2Canvas();
+                            const canvas = await h2c(printRef.current, { useCORS: true, scale: 2, backgroundColor: '#0f172a' });
                             const image = canvas.toDataURL("image/png", 1.0);
                             const link = document.createElement('a');
                             link.href = image;
@@ -16374,16 +16243,6 @@
                         }
                     }, 100);
                 }, [filters.month, showNotification]);
-    
-                const TabButton = ({ tabName, label, icon, isActive, onClick }) => (
-                    <button 
-                        onClick={() => onClick(tabName)} 
-                        className={`flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-t-lg transition-colors ${isActive ? 'border-b-2 border-blue-500 text-blue-400' : 'text-slate-400 hover:bg-slate-700/50'}`}
-                    >
-                        {icon && <Icon name={icon} size={16} />}
-                        {label}
-                    </button>
-                );
     
                 return (
                     <div>
@@ -16739,23 +16598,23 @@
                     </div>
                 );
             };
-            
+            // Phase 1E: Replaced inline arrow component map with stable switch to prevent unnecessary remounts
             const PageContent = ({ activePage, getDefaultPage, onNavigate }) => {
-                const pages = {
-                    home: () => <MobileLaunchpad onNavigate={onNavigate} />,
-                    profile: ProfilePage, 
-                    dashboard: DashboardPage, 
-                    cashDrop: CashDropPage, 
-                    saleReport: SaleReportPage,
-                    purchaseOrder: PurchaseOrderPage,
-                    internalTransfer: () => <PurchaseOrderPage initialTab="internal_transfer" />,
-                    expenseReport: ExpenseReportPage, 
-                    cashflowReport: CashFlowReportPage, 
-                    settings: SettingsPage,
-                    maintenance: MaintenancePage, 
-                };
-                const Component = pages[activePage] || pages[getDefaultPage()];
-                return <Component />;
+                const resolvedPage = activePage || getDefaultPage();
+                switch (resolvedPage) {
+                    case 'home': return <MobileLaunchpad onNavigate={onNavigate} />;
+                    case 'profile': return <ProfilePage />;
+                    case 'dashboard': return <DashboardPage />;
+                    case 'cashDrop': return <CashDropPage />;
+                    case 'saleReport': return <SaleReportPage />;
+                    case 'purchaseOrder': return <PurchaseOrderPage key="po-default" />;
+                    case 'internalTransfer': return <PurchaseOrderPage key="po-transfer" initialTab="internal_transfer" />;
+                    case 'expenseReport': return <ExpenseReportPage />;
+                    case 'cashflowReport': return <CashFlowReportPage />;
+                    case 'settings': return <SettingsPage />;
+                    case 'maintenance': return <MaintenancePage />;
+                    default: return <MobileLaunchpad onNavigate={onNavigate} />;
+                }
             };
             // #endregion
     
@@ -16791,18 +16650,6 @@
             // #endregion
         </script>
         
-        <!-- ADDED: Script tag to hold firebase config for the temp app -->
-        <script id="firebase-config-json" type="application/json">
-            {
-                "apiKey": "AIzaSyA4upjtl0UFToWSfRZEiEQvwz9ieFLfqhI",
-                "authDomain": "cashflow-mgr.firebaseapp.com",
-                "projectId": "cashflow-mgr",
-                "storageBucket": "cashflow-mgr.appspot.com",
-                "messagingSenderId": "873891130920",
-                "appId": "1:873891130920:web:b6b8f0432943c33a930f1d",
-                "measurementId": "G-LVLMJ8ZY0B"
-            }
-        </script>
-    
+        <!-- Phase 1D: Removed duplicate #firebase-config-json script tag (now uses window.FIREBASE_CONFIG) -->
     </body>
     </html>
