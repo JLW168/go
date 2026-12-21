@@ -13,7 +13,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=overlays-content">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-visual">
     <meta name="referrer" content="no-referrer">
     <title>POS Terminal — Fast Standalone Cashier</title>
 
@@ -184,20 +184,95 @@
         // 0ms Virtual Keyboard & Visual Viewport Engine (Sunmi D3 Pro / Android Kiosk Overlay-Safe)
         window.SolarisKeyboardViewport = {
             KB_OPEN_THRESHOLD_PX: 110,
+            FALLBACK_DELAY_MS: 220,
+            BLUR_SETTLE_MS: 140,
             kbInset: 0,
             visibleHeight: 0,
             appHeight: 0,
             isOpen: false,
+            source: 'none',
+            _baselineHeight: 0,
+            _baselineOrientation: '',
+            _fallbackActive: false,
+            _fallbackTimer: null,
+            _blurTimer: null,
             _rafId: null,
             _initialized: false,
             _listeners: new Set(),
+
+            _getOrientationKey() {
+                const w = window.innerWidth || document.documentElement.clientWidth || 0;
+                const h = window.innerHeight || document.documentElement.clientHeight || 0;
+                return w >= h ? 'landscape' : 'portrait';
+            },
+
+            _isAndroidTouchDevice() {
+                try {
+                    const ua = navigator.userAgent || '';
+                    const isAndroid = /Android|Sunmi/i.test(ua);
+                    const hasTouch = (navigator.maxTouchPoints > 0) ||
+                        (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+                    return Boolean(isAndroid && hasTouch);
+                } catch (e) {
+                    return false;
+                }
+            },
+
+            _isEditableElement(el) {
+                if (!el || el === document.body || el === document.documentElement) return false;
+                if (el.disabled || el.readOnly) return false;
+                if (String(el.getAttribute && el.getAttribute('inputmode') || el.inputMode || '').toLowerCase() === 'none') {
+                    return false;
+                }
+                if (el.isContentEditable) return true;
+                const tag = el.tagName;
+                if (tag === 'TEXTAREA') return true;
+                if (tag === 'INPUT') {
+                    const t = String(el.type || 'text').toLowerCase();
+                    return !['button', 'submit', 'reset', 'checkbox', 'radio', 'range', 'color', 'file', 'hidden'].includes(t);
+                }
+                return false;
+            },
+
+            _hasEditableFocus() {
+                return this._isEditableElement(document.activeElement);
+            },
+
+            // Strictly scope Signal 4 fallback to Login & Modal inputs (explicitly excluding .pos-search-input for HID barcode scanners)
+            _isFallbackEligibleTarget(el) {
+                if (!this._isEditableElement(el)) return false;
+                if (el.classList && el.classList.contains('pos-search-input')) return false;
+                const inModal = Boolean(el.closest && el.closest('.pos-modal-shell, .pos-modal-backdrop'));
+                const inLogin = Boolean(!el.closest || !el.closest('.pos-app-shell'));
+                return inModal || inLogin;
+            },
+
+            _clearFallbackTimer() {
+                if (this._fallbackTimer !== null) {
+                    clearTimeout(this._fallbackTimer);
+                    this._fallbackTimer = null;
+                }
+            },
+
+            _clearBlurTimer() {
+                if (this._blurTimer !== null) {
+                    clearTimeout(this._blurTimer);
+                    this._blurTimer = null;
+                }
+            },
+
+            _resetBaseline() {
+                this._baselineHeight = 0;
+                this._baselineOrientation = this._getOrientationKey();
+            },
 
             getState() {
                 return {
                     kbInset: this.kbInset,
                     visibleHeight: this.visibleHeight,
                     appHeight: this.appHeight,
-                    isOpen: this.isOpen
+                    isOpen: this.isOpen,
+                    source: this.source
                 };
             },
 
@@ -219,19 +294,76 @@
                     const layoutH = window.innerHeight || document.documentElement.clientHeight || 0;
                     const rawVisibleH = vv ? vv.height : layoutH;
                     const offsetTop = vv ? (vv.offsetTop || 0) : 0;
-                    const rawInset = vv ? Math.max(0, Math.round(layoutH - rawVisibleH - offsetTop)) : 0;
+                    const orientKey = this._getOrientationKey();
+
+                    // Re-anchor baseline height whenever orientation changes or viewport grows (e.g. URL bar hides)
+                    if (orientKey !== this._baselineOrientation) {
+                        this._baselineOrientation = orientKey;
+                        this._baselineHeight = Math.max(layoutH, rawVisibleH);
+                    } else if (!this._hasEditableFocus()) {
+                        this._baselineHeight = Math.max(this._baselineHeight, layoutH, rawVisibleH);
+                    } else if (this._baselineHeight === 0) {
+                        this._baselineHeight = Math.max(layoutH, rawVisibleH);
+                    }
+
+                    // Signal 1: Standard VisualViewport inset (resizes-visual)
+                    const vvInset = vv ? Math.max(0, Math.round(layoutH - rawVisibleH - offsetTop)) : 0;
+
+                    // Signal 2: W3C VirtualKeyboard API boundingRect (Chrome Android 13 / SunmiOS)
+                    let vkInset = 0;
+                    try {
+                        if (navigator.virtualKeyboard && navigator.virtualKeyboard.boundingRect) {
+                            vkInset = Math.max(0, Math.round(Number(navigator.virtualKeyboard.boundingRect.height) || 0));
+                        }
+                    } catch (e) {}
+
+                    // Signal 3: Orientation-locked baseline delta (adjustResize Android WebViews where layoutH & vv.height shrink together)
+                    const currentVisibleH = Math.min(layoutH || rawVisibleH, rawVisibleH || layoutH);
+                    const baselineInset = (this._baselineHeight > 0 && this._hasEditableFocus())
+                        ? Math.max(0, Math.round(this._baselineHeight - currentVisibleH))
+                        : 0;
+
+                    const nativeInset = Math.max(vvInset, vkInset, baselineInset);
+
+                    // Signal 4: Strictly scoped Sunmi / Android Fullscreen Kiosk Fallback (only when Signals 1-3 all report 0)
+                    let fallbackInset = 0;
+                    if (nativeInset >= this.KB_OPEN_THRESHOLD_PX) {
+                        this._fallbackActive = false;
+                    } else if (this._fallbackActive && (this._isFallbackEligibleTarget(document.activeElement) || this._blurTimer !== null)) {
+                        fallbackInset = Math.round(Math.min(Math.max(layoutH * 0.44, 240), layoutH * 0.56));
+                    } else if (this._fallbackActive) {
+                        this._fallbackActive = false;
+                    }
+
+                    const rawInset = Math.max(nativeInset, fallbackInset);
                     const nextOpen = rawInset >= this.KB_OPEN_THRESHOLD_PX;
                     const nextInset = nextOpen ? rawInset : 0;
-                    const nextVisibleH = Math.max(240, Math.round(rawVisibleH || layoutH));
+
+                    let nextSource = 'none';
+                    if (nextOpen) {
+                        if (nativeInset >= this.KB_OPEN_THRESHOLD_PX) {
+                            if (vvInset >= vkInset && vvInset >= baselineInset) nextSource = 'visualViewport';
+                            else if (vkInset >= baselineInset) nextSource = 'virtualKeyboard';
+                            else nextSource = 'baseline';
+                        } else if (fallbackInset >= this.KB_OPEN_THRESHOLD_PX) {
+                            nextSource = 'fallback';
+                        }
+                    }
+
+                    const effectiveBaseH = Math.max(this._baselineHeight || layoutH, layoutH);
+                    const nextVisibleH = nextOpen
+                        ? Math.max(240, Math.round(Math.min(rawVisibleH || layoutH, Math.max(240, effectiveBaseH - nextInset))))
+                        : Math.max(240, Math.round(rawVisibleH || layoutH));
                     const nextAppH = nextOpen
-                        ? Math.max(this.appHeight || layoutH, layoutH)
+                        ? Math.max(this.appHeight || effectiveBaseH, effectiveBaseH)
                         : Math.max(240, Math.round(Math.max(layoutH, rawVisibleH)));
 
                     if (
                         nextOpen === this.isOpen &&
                         nextInset === this.kbInset &&
                         nextVisibleH === this.visibleHeight &&
-                        nextAppH === this.appHeight
+                        nextAppH === this.appHeight &&
+                        nextSource === this.source
                     ) {
                         return;
                     }
@@ -240,12 +372,14 @@
                     this.kbInset = nextInset;
                     this.visibleHeight = nextVisibleH;
                     this.appHeight = nextAppH;
+                    this.source = nextSource;
 
                     const root = document.documentElement;
                     root.style.setProperty('--kb-inset', `${nextInset}px`);
                     root.style.setProperty('--visible-vh', `${nextVisibleH}px`);
                     root.style.setProperty('--app-vh', `${nextAppH}px`);
                     root.setAttribute('data-kb-open', nextOpen ? 'true' : 'false');
+                    root.setAttribute('data-kb-source', nextSource);
                     this.notify();
                 } catch (e) {}
             },
@@ -261,21 +395,78 @@
             init() {
                 if (this._initialized) return;
                 this._initialized = true;
+                if (this._isAndroidTouchDevice()) {
+                    document.documentElement.setAttribute('data-android-gpu-safe', 'true');
+                }
+                this._resetBaseline();
                 this.update();
                 const onViewportChange = () => this.scheduleUpdate();
                 const onOrientationOrFullscreen = () => {
+                    this._clearFallbackTimer();
+                    this._clearBlurTimer();
+                    this._fallbackActive = false;
+                    this._resetBaseline();
                     this.scheduleUpdate();
                     // Re-measure after mobile browser URL bar / fullscreen transition settles
-                    setTimeout(() => this.scheduleUpdate(), 180);
+                    setTimeout(() => {
+                        this._resetBaseline();
+                        this.scheduleUpdate();
+                    }, 180);
+                };
+                const onFocusIn = (e) => {
+                    this._clearBlurTimer();
+                    if (!this._isAndroidTouchDevice()) return;
+                    this._clearFallbackTimer();
+                    const target = (e && e.target) ? e.target : document.activeElement;
+                    if (!this._isFallbackEligibleTarget(target)) {
+                        if (this._fallbackActive) {
+                            this._fallbackActive = false;
+                            this.scheduleUpdate();
+                        }
+                        return;
+                    }
+                    this.scheduleUpdate();
+                    if (this._fallbackActive) return;
+                    this._fallbackTimer = setTimeout(() => {
+                        this._fallbackTimer = null;
+                        if (!this._isFallbackEligibleTarget(document.activeElement)) return;
+                        this.update();
+                        if (!this.isOpen) {
+                            this._fallbackActive = true;
+                            this.update();
+                        }
+                    }, this.FALLBACK_DELAY_MS);
+                };
+                const onFocusOut = () => {
+                    this._clearFallbackTimer();
+                    if (this._fallbackActive) {
+                        this._clearBlurTimer();
+                        // 140ms settle guard prevents layout jump/flicker when jumping directly between fields (e.g. Email -> Password, Cash KHR -> Cash USD)
+                        this._blurTimer = setTimeout(() => {
+                            this._blurTimer = null;
+                            if (this._isFallbackEligibleTarget(document.activeElement)) return;
+                            if (this._fallbackActive) {
+                                this._fallbackActive = false;
+                                this.update();
+                            }
+                        }, this.BLUR_SETTLE_MS);
+                    }
                 };
                 window.addEventListener('resize', onViewportChange, { passive: true });
                 window.addEventListener('orientationchange', onOrientationOrFullscreen, { passive: true });
                 document.addEventListener('fullscreenchange', onOrientationOrFullscreen, { passive: true });
                 document.addEventListener('webkitfullscreenchange', onOrientationOrFullscreen, { passive: true });
+                document.addEventListener('focusin', onFocusIn, true);
+                document.addEventListener('focusout', onFocusOut, true);
                 if (window.visualViewport) {
                     window.visualViewport.addEventListener('resize', onViewportChange, { passive: true });
                     window.visualViewport.addEventListener('scroll', onViewportChange, { passive: true });
                 }
+                try {
+                    if (navigator.virtualKeyboard && typeof navigator.virtualKeyboard.addEventListener === 'function') {
+                        navigator.virtualKeyboard.addEventListener('geometrychange', onViewportChange);
+                    }
+                } catch (e) {}
             }
         };
         window.SolarisKeyboardViewport.init();
@@ -1870,8 +2061,11 @@
         }
         html[data-kb-open="true"] .pos-modal-backdrop {
             align-items: flex-start !important;
+            height: var(--visible-vh, 100dvh) !important;
+            bottom: auto !important;
+            overflow: hidden !important;
             padding-top: max(0.5rem, env(safe-area-inset-top)) !important;
-            padding-bottom: calc(var(--kb-inset, 0px) + 0.5rem) !important;
+            padding-bottom: 0.5rem !important;
             /* Phase 4C: Disable full-screen GPU backdrop blur while soft keyboard is open for 60fps Sunmi D3 Pro scrolling */
             backdrop-filter: none !important;
             -webkit-backdrop-filter: none !important;
@@ -1890,7 +2084,36 @@
         }
         html[data-kb-open="true"] .pos-modal-scroll {
             padding-top: 0.75rem !important;
-            padding-bottom: 3.5rem !important;
+            padding-bottom: 4.5rem !important;
+        }
+        /* Phase 4: 1-Tap Modal "Done" Keyboard Dismiss Button & Compact Shift Headers */
+        .pos-kb-done-btn {
+            display: none;
+        }
+        html[data-kb-open="true"] .pos-kb-done-btn {
+            display: inline-flex;
+        }
+        html[data-kb-open="true"] .pos-shift-subtabs {
+            padding-top: 0.35rem !important;
+            padding-bottom: 0.35rem !important;
+        }
+        html[data-kb-open="true"] .pos-shift-meta-strip,
+        html[data-kb-open="true"] .pos-shift-open-info {
+            padding: 0.5rem 0.75rem !important;
+        }
+        /* Phase A: Dual-Display GPU Compositor Relief (Sunmi D3 Pro / Android)
+           Avoids full-screen backdrop-filter framebuffer readbacks that cause 10.1" DisplayPort black flashes */
+        html[data-android-gpu-safe="true"] .backdrop-blur-sm,
+        html[data-android-gpu-safe="true"] .backdrop-blur-md,
+        html[data-android-gpu-safe="true"] .pos-modal-backdrop {
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
+        }
+        html[data-android-gpu-safe="true"] .pos-modal-backdrop {
+            background-color: rgba(2, 6, 23, 0.86) !important;
+        }
+        html[data-android-gpu-safe="true"][data-resolved-theme="daylight"] .pos-modal-backdrop {
+            background-color: rgba(15, 23, 42, 0.62) !important;
         }
         /* Hide duplicate native WebKit search clear/decoration icons on POS search input */
         .pos-search-input::-webkit-search-decoration,
@@ -4481,6 +4704,9 @@
         _windowMsgBound: false,
         _khqrDisplayBus: null,
         _lastSessionPayloadByShop: {},
+        _lastLocalPayloadHashByShop: {},
+        _pendingDisplayPayloadByShop: {},
+        _displayFlushTimerByShop: {},
         _lastCloudDisplayStatusByShop: {},
         _lastCloudPayloadHashByShop: {},
 
@@ -4597,7 +4823,14 @@
             return () => this.subscribers.delete(cb);
         },
         notifySubscribers(entry) { this.subscribers.forEach(fn => { try { fn(entry); } catch (e) {} }); },
-        stopSharedListeners() { this.clearActiveIntents(); },
+        stopSharedListeners() {
+            this.clearActiveIntents();
+            Object.keys(this._displayFlushTimerByShop || {}).forEach(sid => {
+                clearTimeout(this._displayFlushTimerByShop[sid]);
+                delete this._displayFlushTimerByShop[sid];
+            });
+            this._pendingDisplayPayloadByShop = {};
+        },
 
         _ensureDisplayWindowListener() {
             if (this._windowMsgBound) return;
@@ -4634,48 +4867,47 @@
             push(); setTimeout(push, 350); setTimeout(push, 900);
         },
 
-        broadcastCustomerDisplaySession(shopId, sessionPayload = null) {
-            if (!shopId || shopId === 'All') return;
-            const bridge = window.SolarisRenderBridge;
-            const authMeta = bridge?.authorizedMeta || null;
-            if (!bridge?.isShiftAuthorized || !authMeta?.cashierId || !authMeta?.shiftId) return;
+        _flushCustomerDisplaySession(shopId) {
+            const fullPayload = this._pendingDisplayPayloadByShop[shopId];
+            if (!fullPayload) return;
+            delete this._pendingDisplayPayloadByShop[shopId];
 
-            const payloadCashierId = String(sessionPayload?.cashierId || authMeta.cashierId).trim();
-            const payloadShiftId = String(sessionPayload?.shiftId || authMeta.shiftId).trim();
-            if (payloadCashierId !== String(authMeta.cashierId) || payloadShiftId !== String(authMeta.shiftId)) return;
-
-            this._ensureDisplayWindowListener();
-            const nowTs = Date.now();
-            const fullPayload = !sessionPayload
-                ? { status: 'IDLE', shopId, cashierId: payloadCashierId, shiftId: payloadShiftId, updatedAt: nowTs, sentAt: nowTs }
-                : { ...sessionPayload, shopId, cashierId: payloadCashierId, shiftId: payloadShiftId, updatedAt: nowTs, sentAt: nowTs };
+            // Phase B3: Local Payload Fingerprinting & Deduplication (skip identical local IPC repaints)
+            const localFpObj = { ...fullPayload };
+            delete localFpObj.updatedAt;
+            delete localFpObj.sentAt;
+            const localHash = JSON.stringify(localFpObj);
+            const isDuplicateLocal = this._lastLocalPayloadHashByShop[shopId] === localHash;
             this._lastSessionPayloadByShop[shopId] = fullPayload;
 
-            // 1. 0ms Direct postMessage
-            for (const win of Array.from(this._displayWindows)) {
-                if (!win || win.closed) { this._displayWindows.delete(win); continue; }
-                try { win.postMessage({ type: 'POS_DISPLAY_SESSION', shopId, payload: fullPayload }, '*'); } catch (e) {}
-            }
-            // 2. 0ms Same-Origin BroadcastChannel
-            try {
-                if (typeof BroadcastChannel !== 'undefined') {
-                    if (!this._khqrDisplayBus) {
-                        this._khqrDisplayBus = new BroadcastChannel('solaris_khqr_display_bus');
-                        this._khqrDisplayBus.onmessage = (ev) => {
-                            if (ev?.data?.type === 'REQUEST_POS_SYNC') {
-                                const sid = ev.data.shopId;
-                                if (sid && this._lastSessionPayloadByShop[sid]) {
-                                    this._khqrDisplayBus.postMessage({ type: 'POS_DISPLAY_SESSION', shopId: sid, payload: { ...this._lastSessionPayloadByShop[sid], sentAt: Date.now() } });
-                                }
-                            }
-                        };
-                    }
-                    this._khqrDisplayBus.postMessage({ type: 'POS_DISPLAY_SESSION', shopId, payload: fullPayload });
+            if (!isDuplicateLocal) {
+                this._lastLocalPayloadHashByShop[shopId] = localHash;
+                // 1. 0ms Direct postMessage
+                for (const win of Array.from(this._displayWindows)) {
+                    if (!win || win.closed) { this._displayWindows.delete(win); continue; }
+                    try { win.postMessage({ type: 'POS_DISPLAY_SESSION', shopId, payload: fullPayload }, '*'); } catch (e) {}
                 }
-            } catch (e) {}
-            // 3. Deferred localStorage write
-            const persist = () => { try { localStorage.setItem(`solaris_khqr_display_session_${shopId}`, JSON.stringify(fullPayload)); } catch (e) {} };
-            if (typeof queueMicrotask === 'function') queueMicrotask(persist); else setTimeout(persist, 0);
+                // 2. 0ms Same-Origin BroadcastChannel
+                try {
+                    if (typeof BroadcastChannel !== 'undefined') {
+                        if (!this._khqrDisplayBus) {
+                            this._khqrDisplayBus = new BroadcastChannel('solaris_khqr_display_bus');
+                            this._khqrDisplayBus.onmessage = (ev) => {
+                                if (ev?.data?.type === 'REQUEST_POS_SYNC') {
+                                    const sid = ev.data.shopId;
+                                    if (sid && this._lastSessionPayloadByShop[sid]) {
+                                        this._khqrDisplayBus.postMessage({ type: 'POS_DISPLAY_SESSION', shopId: sid, payload: { ...this._lastSessionPayloadByShop[sid], sentAt: Date.now() } });
+                                    }
+                                }
+                            };
+                        }
+                        this._khqrDisplayBus.postMessage({ type: 'POS_DISPLAY_SESSION', shopId, payload: fullPayload });
+                    }
+                } catch (e) {}
+                // 3. Deferred localStorage write
+                const persist = () => { try { localStorage.setItem(`solaris_khqr_display_session_${shopId}`, JSON.stringify(fullPayload)); } catch (e) {} };
+                if (typeof queueMicrotask === 'function') queueMicrotask(persist); else setTimeout(persist, 0);
+            }
 
             // 4. Lightweight Cross-Device Firestore sync
             if (this.isQuotaExceeded) return;
@@ -4691,6 +4923,48 @@
             this._lastCloudDisplayStatusByShop[shopId] = status;
             this._lastCloudPayloadHashByShop[shopId] = hash;
             db.collection('system_settings').doc(`khqr_display_${shopId}`).set(cloudPayload, { merge: true }).catch(() => {});
+        },
+
+        broadcastCustomerDisplaySession(shopId, sessionPayload = null) {
+            if (!shopId || shopId === 'All') return;
+            const bridge = window.SolarisRenderBridge;
+            const authMeta = bridge?.authorizedMeta || null;
+            if (!bridge?.isShiftAuthorized || !authMeta?.cashierId || !authMeta?.shiftId) return;
+
+            const payloadCashierId = String(sessionPayload?.cashierId || authMeta.cashierId).trim();
+            const payloadShiftId = String(sessionPayload?.shiftId || authMeta.shiftId).trim();
+            if (payloadCashierId !== String(authMeta.cashierId) || payloadShiftId !== String(authMeta.shiftId)) return;
+
+            this._ensureDisplayWindowListener();
+            const nowTs = Date.now();
+            const fullPayload = !sessionPayload
+                ? { status: 'IDLE', shopId, cashierId: payloadCashierId, shiftId: payloadShiftId, updatedAt: nowTs, sentAt: nowTs }
+                : { ...sessionPayload, shopId, cashierId: payloadCashierId, shiftId: payloadShiftId, updatedAt: nowTs, sentAt: nowTs };
+            // Phase B2: Trim heavy Base64 staticQrImage (>2KB) from local IPC channels whenever baseEmvPayload is already available
+            if (fullPayload.baseEmvPayload && typeof fullPayload.staticQrImage === 'string' && fullPayload.staticQrImage.length > 2048) {
+                delete fullPayload.staticQrImage;
+            }
+
+            this._lastSessionPayloadByShop[shopId] = fullPayload;
+            this._pendingDisplayPayloadByShop[shopId] = fullPayload;
+
+            // Phase B4: Flush PAID & IDLE immediately (0ms), coalesce rapid CART / ACTIVE bursts into 50ms frames
+            const status = fullPayload.status || 'IDLE';
+            if (status === 'PAID' || status === 'IDLE') {
+                if (this._displayFlushTimerByShop[shopId]) {
+                    clearTimeout(this._displayFlushTimerByShop[shopId]);
+                    delete this._displayFlushTimerByShop[shopId];
+                }
+                this._flushCustomerDisplaySession(shopId);
+                return;
+            }
+
+            if (!this._displayFlushTimerByShop[shopId]) {
+                this._displayFlushTimerByShop[shopId] = setTimeout(() => {
+                    delete this._displayFlushTimerByShop[shopId];
+                    this._flushCustomerDisplaySession(shopId);
+                }, 50);
+            }
         },
 
         doesMessageMatchOrder(parsedAba, order, shop) {
@@ -6658,34 +6932,68 @@
             if (!active) return;
             const container = containerRef?.current;
             if (!container) return;
-            let timerId = null;
+            let timers = [];
 
-            const scrollActiveField = (targetEl) => {
+            const clearTimers = () => {
+                if (timers.length > 0) {
+                    timers.forEach(id => clearTimeout(id));
+                    timers = [];
+                }
+            };
+
+            const scrollFieldIntoScrollHost = (targetEl) => {
                 const el = targetEl || document.activeElement;
                 if (!el || !container.contains(el)) return;
                 const tag = el.tagName;
                 if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') return;
                 if (el.readOnly || el.disabled) return;
-                if (timerId) clearTimeout(timerId);
-                timerId = setTimeout(() => {
-                    timerId = null;
-                    try {
-                        el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
-                    } catch (e) {
-                        try { el.scrollIntoView(false); } catch (err) {}
-                    }
-                }, 160);
+                if (String(el.getAttribute && el.getAttribute('inputmode') || el.inputMode || '').toLowerCase() === 'none') return;
+
+                const scrollHost = (el.closest && el.closest('.pos-modal-scroll')) || container.querySelector('.pos-modal-scroll') || container;
+                if (!scrollHost || typeof scrollHost.getBoundingClientRect !== 'function') return;
+
+                const hostRect = scrollHost.getBoundingClientRect();
+                const elRect = el.getBoundingClientRect();
+                const topPad = 18;
+                const bottomPad = 28;
+
+                if (elRect.top < hostRect.top + topPad) {
+                    scrollHost.scrollBy({
+                        top: elRect.top - (hostRect.top + topPad),
+                        behavior: 'smooth'
+                    });
+                } else if (elRect.bottom > hostRect.bottom - bottomPad) {
+                    scrollHost.scrollBy({
+                        top: elRect.bottom - (hostRect.bottom - bottomPad),
+                        behavior: 'smooth'
+                    });
+                }
             };
 
-            const onFocusIn = (e) => scrollActiveField(e.target);
+            const scheduleScrollActiveField = (targetEl) => {
+                clearTimers();
+                requestAnimationFrame(() => scrollFieldIntoScrollHost(targetEl));
+                timers = [
+                    setTimeout(() => scrollFieldIntoScrollHost(targetEl), 120),
+                    setTimeout(() => scrollFieldIntoScrollHost(targetEl), 320)
+                ];
+            };
+
+            const onFocusIn = (e) => scheduleScrollActiveField(e.target);
             container.addEventListener('focusin', onFocusIn);
 
+            let lastVisibleH = window.SolarisKeyboardViewport?.visibleHeight || 0;
             const unsubKb = window.SolarisKeyboardViewport?.subscribe?.((st) => {
-                if (st?.isOpen) scrollActiveField(document.activeElement);
+                if (st?.isOpen && st.visibleHeight !== lastVisibleH) {
+                    lastVisibleH = st.visibleHeight;
+                    scheduleScrollActiveField(document.activeElement);
+                } else if (!st?.isOpen) {
+                    lastVisibleH = st?.visibleHeight || 0;
+                }
             }) || (() => {});
 
             return () => {
-                if (timerId) clearTimeout(timerId);
+                clearTimers();
                 container.removeEventListener('focusin', onFocusIn);
                 unsubKb();
             };
@@ -6724,16 +7032,38 @@
     const ModalHeader = ({ title, onClose }) => (
         <div className="pos-modal-header px-4 sm:px-5 py-3.5 bg-slate-900 border-b border-slate-700/90 flex items-center justify-between gap-3 shrink-0">
             <h3 className="text-sm sm:text-base font-black text-white truncate">{title}</h3>
-            {typeof onClose === 'function' && (
+            <div className="flex items-center gap-2 shrink-0">
                 <button
                     type="button"
-                    onClick={onClose}
-                    className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center shrink-0 transition"
-                    aria-label="Close modal"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                        if (document.activeElement && typeof document.activeElement.blur === 'function') {
+                            document.activeElement.blur();
+                        }
+                        try {
+                            if (navigator.virtualKeyboard && typeof navigator.virtualKeyboard.hide === 'function') {
+                                navigator.virtualKeyboard.hide();
+                            }
+                        } catch (e) {}
+                    }}
+                    className="pos-kb-done-btn h-8 px-2.5 rounded-xl bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/40 text-[11px] font-bold items-center gap-1.5 transition"
+                    title="Hide Keyboard"
+                    aria-label="Hide Keyboard"
                 >
-                    <i className="fas fa-times text-xs"></i>
+                    <i className="fas fa-keyboard text-[10px]"></i>
+                    <span>Done</span>
                 </button>
-            )}
+                {typeof onClose === 'function' && (
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        className="w-8 h-8 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center shrink-0 transition"
+                        aria-label="Close modal"
+                    >
+                        <i className="fas fa-times text-xs"></i>
+                    </button>
+                )}
+            </div>
         </div>
     );
 
@@ -7946,6 +8276,7 @@
             const st = window.SolarisKeyboardViewport?.getState?.();
             return {
                 height: st?.visibleHeight || window.visualViewport?.height || window.innerHeight || 0,
+                kbInset: Number(st?.kbInset) || 0,
                 keyboardOpen: Boolean(st?.isOpen)
             };
         });
@@ -7956,56 +8287,118 @@
         const passwordFieldRef = useRef(null);
         const passwordInputRef = useRef(null);
         const submitBtnRef = useRef(null);
+        const blurTimerRef = useRef(null);
+        const scrollTimersRef = useRef([]);
+
+        const clearScrollTimers = useCallback(() => {
+            if (scrollTimersRef.current.length > 0) {
+                scrollTimersRef.current.forEach(id => clearTimeout(id));
+                scrollTimersRef.current = [];
+            }
+        }, []);
 
         useEffect(() => {
             const unsubTheme = window.SolarisThemeManager?.subscribe(setThemeState) || (() => {});
             const unsubViewport = window.SolarisKeyboardViewport?.subscribe((st) => {
                 setViewportState(prev => {
                     const nextHeight = st?.visibleHeight || window.innerHeight || 0;
+                    const nextInset = Number(st?.kbInset) || 0;
                     const nextOpen = Boolean(st?.isOpen);
-                    if (prev.height === nextHeight && prev.keyboardOpen === nextOpen) return prev;
-                    return { height: nextHeight, keyboardOpen: nextOpen };
+                    if (prev.height === nextHeight && prev.kbInset === nextInset && prev.keyboardOpen === nextOpen) return prev;
+                    return { height: nextHeight, kbInset: nextInset, keyboardOpen: nextOpen };
                 });
             }) || (() => {});
             return () => {
                 unsubTheme();
                 unsubViewport();
+                clearScrollTimers();
+                if (blurTimerRef.current) {
+                    clearTimeout(blurTimerRef.current);
+                    blurTimerRef.current = null;
+                }
             };
-        }, []);
+        }, [clearScrollTimers]);
 
-        // Ensure the focused field (especially Password) and Sign In button stay clearly visible above the keyboard
+        // Dual-tick bounding-rect scroll so focused input + Sign In CTA stay clearly above Sunmi D3 Pro IME
         const scrollFieldIntoView = useCallback((fieldName) => {
+            clearScrollTimers();
             const targetEl = fieldName === 'password'
                 ? (passwordFieldRef.current || passwordInputRef.current)
                 : (emailFieldRef.current || emailInputRef.current);
 
             const performScroll = () => {
-                if (targetEl && typeof targetEl.scrollIntoView === 'function') {
-                    targetEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+                const container = scrollContainerRef.current;
+                if (!container || !targetEl) return;
+
+                const containerRect = container.getBoundingClientRect();
+                const targetRect = targetEl.getBoundingClientRect();
+                const topPad = 14;
+                const bottomPad = 24;
+
+                if (targetRect.top < containerRect.top + topPad) {
+                    container.scrollBy({
+                        top: targetRect.top - (containerRect.top + topPad),
+                        behavior: 'smooth'
+                    });
+                } else if (targetRect.bottom > containerRect.bottom - bottomPad) {
+                    container.scrollBy({
+                        top: targetRect.bottom - (containerRect.bottom - bottomPad),
+                        behavior: 'smooth'
+                    });
                 }
-                // On very short viewports, ensure the Sign In button stays reachable right below Password
-                if (fieldName === 'password' && submitBtnRef.current && scrollContainerRef.current) {
-                    const container = scrollContainerRef.current;
+
+                // When Password is active, also keep the Sign In button reachable right below without pushing Password off-top
+                if (fieldName === 'password' && submitBtnRef.current) {
                     const btnRect = submitBtnRef.current.getBoundingClientRect();
-                    const containerRect = container.getBoundingClientRect();
-                    if (btnRect.bottom > containerRect.bottom - 12) {
-                        container.scrollBy({
-                            top: btnRect.bottom - containerRect.bottom + 20,
-                            behavior: 'smooth'
-                        });
+                    const overflowBottom = btnRect.bottom - (containerRect.bottom - 16);
+                    if (overflowBottom > 0) {
+                        const maxSafeShift = Math.max(0, targetRect.top - (containerRect.top + topPad));
+                        const shift = Math.min(overflowBottom, maxSafeShift);
+                        if (shift > 4) {
+                            container.scrollBy({ top: shift, behavior: 'smooth' });
+                        }
                     }
                 }
             };
 
             requestAnimationFrame(performScroll);
-            setTimeout(performScroll, 220);
-        }, []);
+            scrollTimersRef.current = [
+                setTimeout(performScroll, 120),
+                setTimeout(performScroll, 320)
+            ];
+        }, [clearScrollTimers]);
 
         useEffect(() => {
             if (focusedField) {
                 scrollFieldIntoView(focusedField);
             }
-        }, [focusedField, viewportState.height, scrollFieldIntoView]);
+        }, [focusedField, viewportState.height, viewportState.kbInset, scrollFieldIntoView]);
+
+        const handleFieldFocus = useCallback((fieldName) => {
+            if (blurTimerRef.current) {
+                clearTimeout(blurTimerRef.current);
+                blurTimerRef.current = null;
+            }
+            setFocusedField(fieldName);
+        }, []);
+
+        const handleFieldBlur = useCallback(() => {
+            if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
+            // 150ms settle guard prevents layout bounce when moving directly from Email -> Password
+            blurTimerRef.current = setTimeout(() => {
+                blurTimerRef.current = null;
+                if (document.activeElement !== emailInputRef.current && document.activeElement !== passwordInputRef.current) {
+                    setFocusedField(null);
+                }
+            }, 150);
+        }, []);
+
+        const handleDismissKeyboard = useCallback(() => {
+            if (document.activeElement && typeof document.activeElement.blur === 'function') {
+                document.activeElement.blur();
+            }
+            setFocusedField(null);
+        }, []);
 
         const handleLogin = async (e) => {
             e.preventDefault();
@@ -8046,68 +8439,89 @@
                 style={{
                     height: viewportState.keyboardOpen && viewportState.height
                         ? `${viewportState.height}px`
-                        : 'var(--app-vh, 100dvh)',
-                    minHeight: viewportState.keyboardOpen ? undefined : 'var(--app-vh, 100dvh)'
+                        : 'var(--visible-vh, var(--app-vh, 100dvh))',
+                    minHeight: viewportState.keyboardOpen ? undefined : 'var(--app-vh, 100dvh)',
+                    paddingBottom: viewportState.keyboardOpen
+                        ? '1.75rem'
+                        : 'max(1.25rem, env(safe-area-inset-bottom))'
                 }}
-                className="w-full bg-[#0a0f1c] overflow-y-auto overscroll-contain px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))] flex flex-col items-center transition-[height] duration-150"
+                className="w-full bg-[#0a0f1c] overflow-y-auto overscroll-contain scroll-pb-24 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] flex flex-col items-center transition-[height] duration-150"
             >
-                {/* Dedicated Non-Overlapping Top Bar for Appearance Mode Switcher */}
-                <div className="w-full max-w-md flex justify-end shrink-0 mb-2">
-                    <div className="bg-slate-900/90 border border-slate-700 rounded-xl p-1 flex items-center gap-1 shadow-lg">
-                        {[
-                            { id: 'system', label: 'System', icon: 'fa-desktop' },
-                            { id: 'daylight', label: 'Daylight', icon: 'fa-sun' },
-                            { id: 'current', label: 'Current', icon: 'fa-moon' }
-                        ].map(opt => (
-                            <button
-                                key={opt.id}
-                                type="button"
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={() => window.SolarisThemeManager?.apply(opt.id, true)}
-                                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 transition ${
-                                    themeState.mode === opt.id
-                                        ? 'bg-blue-600 text-white shadow'
-                                        : 'text-slate-400 hover:text-white hover:bg-slate-800'
-                                }`}
-                                title={`Switch to ${opt.label} mode`}
-                            >
-                                <i className={`fas ${opt.icon} text-[10px]`}></i>
-                                <span>{opt.label}</span>
-                            </button>
-                        ))}
+                {/* Dedicated Non-Overlapping Top Bar for Appearance Mode Switcher (auto-hidden while typing on landscape POS) */}
+                {!isCompactLayout && (
+                    <div className="w-full max-w-md flex justify-end shrink-0 mb-2">
+                        <div className="bg-slate-900/90 border border-slate-700 rounded-xl p-1 flex items-center gap-1 shadow-lg">
+                            {[
+                                { id: 'system', label: 'System', icon: 'fa-desktop' },
+                                { id: 'daylight', label: 'Daylight', icon: 'fa-sun' },
+                                { id: 'current', label: 'Current', icon: 'fa-moon' }
+                            ].map(opt => (
+                                <button
+                                    key={opt.id}
+                                    type="button"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={() => window.SolarisThemeManager?.apply(opt.id, true)}
+                                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 transition ${
+                                        themeState.mode === opt.id
+                                            ? 'bg-blue-600 text-white shadow'
+                                            : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                                    }`}
+                                    title={`Switch to ${opt.label} mode`}
+                                >
+                                    <i className={`fas ${opt.icon} text-[10px]`}></i>
+                                    <span>{opt.label}</span>
+                                </button>
+                            ))}
+                        </div>
                     </div>
-                </div>
+                )}
 
-                {/* Login Card: Top-aligns & compacts smoothly when keyboard opens so Password is never blocked */}
+                {/* Login Card: Top-aligns & compacts smoothly when keyboard opens so Email, Password & Sign In stay unobstructed */}
                 <div
                     className={`w-full max-w-md bg-slate-900/90 rounded-[1.75rem] border border-slate-700/60 shadow-2xl animate-fade-in-up shrink-0 transition-all duration-200 ${
                         isCompactLayout
-                            ? 'mt-1 mb-6 p-5 sm:p-6 space-y-3.5'
+                            ? 'mt-1 mb-4 p-4 sm:p-5 space-y-3'
                             : 'my-auto p-6 sm:p-8 space-y-6'
                     }`}
                 >
-                    <div className={isCompactLayout ? 'flex items-center gap-3 text-left' : 'text-center'}>
-                        <div className={`bg-gradient-to-br from-emerald-500 to-blue-600 rounded-2xl flex items-center justify-center overflow-hidden border border-slate-700/80 shadow-lg shrink-0 transition-all duration-200 ${
-                            isCompactLayout ? 'w-11 h-11' : 'w-16 h-16 mx-auto mb-4'
-                        }`}>
-                            <img
-                                src={window.SOLARIS_APP_LOGO_URL || 'https://i.imgur.com/KXYkgJa.jpeg'}
-                                alt={appName}
-                                referrerPolicy="no-referrer"
-                                onError={(e) => {
-                                    e.currentTarget.style.display = 'none';
-                                    if (e.currentTarget.nextElementSibling) e.currentTarget.nextElementSibling.style.display = 'flex';
-                                }}
-                                className="w-full h-full object-cover"
-                            />
-                            <div style={{ display: 'none' }} className="w-full h-full items-center justify-center">
-                                <i className={`fas fa-cash-register text-white ${isCompactLayout ? 'text-lg' : 'text-3xl'}`}></i>
+                    <div className={isCompactLayout ? 'flex items-center justify-between gap-3 text-left' : 'text-center'}>
+                        <div className={isCompactLayout ? 'flex items-center gap-3 min-w-0' : ''}>
+                            <div className={`bg-gradient-to-br from-emerald-500 to-blue-600 rounded-2xl flex items-center justify-center overflow-hidden border border-slate-700/80 shadow-lg shrink-0 transition-all duration-200 ${
+                                isCompactLayout ? 'w-10 h-10' : 'w-16 h-16 mx-auto mb-4'
+                            }`}>
+                                <img
+                                    src={window.SOLARIS_APP_LOGO_URL || 'https://i.imgur.com/KXYkgJa.jpeg'}
+                                    alt={appName}
+                                    referrerPolicy="no-referrer"
+                                    onError={(e) => {
+                                        e.currentTarget.style.display = 'none';
+                                        if (e.currentTarget.nextElementSibling) e.currentTarget.nextElementSibling.style.display = 'flex';
+                                    }}
+                                    className="w-full h-full object-cover"
+                                />
+                                <div style={{ display: 'none' }} className="w-full h-full items-center justify-center">
+                                    <i className={`fas fa-cash-register text-white ${isCompactLayout ? 'text-base' : 'text-3xl'}`}></i>
+                                </div>
+                            </div>
+                            <div className="min-w-0">
+                                <h1 className={`${isCompactLayout ? 'text-base sm:text-lg' : 'text-2xl'} font-black text-white truncate`}>{appName}</h1>
+                                <p className="text-xs text-slate-400 mt-0.5 truncate">Fast Standalone POS Cashier App</p>
                             </div>
                         </div>
-                        <div className="min-w-0">
-                            <h1 className={`${isCompactLayout ? 'text-lg' : 'text-2xl'} font-black text-white truncate`}>{appName}</h1>
-                            <p className="text-xs text-slate-400 mt-0.5 truncate">Fast Standalone POS Cashier App</p>
-                        </div>
+
+                        {isCompactLayout && (
+                            <button
+                                type="button"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={handleDismissKeyboard}
+                                className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 text-[11px] font-bold flex items-center gap-1.5 shrink-0 transition"
+                                title="Hide Keyboard"
+                            >
+                                <i className="fas fa-keyboard text-[10px]"></i>
+                                <span>Done</span>
+                            </button>
+                        )}
+
                         {checkingSession && !isCompactLayout && (
                             <div className="mt-2.5 inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/30 text-blue-300 text-[11px] font-semibold">
                                 <span className="w-2 h-2 rounded-full bg-blue-400 animate-ping"></span>
@@ -8116,10 +8530,10 @@
                         )}
                     </div>
 
-                    <form onSubmit={handleLogin} className={isCompactLayout ? 'space-y-3' : 'space-y-4'}>
-                        {displayError && <div className="bg-red-500/15 border border-red-500/40 text-red-300 text-xs p-3 rounded-xl">{displayError}</div>}
+                    <form onSubmit={handleLogin} className={isCompactLayout ? 'space-y-2.5' : 'space-y-4'}>
+                        {displayError && <div className="bg-red-500/15 border border-red-500/40 text-red-300 text-xs p-2.5 rounded-xl">{displayError}</div>}
                         <div ref={emailFieldRef} className="scroll-mt-4 scroll-mb-24">
-                            <label className="block text-xs font-bold text-slate-400 uppercase mb-1.5">Cashier Email</label>
+                            <label className="block text-xs font-bold text-slate-400 uppercase mb-1">Cashier Email</label>
                             <input
                                 ref={emailInputRef}
                                 type="email"
@@ -8129,24 +8543,20 @@
                                 enterKeyHint="next"
                                 value={email}
                                 onChange={e => { setEmail(e.target.value); if (externalError && onClearExternalError) onClearExternalError(); }}
-                                onFocus={() => setFocusedField('email')}
-                                onBlur={() => setTimeout(() => {
-                                    if (document.activeElement !== emailInputRef.current && document.activeElement !== passwordInputRef.current) {
-                                        setFocusedField(null);
-                                    }
-                                }, 120)}
+                                onFocus={() => handleFieldFocus('email')}
+                                onBlur={handleFieldBlur}
                                 onKeyDown={e => {
                                     if (e.key === 'Enter' && passwordInputRef.current) {
                                         e.preventDefault();
                                         passwordInputRef.current.focus();
                                     }
                                 }}
-                                className="w-full bg-slate-950 text-white px-4 py-3 rounded-xl border border-slate-700 focus:border-blue-500 focus:ring-1 focus:ring-blue-500/40 outline-none text-base sm:text-sm"
+                                className="w-full bg-slate-950 text-white px-4 py-2.5 sm:py-3 rounded-xl border border-slate-700 focus:border-blue-500 focus:ring-1 focus:ring-blue-500/40 outline-none text-base sm:text-sm"
                                 placeholder="cashier@shop.com"
                             />
                         </div>
                         <div ref={passwordFieldRef} className="scroll-mt-4 scroll-mb-28">
-                            <label className="block text-xs font-bold text-slate-400 uppercase mb-1.5">Password</label>
+                            <label className="block text-xs font-bold text-slate-400 uppercase mb-1">Password</label>
                             <div className="relative">
                                 <input
                                     ref={passwordInputRef}
@@ -8156,13 +8566,9 @@
                                     enterKeyHint="go"
                                     value={password}
                                     onChange={e => setPassword(e.target.value)}
-                                    onFocus={() => setFocusedField('password')}
-                                    onBlur={() => setTimeout(() => {
-                                        if (document.activeElement !== emailInputRef.current && document.activeElement !== passwordInputRef.current) {
-                                            setFocusedField(null);
-                                        }
-                                    }, 120)}
-                                    className="w-full bg-slate-950 text-white px-4 py-3 pr-12 rounded-xl border border-slate-700 focus:border-blue-500 focus:ring-1 focus:ring-blue-500/40 outline-none text-base sm:text-sm"
+                                    onFocus={() => handleFieldFocus('password')}
+                                    onBlur={handleFieldBlur}
+                                    className="w-full bg-slate-950 text-white px-4 py-2.5 sm:py-3 pr-12 rounded-xl border border-slate-700 focus:border-blue-500 focus:ring-1 focus:ring-blue-500/40 outline-none text-base sm:text-sm"
                                     placeholder="••••••••"
                                 />
                                 <button
@@ -8180,7 +8586,7 @@
                             ref={submitBtnRef}
                             type="submit"
                             disabled={loading}
-                            className="w-full py-3.5 rounded-xl bg-gradient-to-r from-emerald-600 to-blue-600 hover:from-emerald-500 hover:to-blue-500 text-white font-black text-sm shadow-lg flex items-center justify-center gap-2 disabled:opacity-60 active:scale-[0.99] transition"
+                            className="w-full py-3 sm:py-3.5 rounded-xl bg-gradient-to-r from-emerald-600 to-blue-600 hover:from-emerald-500 hover:to-blue-500 text-white font-black text-sm shadow-lg flex items-center justify-center gap-2 disabled:opacity-60 active:scale-[0.99] transition"
                         >
                             {loading ? <div className="loader w-5 h-5"></div> : <><i className="fas fa-sign-in-alt"></i> Sign In to POS Terminal</>}
                         </button>
@@ -12958,6 +13364,23 @@
         const [closedShiftData, setClosedShiftData] = useState(null);
         const [isSavingImage, setIsSavingImage] = useState(false);
         const shiftSummaryRef = useRef(null);
+        const cashKhrRef = useRef(null);
+        const cashUsdRef = useRef(null);
+        const bankKhrRef = useRef(null);
+        const bankUsdRef = useRef(null);
+        const closingFloatRef = useRef(null);
+        const closeNoteRef = useRef(null);
+        const isAndroidTouch = Boolean(window.SolarisKeyboardViewport?._isAndroidTouchDevice?.());
+
+        const focusNextField = useCallback((nextRef) => (e) => {
+            if (e.key !== 'Enter') return;
+            e.preventDefault();
+            if (nextRef?.current) {
+                nextRef.current.focus();
+            } else if (e.currentTarget && typeof e.currentTarget.blur === 'function') {
+                e.currentTarget.blur();
+            }
+        }, []);
 
         const formatNumber = useCallback((val) => {
             if (val === null || val === undefined || val === '') return '';
@@ -13470,7 +13893,7 @@
             const isCloseView = modalMode === 'close';
             const isWideLayout = isCloseView || activeSubTab === 'report';
             return (
-                <div className="px-4 sm:px-5 py-2.5 bg-slate-900/80 border-b border-slate-700/80 flex items-center justify-between gap-3 shrink-0">
+                <div className="pos-shift-subtabs px-4 sm:px-5 py-2.5 bg-slate-900/80 border-b border-slate-700/80 flex items-center justify-between gap-3 shrink-0">
                     <div
                         role="tablist"
                         aria-label="Shift Management Sections"
@@ -13577,7 +14000,7 @@
                                 </div>
                             )}
 
-                            <div className="bg-slate-900/70 p-3.5 rounded-xl border border-slate-700 space-y-3 text-xs">
+                            <div className="pos-shift-open-info bg-slate-900/70 p-3.5 rounded-xl border border-slate-700 space-y-3 text-xs">
                                 <div>
                                     <div className="flex items-center justify-between gap-2 mb-1.5">
                                         <label
@@ -13679,14 +14102,14 @@
                                                     : 'bg-slate-900/60 text-slate-400 border-slate-700 hover:text-white'
                                             }`}
                                         >
-                                            <i className={`fas ${s === 'AM' ? 'fa-sun text-amber-400' : 'fa-moon text-indigo-300'} mr-1.5`}></i>
+                                            <i className={`fas ${s === 'AM' ? 'fa-sun' : 'fa-moon'} mr-1.5`}></i>
                                             {s} Shift
                                         </button>
                                     ))}
                                 </div>
                             </div>
 
-                            <div>
+                            <div className="scroll-mb-24">
                                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-300 mb-1.5">
                                     Starting Float Cash in Drawer (KHR)
                                 </label>
@@ -13695,11 +14118,18 @@
                                     <input
                                         type="text"
                                         inputMode="numeric"
+                                        enterKeyHint="done"
                                         value={startCash}
                                         onChange={(e) => setStartCash(formatNumber(e.target.value))}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter') {
+                                                e.preventDefault();
+                                                e.currentTarget.blur();
+                                            }
+                                        }}
                                         className="w-full bg-slate-900 text-white text-2xl font-black pl-10 pr-4 py-3.5 rounded-xl border border-slate-600 focus:border-emerald-500 outline-none text-right font-mono"
                                         placeholder="0"
-                                        autoFocus
+                                        autoFocus={!isAndroidTouch}
                                     />
                                 </div>
                             </div>
@@ -13883,7 +14313,7 @@
 
                     <div className="space-y-4">
                         {/* Shift Metadata & Performance Strip */}
-                        <div className="bg-slate-900/75 border border-slate-700/90 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                        <div className="pos-shift-meta-strip bg-slate-900/75 border border-slate-700/90 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
                             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
                                 <div>
                                     <span className="text-slate-400">Cashier: </span>
@@ -13956,10 +14386,13 @@
                                             <div className="relative">
                                                 <span className="absolute left-3 top-1/2 -translate-y-1/2 font-black text-emerald-400">៛</span>
                                                 <input
+                                                    ref={cashKhrRef}
                                                     type="text"
                                                     inputMode="numeric"
+                                                    enterKeyHint="next"
                                                     value={actualCashKHR}
                                                     onChange={handleCurrencyInput(setActualCashKHR)}
+                                                    onKeyDown={focusNextField(cashUsdRef)}
                                                     placeholder="0"
                                                     className="w-full bg-slate-800 text-white font-mono text-base font-black pl-8 pr-3 py-2.5 rounded-xl border border-slate-600 focus:border-emerald-500 outline-none text-right"
                                                 />
@@ -13980,10 +14413,13 @@
                                             <div className="relative">
                                                 <span className="absolute left-3 top-1/2 -translate-y-1/2 font-black text-emerald-400">$</span>
                                                 <input
+                                                    ref={cashUsdRef}
                                                     type="text"
                                                     inputMode="decimal"
+                                                    enterKeyHint="next"
                                                     value={actualCashUSD}
                                                     onChange={handleCurrencyInput(setActualCashUSD)}
+                                                    onKeyDown={focusNextField(bankKhrRef)}
                                                     placeholder="0.00"
                                                     className="w-full bg-slate-800 text-white font-mono text-base font-black pl-8 pr-3 py-2.5 rounded-xl border border-slate-600 focus:border-emerald-500 outline-none text-right"
                                                 />
@@ -14009,10 +14445,13 @@
                                             <div className="relative">
                                                 <span className="absolute left-3 top-1/2 -translate-y-1/2 font-black text-sky-400">៛</span>
                                                 <input
+                                                    ref={bankKhrRef}
                                                     type="text"
                                                     inputMode="numeric"
+                                                    enterKeyHint="next"
                                                     value={actualBankKHR}
                                                     onChange={handleCurrencyInput(setActualBankKHR)}
+                                                    onKeyDown={focusNextField(bankUsdRef)}
                                                     placeholder="0"
                                                     className="w-full bg-slate-800 text-white font-mono text-base font-black pl-8 pr-3 py-2.5 rounded-xl border border-slate-600 focus:border-sky-500 outline-none text-right"
                                                 />
@@ -14023,10 +14462,13 @@
                                             <div className="relative">
                                                 <span className="absolute left-3 top-1/2 -translate-y-1/2 font-black text-sky-400">$</span>
                                                 <input
+                                                    ref={bankUsdRef}
                                                     type="text"
                                                     inputMode="decimal"
+                                                    enterKeyHint="next"
                                                     value={actualBankUSD}
                                                     onChange={handleCurrencyInput(setActualBankUSD)}
+                                                    onKeyDown={focusNextField(closingFloatRef)}
                                                     placeholder="0.00"
                                                     className="w-full bg-slate-800 text-white font-mono text-base font-black pl-8 pr-3 py-2.5 rounded-xl border border-slate-600 focus:border-sky-500 outline-none text-right"
                                                 />
@@ -14036,7 +14478,7 @@
                                 </div>
 
                                 {/* 3. Closing Floating Cash Verification & Handover Note */}
-                                <div className="bg-slate-900/75 border border-slate-700 rounded-2xl p-3.5 space-y-3">
+                                <div className="bg-slate-900/75 border border-slate-700 rounded-2xl p-3.5 space-y-3 scroll-mb-24">
                                     <div>
                                         <div className="flex items-center justify-between gap-2 mb-1">
                                             <label className="text-xs font-bold text-amber-300">
@@ -14053,10 +14495,13 @@
                                         <div className="relative">
                                             <span className="absolute left-3 top-1/2 -translate-y-1/2 font-black text-amber-400">៛</span>
                                             <input
+                                                ref={closingFloatRef}
                                                 type="text"
                                                 inputMode="numeric"
+                                                enterKeyHint="next"
                                                 value={closingFloatCash}
                                                 onChange={handleCurrencyInput(setClosingFloatCash)}
+                                                onKeyDown={focusNextField(closeNoteRef)}
                                                 placeholder={`Must equal ៛${khrFormatter.format(reconciliation.expectedFloat)}`}
                                                 className={`w-full bg-slate-800 text-white font-mono text-base font-black pl-8 pr-3 py-2.5 rounded-xl border outline-none text-right transition ${
                                                     reconciliation.isFloatMatched
@@ -14072,7 +14517,9 @@
                                             Handover Note {isOverrideClose ? '(Required for Override) *' : '(Optional)'}
                                         </label>
                                         <textarea
+                                            ref={closeNoteRef}
                                             rows={2}
+                                            enterKeyHint="done"
                                             value={note}
                                             onChange={e => setNote(e.target.value)}
                                             placeholder={isOverrideClose ? 'Explain why you are overriding & closing this cashier shift...' : 'Optional variance explanation or handover remark...'}
@@ -19391,8 +19838,8 @@
             return loyaltyRate > 0 ? Math.floor(cartTotal * (loyaltyRate / 100)) : 0;
         }, [selectedCustomerId, cartTotal, activeLoyaltyRule, loyaltyRate]);
 
-        // 0ms Pre-Paint Synchronous Broadcast of Live Cart to Customer Display (`POS-KHRQ.html`) — Strictly Shift Owner Only
-        React.useLayoutEffect(() => {
+        // Phase B1: Non-Blocking Post-Paint Broadcast of Live Cart to Customer Display (`POS-KHRQ.html`) — Strictly Shift Owner Only
+        useEffect(() => {
             if (!hasOwnOpenShift || !activeShop?.id || showPaymentModal || completedReceipt || thankYouModalData || showKhqrSimulatorModal) return;
             if (cart.length === 0) {
                 window.SolarisPayWayVerifier.broadcastCustomerDisplaySession(activeShop.id, {
@@ -19563,11 +20010,10 @@
                 lastAddedTimerRef.current = null;
                 setLastAddedProductId(null);
             }, 1400);
-            requestAnimationFrame(() => {
-                if (cartListRef.current) {
-                    cartListRef.current.scrollTo({ top: 0, behavior: 'smooth' });
-                }
-            });
+            // Phase A: Instant scroll reset avoids GPU smooth-scroll layer contention with the 10.1" external display
+            if (cartListRef.current && cartListRef.current.scrollTop !== 0) {
+                cartListRef.current.scrollTop = 0;
+            }
             refocusSearchInput();
         }, [hasOwnOpenShift, showScanToast, setShowShiftModal, activeShop?.id, refocusSearchInput]);
 
