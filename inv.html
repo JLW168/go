@@ -1038,6 +1038,17 @@
             html[data-theme="light"] input[type="date"] {
                 color-scheme: light !important;
             }
+            html[data-theme="light"] select {
+                color-scheme: light !important;
+            }
+            html[data-theme="light"] select option,
+            html[data-theme="light"] select optgroup {
+                background-color: #ffffff !important;
+                color: #0f172a !important;
+            }
+            html[data-theme="light"] select option:disabled {
+                color: #94a3b8 !important;
+            }
             html[data-theme="light"] input::placeholder,
             html[data-theme="light"] textarea::placeholder {
                 color: #94a3b8 !important;
@@ -7173,7 +7184,7 @@
 
             const unsubscribe = query.onSnapshot({ includeMetadataChanges: true }, (querySnapshot) => {
                 retryAttemptRef.current = 0;
-                const items = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                const items = querySnapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }));
                 const isFromCache = !!querySnapshot.metadata?.fromCache;
                 const hasPendingWrites = !!querySnapshot.metadata?.hasPendingWrites;
 
@@ -7240,7 +7251,7 @@
                 } catch (serverErr) {
                     snap = await query.get();
                 }
-                const items = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                const items = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
                 if (window.SolarisCollectionMutator && typeof window.SolarisCollectionMutator.reconcileWithSnapshot === 'function') {
                     window.SolarisCollectionMutator.reconcileWithSnapshot(collectionName, items);
                 }
@@ -17821,6 +17832,8 @@
                 setBizTypeFilter(pageData.bizTypeFilter);
             }
             if (pageData.bankStateStatusFilter) setBankStateStatusFilter(pageData.bankStateStatusFilter);
+            if (pageData.detailStatusFilter) setDetailStatusFilter(pageData.detailStatusFilter);
+            if (pageData.detailPaymentFilter) setDetailPaymentFilter(pageData.detailPaymentFilter);
         }, [pageData, userProfile]);
 
         // --- FIXED: Real-Time + Local-Resilient Sales Data Loader for Sale Report ---
@@ -19980,6 +19993,8 @@
         const [detailViewMode, setDetailViewMode] = useState('receipts'); // 'receipts' | 'items' | 'voided'
         const [detailSearchTerm, setDetailSearchTerm] = useState('');
         const debouncedDetailSearchTerm = useDebounce(detailSearchTerm, 200);
+        const [detailStatusFilter, setDetailStatusFilter] = useState('ALL'); // 'ALL' | 'PAID' | 'PAID_VERIFIED' | 'PAID_UNVERIFIED' | 'VOID'
+        const [detailPaymentFilter, setDetailPaymentFilter] = useState('ALL'); // 'ALL' | 'CASH' | 'BANK' | 'SPLIT'
         const [detailCurrentPage, setDetailCurrentPage] = useState(1);
         const detailItemsPerPage = 50;
         const [expandedReceiptIds, setExpandedReceiptIds] = useState({});
@@ -19988,9 +20003,7 @@
 
         useEffect(() => {
             setDetailCurrentPage(1);
-        }, [detailViewMode, bizTypeFilter, debouncedDetailSearchTerm, selectedShopId, startDate, endDate]);
-
-        // Phase 2.2: Reusable Biz Type badge (Local POS vs B2C Online with Pickup/Delivery indicator)
+        }, [detailViewMode, bizTypeFilter, debouncedDetailSearchTerm, detailStatusFilter, detailPaymentFilter, selectedShopId, startDate, endDate]);
         const renderBizTypeBadge = useCallback((bizType, fulfilmentType = '') => {
             const isB2c = bizType === 'B2C';
             if (isB2c) {
@@ -20041,8 +20054,24 @@
             return [...salesData]
                 .filter(sale => {
                     const saleBizType = sale.bizType === 'B2C' ? 'B2C' : 'Local';
-                    if (!q) return true;
+                    const breakdown = getSalePaymentBreakdown(sale);
                     const bankMeta = resolveSaleBankVerifyMeta(sale);
+                    const isBank = bankMeta.isBank || breakdown.hasBank;
+
+                    if (detailStatusFilter !== 'ALL') {
+                        if (detailStatusFilter === 'PAID' && sale.status === 'void') return false;
+                        if (detailStatusFilter === 'PAID_VERIFIED' && (sale.status === 'void' || !isBank || !bankMeta.isVerified)) return false;
+                        if (detailStatusFilter === 'PAID_UNVERIFIED' && (sale.status === 'void' || !isBank || bankMeta.isVerified)) return false;
+                        if (detailStatusFilter === 'VOID' && sale.status !== 'void') return false;
+                    }
+
+                    if (detailPaymentFilter !== 'ALL') {
+                        if (detailPaymentFilter === 'CASH' && !breakdown.isCash) return false;
+                        if (detailPaymentFilter === 'BANK' && !breakdown.isBank) return false;
+                        if (detailPaymentFilter === 'SPLIT' && !breakdown.isSplit) return false;
+                    }
+
+                    if (!q) return true;
                     const matchBizType = saleBizType.toLowerCase().includes(q) || (sale.fulfilmentType || '').toLowerCase().includes(q);
                     const matchReceipt = (sale.receiptNo || '').toLowerCase().includes(q);
                     const matchCashier = (sale.cashierName || '').toLowerCase().includes(q);
@@ -20068,7 +20097,7 @@
                     return matchBizType || matchReceipt || matchCashier || matchCustomer || matchShop || matchApvOrTrx || matchItem || matchVoidedMeta;
                 })
                 .sort((a, b) => (safeToDate(b.timestamp || b.createdAt) || 0) - (safeToDate(a.timestamp || a.createdAt) || 0));
-        }, [activeTab, salesData, debouncedDetailSearchTerm, resolveSaleBankVerifyMeta]);
+        }, [activeTab, salesData, debouncedDetailSearchTerm, detailStatusFilter, detailPaymentFilter, resolveSaleBankVerifyMeta]);
 
         const expandAllReceipts = () => {
             const allMap = {};
@@ -20149,6 +20178,12 @@
 
             (salesData || []).forEach(sale => {
                 if (!sale) return;
+                if (detailPaymentFilter !== 'ALL') {
+                    const breakdown = getSalePaymentBreakdown(sale);
+                    if (detailPaymentFilter === 'CASH' && !breakdown.isCash) return;
+                    if (detailPaymentFilter === 'BANK' && !breakdown.isBank) return;
+                    if (detailPaymentFilter === 'SPLIT' && !breakdown.isSplit) return;
+                }
                 const saleBizType = sale.bizType === 'B2C' ? 'B2C' : 'Local';
                 const isLinked = !!(sale.voidCreditRedeemed || sale.linkedReplacementReceiptNo);
                 const replacementInv = sale.linkedReplacementReceiptNo || '';
@@ -20246,7 +20281,7 @@
                 : entries;
 
             return filtered.sort((a, b) => (safeToDate(b.voidDate) || 0) - (safeToDate(a.voidDate) || 0));
-        }, [activeTab, salesData, debouncedDetailSearchTerm]);
+        }, [activeTab, salesData, debouncedDetailSearchTerm, detailPaymentFilter]);
 
         const totalDetailReceiptPages = Math.max(1, Math.ceil(sortedDetailSales.length / detailItemsPerPage));
         const paginatedDetailSales = useMemo(() => {
@@ -22220,8 +22255,8 @@
                             <div className="space-y-4">
                                 {/* 1. Sale Detail Report Toolbar Card */}
                                 <Card className="p-3 sm:p-4">
-                                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                                        <div className="flex items-center justify-between md:justify-start gap-2.5">
+                                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                                        <div className="flex items-center justify-between lg:justify-start gap-2.5">
                                             <h4 className="text-base sm:text-lg font-bold text-slate-100 flex items-center gap-2 whitespace-nowrap">
                                                 <i className="fas fa-receipt text-blue-400"></i>
                                                 <span>Sale Detail Report</span>
@@ -22248,9 +22283,9 @@
                                             )}
                                         </div>
 
-                                        {/* Search Box + View Switcher on the Same Line */}
-                                        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-2 flex-1 md:max-w-xl justify-end min-w-0">
-                                            <div className="relative flex-1 min-w-[160px]">
+                                        {/* Search Box + Status Filter + Payment Type Filter + View Switcher */}
+                                        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 flex-1 justify-end min-w-0">
+                                            <div className="relative flex-1 min-w-[160px] sm:max-w-xs">
                                                 <input
                                                     type="text"
                                                     value={detailSearchTerm}
@@ -22269,6 +22304,43 @@
                                                         <i className="fas fa-times-circle text-xs"></i>
                                                     </button>
                                                 )}
+                                            </div>
+
+                                            {/* Payment Type Filter (Cash / Bank / Split) */}
+                                            <div className="relative shrink-0">
+                                                <select
+                                                    value={detailPaymentFilter}
+                                                    onChange={e => setDetailPaymentFilter(e.target.value)}
+                                                    className="bg-slate-700 text-slate-100 pl-3 pr-7 py-2 rounded-xl border border-slate-600 focus:ring-2 focus:ring-blue-500 outline-none text-xs sm:text-sm font-bold cursor-pointer appearance-none h-[38px]"
+                                                    title="Filter by Payment Type"
+                                                >
+                                                    <option value="ALL">All Payments</option>
+                                                    <option value="CASH">Cash</option>
+                                                    <option value="BANK">Bank (KHQR)</option>
+                                                    <option value="SPLIT">Split (Cash + KHQR)</option>
+                                                </select>
+                                                <div className="absolute inset-y-0 right-0 flex items-center px-2 pointer-events-none text-slate-400">
+                                                    <i className="fas fa-chevron-down text-[10px]"></i>
+                                                </div>
+                                            </div>
+
+                                            {/* Status Filter (Paid / Paid Verified / Paid Unverified / Void) */}
+                                            <div className="relative shrink-0">
+                                                <select
+                                                    value={detailStatusFilter}
+                                                    onChange={e => setDetailStatusFilter(e.target.value)}
+                                                    className="bg-slate-700 text-slate-100 pl-3 pr-7 py-2 rounded-xl border border-slate-600 focus:ring-2 focus:ring-blue-500 outline-none text-xs sm:text-sm font-bold cursor-pointer appearance-none h-[38px]"
+                                                    title="Filter by Receipt Status"
+                                                >
+                                                    <option value="ALL">All Status</option>
+                                                    <option value="PAID">Paid (All)</option>
+                                                    <option value="PAID_VERIFIED">Paid / Verified</option>
+                                                    <option value="PAID_UNVERIFIED">Paid / Unverified</option>
+                                                    <option value="VOID">Void</option>
+                                                </select>
+                                                <div className="absolute inset-y-0 right-0 flex items-center px-2 pointer-events-none text-slate-400">
+                                                    <i className="fas fa-chevron-down text-[10px]"></i>
+                                                </div>
                                             </div>
 
                                             {/* Icon-Only View Switcher: By Receipt vs. All Line Items vs. Voided Items */}
@@ -28575,8 +28647,15 @@
                 const vendor = vendors.find(v => v.id === formData.vendorId);
                 const resolvedCatName = String(formData.category || formData.categoryName || '').trim();
                 const resolvedSubCatName = String(formData.subCategory || '').trim();
+                const existingProd = editId ? ((allProducts || []).find(p => p.id === editId) || {}) : null;
+                const canAddProductPhoto = Boolean(userProfile?.allowAddProductPhoto);
+                const safeImageUrl = canAddProductPhoto
+                    ? String(formData.imageUrl || '').trim()
+                    : (editId && formData.imageUrl === (existingProd?.imageUrl || '') ? (existingProd?.imageUrl || '') : '');
+
                 const dataToSave = {
                     ...formData,
+                    imageUrl: safeImageUrl,
                     vendorName: vendor ? vendor.name : (formData.vendorName || ''),
                     category: resolvedCatName,
                     categoryName: resolvedCatName,
@@ -28591,7 +28670,6 @@
                 delete dataToSave.id;
 
                 if (editId) {
-                    const existingProd = (allProducts || []).find(p => p.id === editId) || {};
                     if (window.SolarisCollectionMutator) {
                         window.SolarisCollectionMutator.upsertDoc("products", editId, dataToSave, false);
                     } else {
@@ -29422,6 +29500,7 @@
         const [formData, setFormData] = useState(initialFormState);
         const [isProcessingImage, setIsProcessingImage] = useState(false);
         const photoFileInputRef = useRef(null);
+        const canAddProductPhoto = Boolean(userProfile?.allowAddProductPhoto);
         
         const managedShops = useMemo(() => {
             const stockShops = shops.filter(s => s.manageStock !== false);
@@ -29433,6 +29512,10 @@
 
         // Helper: Center-crops any uploaded image into a 1:1 square (320x320) compressed WebP data URL
         const handleProductPhotoUpload = (e) => {
+            if (!canAddProductPhoto) {
+                if (photoFileInputRef.current) photoFileInputRef.current.value = '';
+                return;
+            }
             const file = e.target.files?.[0];
             if (!file) return;
             setIsProcessingImage(true);
@@ -29911,11 +29994,17 @@
                             
                             {/* --- Left Column --- */}
                             <div className="flex flex-col gap-y-4">
-                                {/* Optional Product Photo (1:1 Aspect Ratio) */}
+                                {/* Optional Product Photo (1:1 Aspect Ratio) — Controlled by User's allowAddProductPhoto Toggle */}
                                 <div className="bg-slate-900/50 p-3.5 rounded-xl border border-slate-700/80">
                                     <div className="flex items-center justify-between mb-2">
                                         <label className="block text-xs font-bold uppercase tracking-wider text-slate-300">
-                                            <i className="fas fa-camera text-blue-400 mr-1.5"></i>Product Photo (1:1) <span className="text-slate-500 font-normal lowercase">(Optional)</span>
+                                            <i className={`fas ${canAddProductPhoto ? 'fa-camera text-blue-400' : 'fa-lock text-amber-400'} mr-1.5`}></i>
+                                            Product Photo (1:1)
+                                            {!canAddProductPhoto && (
+                                                <span className="ml-2 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold normal-case">
+                                                    Restricted
+                                                </span>
+                                            )}
                                         </label>
                                         {formData.imageUrl && !isViewMode && (
                                             <button
@@ -29928,77 +30017,102 @@
                                             </button>
                                         )}
                                     </div>
-                                    <div className="flex items-center gap-3.5">
-                                        {/* 1:1 Square Preview Box */}
-                                        <div
-                                            onClick={() => {
-                                                if (!isViewMode && photoFileInputRef.current) {
-                                                    photoFileInputRef.current.click();
-                                                }
-                                            }}
-                                            className={`w-24 h-24 aspect-square rounded-xl border-2 overflow-hidden flex flex-col items-center justify-center shrink-0 relative transition-all ${
-                                                formData.imageUrl
-                                                    ? 'border-blue-500/60 bg-slate-950 shadow-md'
-                                                    : 'border-dashed border-slate-600 bg-slate-800/70 hover:border-blue-400'
-                                            } ${!isViewMode ? 'cursor-pointer group' : ''}`}
-                                            title={!isViewMode ? 'Click to upload 1:1 product photo' : 'Product Photo (1:1)'}
-                                        >
-                                            {isProcessingImage ? (
-                                                <div className="loader w-6 h-6"></div>
-                                            ) : formData.imageUrl ? (
-                                                <>
+
+                                    {canAddProductPhoto ? (
+                                        <div className="flex items-center gap-3.5">
+                                            {/* 1:1 Square Preview Box */}
+                                            <div
+                                                onClick={() => {
+                                                    if (!isViewMode && photoFileInputRef.current) {
+                                                        photoFileInputRef.current.click();
+                                                    }
+                                                }}
+                                                className={`w-24 h-24 aspect-square rounded-xl border-2 overflow-hidden flex flex-col items-center justify-center shrink-0 relative transition-all ${
+                                                    formData.imageUrl
+                                                        ? 'border-blue-500/60 bg-slate-950 shadow-md'
+                                                        : 'border-dashed border-slate-600 bg-slate-800/70 hover:border-blue-400'
+                                                } ${!isViewMode ? 'cursor-pointer group' : ''}`}
+                                                title={!isViewMode ? 'Click to upload 1:1 product photo' : 'Product Photo (1:1)'}
+                                            >
+                                                {isProcessingImage ? (
+                                                    <div className="loader w-6 h-6"></div>
+                                                ) : formData.imageUrl ? (
+                                                    <>
+                                                        <img
+                                                            src={formData.imageUrl}
+                                                            alt={formData.name || 'Product'}
+                                                            className="w-full h-full object-cover aspect-square"
+                                                            onError={(e) => {
+                                                                e.target.onerror = null;
+                                                                e.target.src = 'https://placehold.co/320x320/1e293b/94a3b8?text=1:1+Photo';
+                                                            }}
+                                                        />
+                                                        {!isViewMode && (
+                                                            <div className="absolute inset-0 bg-slate-950/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-xs font-bold">
+                                                                <i className="fas fa-camera mr-1"></i> Change
+                                                            </div>
+                                                        )}
+                                                    </>
+                                                ) : (
+                                                    <div className="text-center text-slate-500 p-2">
+                                                        <i className="fas fa-image text-2xl mb-1 block"></i>
+                                                        <span className="text-[10px] font-semibold">1:1 Photo</span>
+                                                    </div>
+                                                )}
+                                            </div>
+
+                                            <div className="flex-1 space-y-2 min-w-0">
+                                                <input
+                                                    ref={photoFileInputRef}
+                                                    type="file"
+                                                    accept="image/*"
+                                                    onChange={handleProductPhotoUpload}
+                                                    className="hidden"
+                                                />
+                                                {!isViewMode && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => photoFileInputRef.current?.click()}
+                                                        className="w-full py-1.5 px-3 rounded-lg bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/40 text-xs font-bold transition flex items-center justify-center gap-1.5"
+                                                    >
+                                                        <i className="fas fa-upload"></i>
+                                                        <span>{formData.imageUrl ? 'Replace Photo' : 'Upload Photo'}</span>
+                                                    </button>
+                                                )}
+                                                <input
+                                                    type="text"
+                                                    name="imageUrl"
+                                                    value={formData.imageUrl || ''}
+                                                    onChange={handleInputChange}
+                                                    placeholder="Or paste image URL..."
+                                                    className="w-full bg-slate-800 text-slate-200 px-2.5 py-1.5 text-xs border border-slate-600 rounded-lg outline-none focus:border-blue-500 read-only:opacity-60"
+                                                    readOnly={isViewMode}
+                                                />
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <div className="flex items-center gap-3">
+                                            {formData.imageUrl && (
+                                                <div className="w-16 h-16 aspect-square rounded-lg border border-slate-700 overflow-hidden bg-slate-950 shrink-0">
                                                     <img
                                                         src={formData.imageUrl}
                                                         alt={formData.name || 'Product'}
-                                                        className="w-full h-full object-cover aspect-square"
+                                                        className="w-full h-full object-cover aspect-square opacity-80"
                                                         onError={(e) => {
                                                             e.target.onerror = null;
-                                                            e.target.src = 'https://placehold.co/320x320/1e293b/94a3b8?text=1:1+Photo';
+                                                            e.target.src = 'https://placehold.co/128x128/1e293b/94a3b8?text=Photo';
                                                         }}
                                                     />
-                                                    {!isViewMode && (
-                                                        <div className="absolute inset-0 bg-slate-950/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-xs font-bold">
-                                                            <i className="fas fa-camera mr-1"></i> Change
-                                                        </div>
-                                                    )}
-                                                </>
-                                            ) : (
-                                                <div className="text-center text-slate-500 p-2">
-                                                    <i className="fas fa-image text-2xl mb-1 block"></i>
-                                                    <span className="text-[10px] font-semibold">1:1 Photo</span>
                                                 </div>
                                             )}
+                                            <div className="text-xs text-slate-400 leading-relaxed">
+                                                <p className="font-semibold text-slate-300">Adding or changing product photos is turned OFF for your account.</p>
+                                                <p className="text-[11px] text-slate-500 mt-0.5">
+                                                    An Admin can enable this in <span className="text-slate-300 font-medium">Settings &rarr; User &amp; Permissions</span>.
+                                                </p>
+                                            </div>
                                         </div>
-
-                                        <div className="flex-1 space-y-2 min-w-0">
-                                            <input
-                                                ref={photoFileInputRef}
-                                                type="file"
-                                                accept="image/*"
-                                                onChange={handleProductPhotoUpload}
-                                                className="hidden"
-                                            />
-                                            {!isViewMode && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => photoFileInputRef.current?.click()}
-                                                    className="w-full py-1.5 px-3 rounded-lg bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/40 text-xs font-bold transition flex items-center justify-center gap-1.5"
-                                                >
-                                                    <i className="fas fa-upload"></i>
-                                                    <span>{formData.imageUrl ? 'Replace Photo' : 'Upload Photo'}</span>
-                                                </button>
-                                            )}
-                                            <input
-                                                type="text"
-                                                name="imageUrl"
-                                                value={formData.imageUrl || ''}
-                                                onChange={handleInputChange}
-                                                placeholder="Or paste image URL..."
-                                                className="w-full bg-slate-800 text-slate-200 px-2.5 py-1.5 text-xs border border-slate-600 rounded-lg outline-none focus:border-blue-500 read-only:opacity-60"
-                                                readOnly={isViewMode}
-                                            />
-                                        </div>
-                                    </div>
+                                    )}
                                 </div>
 
                                 {/* Product Code & Barcode */}
@@ -31606,7 +31720,7 @@
                                     >
                                         {!isSettingConfigActive && <option value="" disabled>Select Setting Config...</option>}
                                         {settingConfigTabs.map(tab => (
-                                            <option key={tab.id} value={tab.id} className="bg-slate-900 text-white">
+                                            <option key={tab.id} value={tab.id} className="bg-slate-900 text-slate-100">
                                                 {tab.label}
                                             </option>
                                         ))}
@@ -31651,7 +31765,7 @@
                                     >
                                         {!isShopPropertyActive && <option value="" disabled>Select Shop Property...</option>}
                                         {shopPropertyTabs.map(tab => (
-                                            <option key={tab.id} value={tab.id} className="bg-slate-900 text-white">
+                                            <option key={tab.id} value={tab.id} className="bg-slate-900 text-slate-100">
                                                 {tab.label}
                                             </option>
                                         ))}
@@ -31673,7 +31787,7 @@
                     {activeTab === 'general' && <GeneralSettings userProfile={userProfile} />}
                     {activeTab === 'sys-config' && <SystemConfiguration userProfile={userProfile} />}
                     {activeTab === 'shops' && <ShopManagement />}
-                    {activeTab === 'users' && <UserManagement />}
+                    {activeTab === 'users' && <UserManagement userProfile={userProfile} />}
                     {activeTab === 'devices' && <DeviceManagement />}
                     {activeTab === 'receipt-template' && <ReceiptTemplateSettings userProfile={userProfile} />}
                     {activeTab === 'khqr-payment' && <KHQRPaymentSettingsView shops={shops} currentAdminRecord={userProfile} />}
@@ -32088,7 +32202,8 @@
 
     // --- PHASE 3: KHQR DISPLAY DEVICE SECURITY & ANTI-THEFT MANAGER (Compat SDK) ---
     function KHQRDisplaySecurityManager({ shops = [], currentAdminRecord, initialShopId = 'All', isEmbeddedInPos = false }) {
-        const isSuper = (currentAdminRecord?.role || 'Admin') === 'Admin';
+        // Phase 3 Security Hardening: Fail-closed Admin check (never default missing role to 'Admin')
+        const isSuper = currentAdminRecord?.role === 'Admin';
         const allowedShopIds = currentAdminRecord?.assignedShops || currentAdminRecord?.shopIds || (currentAdminRecord?.shopId ? [currentAdminRecord.shopId] : []);
         const availableShops = useMemo(() => {
             return (shops || []).filter(s => isSuper || allowedShopIds.includes('All') || allowedShopIds.includes(s.id) || allowedShopIds.length === 0);
@@ -32971,7 +33086,8 @@
 
     // --- PHASE 2: SOLARIS KHQR & ABA PAYWAY CONFIGURATION VIEW (100% Feature Parity) ---
     function KHQRPaymentSettingsView({ shops = [], currentAdminRecord }) {
-        const isSuper = (currentAdminRecord?.role || 'Admin') === 'Admin';
+        // Phase 3 Security Hardening: Fail-closed Admin check (never default missing role to 'Admin')
+        const isSuper = currentAdminRecord?.role === 'Admin';
         const allowedShopIds = currentAdminRecord?.assignedShops || currentAdminRecord?.shopIds || (currentAdminRecord?.shopId ? [currentAdminRecord.shopId] : []);
         const [filterShop, setFilterShop] = useState(() => {
             if (isSuper || allowedShopIds.includes('All')) {
@@ -33453,14 +33569,19 @@
             if (!filterShop || filterShop === 'All' || !formData) return;
             setIsSaving(true);
             try {
-                // 1. Self-heal current admin document in `admins/{uid}` so `isStaff()` in firestore.rules evaluates to true
-                if (auth?.currentUser && !auth.currentUser.isAnonymous) {
+                // Phase 3 Security Hardening: Only sync `admins/{uid}` when the verified user is an Active Admin
+                const isVerifiedActiveAdmin =
+                    currentAdminRecord?.role === 'Admin' &&
+                    currentAdminRecord?.status !== 'Disactive' &&
+                    currentAdminRecord?.status !== 'Inactive';
+
+                if (isVerifiedActiveAdmin && auth?.currentUser && !auth.currentUser.isAnonymous) {
                     try {
                         await db.collection('admins').doc(auth.currentUser.uid).set({
                             status: 'Active',
-                            email: auth.currentUser.email || currentAdminRecord?.email || '',
+                            email: String(auth.currentUser.email || currentAdminRecord?.email || '').trim().toLowerCase(),
                             name: currentAdminRecord?.name || auth.currentUser.displayName || 'Admin',
-                            role: currentAdminRecord?.role || 'Admin',
+                            role: 'Admin',
                             updatedAt: Date.now()
                         }, { merge: true });
                     } catch (adminHealErr) {}
@@ -36814,9 +36935,9 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
         );
     };
 
-    const UserManagement = () => {
+    const UserManagement = ({ userProfile }) => {
         const { shops, users, usersLoading: loading } = useData();
-        const initialFormState = { name: '', email: '', role: 'Staff', status: 'Active', uid: '', photoUrl: '', assignedShops: [], permissions: [] };
+        const initialFormState = { name: '', email: '', role: 'Staff', status: 'Active', uid: '', photoUrl: '', allowAddProductPhoto: false, assignedShops: [], permissions: [] };
         const [formData, setFormData] = useState(initialFormState);
         const [password, setPassword] = useState(''); // NEW: Password state
         const [showPassword, setShowPassword] = useState(false);
@@ -36827,6 +36948,13 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
         const [cropSourceImage, setCropSourceImage] = useState(null); // Raw image data URL awaiting Smart Crop
         const avatarFileInputRef = useRef(null);
 
+        // Phase 4: Admin-Only Ghost & Orphan User Audit Modal State
+        const [showAuditModal, setShowAuditModal] = useState(false);
+        const [auditTab, setAuditTab] = useState('flagged'); // 'flagged' | 'admins'
+        const [auditBusyId, setAuditBusyId] = useState('');
+        const [selectedUserIds, setSelectedUserIds] = useState([]);
+        const [isDeletingUsers, setIsDeletingUsers] = useState(false);
+
         // Smart Filter State (Shop, Role, Status & Keyword Search)
         const [searchTerm, setSearchTerm] = useState('');
         const [shopFilter, setShopFilter] = useState('ALL');
@@ -36834,6 +36962,143 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
         const [statusFilter, setStatusFilter] = useState('ALL');
 
         const roleOptions = ['Admin', 'Shop Manager', 'Shop Supervisor', 'Staff'];
+        const isAdminUser = userProfile?.role === 'Admin';
+        const currentUid = userProfile?.uid || auth.currentUser?.uid || '';
+        const activeDocId = userProfile?.id || currentUid;
+
+        const isSelfUser = useCallback((u) => {
+            if (!u?.id || !activeDocId) return false;
+            return u.id === activeDocId;
+        }, [activeDocId]);
+
+        const isActiveAdmin = useCallback((u) => {
+            if (!u) return false;
+            const isDisactive = u.status === 'Disactive' || u.status === 'Inactive';
+            return (u.role || 'Staff') === 'Admin' && !isDisactive;
+        }, []);
+
+        const activeAdminCount = useMemo(() => {
+            return (Array.isArray(users) ? users : []).filter(isActiveAdmin).length;
+        }, [users, isActiveAdmin]);
+
+        const canDeleteUser = useCallback((u) => {
+            if (!isAdminUser || !u?.id) return false;
+            if (isSelfUser(u)) return false;
+            if (isActiveAdmin(u) && activeAdminCount <= 1) return false;
+            return true;
+        }, [isAdminUser, isSelfUser, isActiveAdmin, activeAdminCount]);
+
+        const emailCountMap = useMemo(() => {
+            const map = new Map();
+            (Array.isArray(users) ? users : []).forEach(u => {
+                const em = String(u?.email || '').trim().toLowerCase();
+                if (em) map.set(em, (map.get(em) || 0) + 1);
+            });
+            return map;
+        }, [users]);
+
+        const getUserAnomalies = useCallback((user) => {
+            const flags = [];
+            if (!user) return flags;
+            const cleanEmail = String(user.email || '').trim().toLowerCase();
+            if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+                flags.push('Invalid Email');
+            } else if ((emailCountMap.get(cleanEmail) || 0) > 1) {
+                flags.push('Duplicate Email');
+            }
+            if (!user.uid || user.id !== user.uid) {
+                flags.push('Orphan / Legacy ID');
+            }
+            if (!user.role || !roleOptions.includes(user.role)) {
+                flags.push('Invalid Role');
+            }
+            if (!user.status || !['Active', 'Disactive', 'Inactive'].includes(user.status)) {
+                flags.push('Missing Status');
+            }
+            // Forensic fingerprint from legacy auto-provisioned Ghost Admins in App()
+            if (
+                user.role === 'Admin' &&
+                Array.isArray(user.permissions) &&
+                user.permissions.includes('pos-terminal') &&
+                !(currentUid && (user.id === currentUid || user.uid === currentUid))
+            ) {
+                flags.push('Auto-Provisioned Admin');
+            }
+            return flags;
+        }, [emailCountMap, currentUid]);
+
+        // Phase 4: Live Security Audit Report across all `users` records
+        const userAuditReport = useMemo(() => {
+            const list = Array.isArray(users) ? users : [];
+            const flaggedUsers = [];
+            const allAdmins = [];
+            let suspectedGhosts = 0;
+            let duplicates = 0;
+            let orphans = 0;
+
+            list.forEach(user => {
+                if (!user) return;
+                const flags = getUserAnomalies(user);
+                if (user.role === 'Admin') {
+                    allAdmins.push({ user, flags });
+                }
+                if (flags.length > 0) {
+                    flaggedUsers.push({ user, flags });
+                    if (flags.includes('Auto-Provisioned Admin')) suspectedGhosts += 1;
+                    if (flags.includes('Duplicate Email')) duplicates += 1;
+                    if (flags.includes('Orphan / Legacy ID')) orphans += 1;
+                }
+            });
+
+            return {
+                flaggedUsers,
+                allAdmins,
+                counts: {
+                    total: list.length,
+                    flagged: flaggedUsers.length,
+                    suspectedGhosts,
+                    duplicates,
+                    orphans,
+                    activeAdmins: activeAdminCount
+                }
+            };
+        }, [users, getUserAnomalies, activeAdminCount]);
+
+        const handleRepairUserProfile = async (user) => {
+            if (!user?.id || !isAdminUser) return;
+            setAuditBusyId(user.id);
+            try {
+                const cleanEmail = String(user.email || '').trim().toLowerCase();
+                const safeRole = roleOptions.includes(user.role) ? user.role : 'Staff';
+                const safeStatus = ['Active', 'Disactive'].includes(user.status)
+                    ? user.status
+                    : (user.status === 'Inactive' ? 'Disactive' : 'Active');
+                const cleanedPerms = Array.isArray(user.permissions)
+                    ? user.permissions.filter(p => p !== 'pos-terminal')
+                    : (safeRole === 'Admin' ? ['inventory', 'sales-report', 'customer-management', 'settings'] : []);
+
+                await db.collection('users').doc(user.id).set({
+                    id: firebase.firestore.FieldValue.delete(),
+                    email: cleanEmail,
+                    role: safeRole,
+                    status: safeStatus,
+                    permissions: cleanedPerms,
+                    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                }, { merge: true });
+
+                setModal({
+                    type: 'message',
+                    data: {
+                        title: 'Profile Normalized',
+                        message: `Cleaned metadata (email/role/status/permissions) for "${user.name || cleanEmail || user.id}".`
+                    }
+                });
+            } catch (err) {
+                setModal({ type: 'message', data: { title: 'Repair Failed', message: err?.message || 'Could not repair profile.', isError: true } });
+            } finally {
+                setAuditBusyId('');
+            }
+        };
 
         const hasActiveFilters = Boolean(
             searchTerm.trim() || shopFilter !== 'ALL' || roleFilter !== 'ALL' || statusFilter !== 'ALL'
@@ -36892,6 +37157,42 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                 });
         }, [users, searchTerm, shopFilter, roleFilter, statusFilter]);
 
+        const deletableFilteredUsers = useMemo(() => {
+            return filteredUsers.filter(canDeleteUser);
+        }, [filteredUsers, canDeleteUser]);
+
+        const allDeletableSelected = useMemo(() => {
+            if (deletableFilteredUsers.length === 0) return false;
+            const selectedSet = new Set(selectedUserIds);
+            return deletableFilteredUsers.every(u => selectedSet.has(u.id));
+        }, [deletableFilteredUsers, selectedUserIds]);
+
+        // Keep selection synced if users are deleted or filtered out
+        useEffect(() => {
+            if (selectedUserIds.length === 0) return;
+            const validIds = new Set((Array.isArray(users) ? users : []).filter(canDeleteUser).map(u => u.id));
+            setSelectedUserIds(prev => {
+                const next = prev.filter(id => validIds.has(id));
+                return next.length === prev.length ? prev : next;
+            });
+        }, [users, canDeleteUser]);
+
+        const toggleSelectUser = (userId) => {
+            setSelectedUserIds(prev => (
+                prev.includes(userId) ? prev.filter(id => id !== userId) : [...prev, userId]
+            ));
+        };
+
+        const toggleSelectAllDeletable = () => {
+            if (allDeletableSelected) {
+                const visibleIds = new Set(deletableFilteredUsers.map(u => u.id));
+                setSelectedUserIds(prev => prev.filter(id => !visibleIds.has(id)));
+            } else {
+                const merged = new Set([...selectedUserIds, ...deletableFilteredUsers.map(u => u.id)]);
+                setSelectedUserIds(Array.from(merged));
+            }
+        };
+
         const permissionOptions = [
             { id: 'inventory', label: 'Inventory & PO' },
             { id: 'sales-report', label: 'Sale Report' },
@@ -36922,6 +37223,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                 status: user.status || 'Active',
                 uid: user.uid || user.id || '',
                 photoUrl: user.photoUrl || user.photoURL || '',
+                allowAddProductPhoto: Boolean(user.allowAddProductPhoto),
                 assignedShops: Array.isArray(user.assignedShops) ? user.assignedShops : [],
                 permissions: Array.isArray(user.permissions) ? user.permissions : []
             });
@@ -36973,20 +37275,83 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                 return;
             }
 
+            // Phase 2 Guard #1: Duplicate Email Prevention
+            const duplicateUser = (Array.isArray(users) ? users : []).find(
+                u => u && u.id !== editId && String(u.email || '').trim().toLowerCase() === cleanEmail
+            );
+            if (duplicateUser) {
+                setModal({
+                    type: 'message',
+                    data: {
+                        title: 'Duplicate Email Blocked',
+                        message: `A profile with email "${cleanEmail}" already exists (${duplicateUser.name || 'Unnamed'} — ${duplicateUser.role || 'Staff'}). Please edit or reactivate the existing profile instead.`,
+                        isError: true
+                    }
+                });
+                return;
+            }
+
+            // Phase 2 Guard #2: Prevent Self-Lockout & Demoting/Deactivating the Last Active Admin
+            if (editId) {
+                const targetUser = (Array.isArray(users) ? users : []).find(u => u && u.id === editId);
+                const isSelf = Boolean(currentUid && (editId === currentUid || targetUser?.uid === currentUid));
+                const nextIsDisactive = formData.status === 'Disactive' || formData.status === 'Inactive';
+                const nextRole = formData.role || 'Staff';
+
+                if (isSelf && (nextIsDisactive || (targetUser?.role === 'Admin' && nextRole !== 'Admin'))) {
+                    setModal({
+                        type: 'message',
+                        data: {
+                            title: 'Self-Lockout Prevented',
+                            message: 'You cannot deactivate or demote your own currently signed-in Admin account.',
+                            isError: true
+                        }
+                    });
+                    return;
+                }
+
+                if (targetUser && isActiveAdmin(targetUser) && (nextIsDisactive || nextRole !== 'Admin') && activeAdminCount <= 1) {
+                    setModal({
+                        type: 'message',
+                        data: {
+                            title: 'Last Active Admin Protected',
+                            message: 'At least one Active Admin must remain in the system. Promote another user to Admin before changing this account.',
+                            isError: true
+                        }
+                    });
+                    return;
+                }
+            }
+
             setIsSubmitting(true);
             try {
                 let targetUid = formData.uid || editId || '';
 
-                // Create Firebase Auth account on secondary app instance so current Admin stays signed in
+                // Phase 3 Security Hardening: Clean Secondary Auth flow with guaranteed sign-out & actionable error handling
                 if (!editId && password) {
                     let secondaryApp = null;
                     try {
                         secondaryApp = firebase.apps.find(a => a.name === 'SecondaryUserCreator') || firebase.initializeApp(firebaseConfig, 'SecondaryUserCreator');
                         const cred = await secondaryApp.auth().createUserWithEmailAndPassword(cleanEmail, password);
                         targetUid = cred.user.uid;
-                        await secondaryApp.auth().signOut();
                     } catch (authErr) {
+                        const code = authErr?.code || '';
+                        if (code === 'auth/email-already-in-use') {
+                            throw new Error(
+                                `The email "${cleanEmail}" already has a Firebase Auth login (for example, from a previously removed profile). Leave the Initial Password field blank and click Create User to re-link this profile without creating a duplicate account.`
+                            );
+                        }
+                        if (code === 'auth/weak-password') {
+                            throw new Error('Password is too weak. Please enter at least 6 characters.');
+                        }
+                        if (code === 'auth/invalid-email') {
+                            throw new Error('Invalid email address format.');
+                        }
                         throw new Error(authErr?.message || 'Failed to create authentication account.');
+                    } finally {
+                        if (secondaryApp) {
+                            try { await secondaryApp.auth().signOut(); } catch (signOutErr) {}
+                        }
                     }
                 }
 
@@ -36996,6 +37361,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                     role: formData.role || 'Staff',
                     status: formData.status || 'Active',
                     photoUrl: String(formData.photoUrl || '').trim(),
+                    allowAddProductPhoto: Boolean(formData.allowAddProductPhoto),
                     assignedShops: formData.role === 'Admin' ? [] : (formData.assignedShops || []),
                     permissions: formData.role === 'Admin'
                         ? ['inventory', 'sales-report', 'customer-management', 'settings']
@@ -37005,12 +37371,14 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
 
                 if (targetUid) {
                     payload.uid = targetUid;
+                    payload.pendingUidLink = false;
                     await db.collection('users').doc(targetUid).set(payload, { merge: true });
                 } else if (editId) {
                     await db.collection('users').doc(editId).set(payload, { merge: true });
                 } else {
                     const newRef = db.collection('users').doc();
                     payload.uid = newRef.id;
+                    payload.pendingUidLink = true;
                     payload.createdAt = firebase.firestore.FieldValue.serverTimestamp();
                     await newRef.set(payload);
                 }
@@ -37024,27 +37392,192 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
             }
         };
 
-        const handleDelete = async (userId) => {
+        const handleToggleUserStatus = async (user) => {
+            if (!user?.id) return;
+            const isCurrentlyDisactive = user.status === 'Disactive' || user.status === 'Inactive';
+            const nextStatus = isCurrentlyDisactive ? 'Active' : 'Disactive';
+            const isSelf = Boolean(currentUid && (user.id === currentUid || user.uid === currentUid));
+
+            if (!isCurrentlyDisactive && isSelf) {
+                setModal({
+                    type: 'message',
+                    data: {
+                        title: 'Self-Lockout Prevented',
+                        message: 'You cannot deactivate your own currently signed-in account.',
+                        isError: true
+                    }
+                });
+                return;
+            }
+
+            if (!isCurrentlyDisactive && isActiveAdmin(user) && activeAdminCount <= 1) {
+                setModal({
+                    type: 'message',
+                    data: {
+                        title: 'Last Active Admin Protected',
+                        message: 'At least one Active Admin must remain in the system.',
+                        isError: true
+                    }
+                });
+                return;
+            }
+
+            try {
+                await db.collection('users').doc(user.id).set({
+                    status: nextStatus,
+                    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                }, { merge: true });
+                setModal({
+                    type: 'message',
+                    data: {
+                        title: nextStatus === 'Active' ? 'Account Activated' : 'Account Deactivated',
+                        message: nextStatus === 'Active'
+                            ? `${user.name || user.email} is now Active and authorized to sign in.`
+                            : `${user.name || user.email} is now Disactive. Active sessions are terminated immediately and login is blocked.`
+                    }
+                });
+            } catch (err) {
+                setModal({ type: 'message', data: { title: 'Error', message: 'Failed to update user status.', isError: true } });
+            }
+        };
+
+        const handleRequestDelete = (user) => {
+            if (!user?.id) return;
+            if (!isAdminUser) {
+                setModal({
+                    type: 'message',
+                    data: {
+                        title: 'Admin Permission Required',
+                        message: 'Only Admin users can permanently delete user profiles from the list.',
+                        isError: true
+                    }
+                });
+                return;
+            }
+            if (isSelfUser(user)) {
+                setModal({
+                    type: 'message',
+                    data: {
+                        title: 'Self-Delete Blocked',
+                        message: 'You cannot delete your own currently signed-in account.',
+                        isError: true
+                    }
+                });
+                return;
+            }
+            if (isActiveAdmin(user) && activeAdminCount <= 1) {
+                setModal({
+                    type: 'message',
+                    data: {
+                        title: 'Last Active Admin Protected',
+                        message: 'You cannot delete the last remaining Active Admin in the system.',
+                        isError: true
+                    }
+                });
+                return;
+            }
+            setModal({ type: 'confirmDelete', data: user });
+        };
+
+        const handleDelete = async (userOrId) => {
+            if (!isAdminUser || isDeletingUsers) return;
+            const targetUser = typeof userOrId === 'object' ? userOrId : (users || []).find(u => u?.id === userOrId);
+            const userId = typeof userOrId === 'object' ? userOrId?.id : userOrId;
             if (!userId) return;
+
+            if ((targetUser && isSelfUser(targetUser)) || userId === activeDocId || (targetUser && isActiveAdmin(targetUser) && activeAdminCount <= 1)) {
+                setModal({ type: 'message', data: { title: 'Action Blocked', message: 'Protected Admin account cannot be deleted.', isError: true } });
+                return;
+            }
+
+            setIsDeletingUsers(true);
             try {
                 await db.collection('users').doc(userId).delete();
-                setModal({ type: 'message', data: { title: 'Deleted', message: 'User profile deleted.' } });
+
+                // Clean up matching `admins/{uid}` document if this was another Admin account
+                if (targetUser?.role === 'Admin' && targetUser?.uid && targetUser.uid !== currentUid) {
+                    try { await db.collection('admins').doc(targetUser.uid).delete(); } catch (adminDelErr) {}
+                }
+
+                if (window.SolarisCollectionMutator?.clearOverride) {
+                    window.SolarisCollectionMutator.clearOverride('users', userId);
+                }
+                setSelectedUserIds(prev => prev.filter(id => id !== userId));
+                if (editId === userId) {
+                    resetForm();
+                }
+
+                setModal({
+                    type: 'message',
+                    data: {
+                        title: 'User Permanently Deleted',
+                        message: `Removed "${targetUser?.name || targetUser?.email || userId}" from Users & Permissions. Their login is blocked and will not auto-recreate a Ghost Admin.`
+                    }
+                });
             } catch (err) {
-                setModal({ type: 'message', data: { title: 'Error', message: 'Failed to delete user.', isError: true } });
+                setModal({ type: 'message', data: { title: 'Delete Error', message: err?.message || 'Failed to delete user.', isError: true } });
+            } finally {
+                setIsDeletingUsers(false);
+            }
+        };
+
+        const handleBulkDeleteSelected = async () => {
+            if (!isAdminUser || isDeletingUsers || selectedUserIds.length === 0) return;
+            const targets = (Array.isArray(users) ? users : []).filter(
+                u => u && selectedUserIds.includes(u.id) && canDeleteUser(u)
+            );
+            if (targets.length === 0) {
+                setSelectedUserIds([]);
+                return;
+            }
+
+            setIsDeletingUsers(true);
+            try {
+                const CHUNK_SIZE = 400;
+                for (let i = 0; i < targets.length; i += CHUNK_SIZE) {
+                    const chunk = targets.slice(i, i + CHUNK_SIZE);
+                    const batch = db.batch();
+                    chunk.forEach(u => {
+                        batch.delete(db.collection('users').doc(u.id));
+                    });
+                    await batch.commit();
+                }
+
+                // Best-effort cleanup of matching `admins/{uid}` docs for any deleted Admin accounts
+                await Promise.all(
+                    targets
+                        .filter(u => u.role === 'Admin' && u.uid && u.uid !== currentUid)
+                        .map(u => db.collection('admins').doc(u.uid).delete().catch(() => {}))
+                );
+
+                if (window.SolarisCollectionMutator?.clearOverride) {
+                    targets.forEach(u => window.SolarisCollectionMutator.clearOverride('users', u.id));
+                }
+                setSelectedUserIds([]);
+
+                setModal({
+                    type: 'message',
+                    data: {
+                        title: 'Users Permanently Deleted',
+                        message: `Successfully deleted ${targets.length} user profile(s) from the list. Their accounts remain blocked and will not auto-recreate.`
+                    }
+                });
+            } catch (err) {
+                setModal({
+                    type: 'message',
+                    data: {
+                        title: 'Bulk Delete Error',
+                        message: err?.message || 'Failed to delete selected users.',
+                        isError: true
+                    }
+                });
+            } finally {
+                setIsDeletingUsers(false);
             }
         };
 
         return (
             <div className="space-y-6">
-                <MessageModal {...modal.data} show={modal.type === 'message'} onClose={() => setModal({ type: null })} />
-                <ConfirmationModal
-                    show={modal.type === 'confirmDelete'}
-                    title="Delete User"
-                    message="Are you sure you want to permanently delete this user profile?"
-                    onConfirm={() => { handleDelete(modal.data); setModal({ type: null }); }}
-                    onCancel={() => setModal({ type: null })}
-                />
-
                 {cropSourceImage && (
                     <UserAvatarCropModal
                         imageSrc={cropSourceImage}
@@ -37054,6 +37587,198 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                         }}
                         onCancel={() => setCropSourceImage(null)}
                     />
+                )}
+
+                {/* Phase 4: Admin-Only User Security & Ghost Admin Audit Modal */}
+                {showAuditModal && isAdminUser && (
+                    <Modal show={true} onClose={() => setShowAuditModal(false)} maxWidth="max-w-3xl">
+                        <ModalHeader title="User Security & Ghost Admin Audit" onClose={() => setShowAuditModal(false)} />
+                        <ModalBody>
+                            <div className="space-y-4">
+                                {/* Audit Summary Strip */}
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                                    <div className="bg-slate-900/70 p-3 rounded-xl border border-slate-700 text-center">
+                                        <div className="text-[10px] font-bold uppercase text-slate-400">Total Profiles</div>
+                                        <div className="text-lg font-black text-white font-mono mt-0.5">{userAuditReport.counts.total}</div>
+                                    </div>
+                                    <div className={`p-3 rounded-xl border text-center ${
+                                        userAuditReport.counts.flagged > 0
+                                            ? 'bg-amber-950/30 border-amber-500/40'
+                                            : 'bg-emerald-950/30 border-emerald-500/40'
+                                    }`}>
+                                        <div className="text-[10px] font-bold uppercase text-slate-400">Flagged Issues</div>
+                                        <div className={`text-lg font-black font-mono mt-0.5 ${
+                                            userAuditReport.counts.flagged > 0 ? 'text-amber-300' : 'text-emerald-400'
+                                        }`}>
+                                            {userAuditReport.counts.flagged}
+                                        </div>
+                                    </div>
+                                    <div className={`p-3 rounded-xl border text-center ${
+                                        userAuditReport.counts.suspectedGhosts > 0
+                                            ? 'bg-rose-950/30 border-rose-500/40'
+                                            : 'bg-slate-900/70 border-slate-700'
+                                    }`}>
+                                        <div className="text-[10px] font-bold uppercase text-slate-400">Suspected Ghosts</div>
+                                        <div className={`text-lg font-black font-mono mt-0.5 ${
+                                            userAuditReport.counts.suspectedGhosts > 0 ? 'text-rose-400' : 'text-slate-300'
+                                        }`}>
+                                            {userAuditReport.counts.suspectedGhosts}
+                                        </div>
+                                    </div>
+                                    <div className="bg-slate-900/70 p-3 rounded-xl border border-slate-700 text-center">
+                                        <div className="text-[10px] font-bold uppercase text-slate-400">Active Admins</div>
+                                        <div className="text-lg font-black text-blue-400 font-mono mt-0.5">{userAuditReport.counts.activeAdmins}</div>
+                                    </div>
+                                </div>
+
+                                {/* Sub-Tabs: Flagged Profiles vs All Admins */}
+                                <div className="flex items-center gap-2 bg-slate-900 p-1 rounded-xl border border-slate-700 w-fit">
+                                    <button
+                                        type="button"
+                                        onClick={() => setAuditTab('flagged')}
+                                        className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${
+                                            auditTab === 'flagged'
+                                                ? 'bg-amber-500 text-slate-950 font-black shadow'
+                                                : 'text-slate-400 hover:text-white'
+                                        }`}
+                                    >
+                                        Flagged Issues ({userAuditReport.flaggedUsers.length})
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setAuditTab('admins')}
+                                        className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition ${
+                                            auditTab === 'admins'
+                                                ? 'bg-blue-600 text-white shadow'
+                                                : 'text-slate-400 hover:text-white'
+                                        }`}
+                                    >
+                                        All Admins ({userAuditReport.allAdmins.length})
+                                    </button>
+                                </div>
+
+                                {/* Audit Results List */}
+                                {(() => {
+                                    const rows = auditTab === 'flagged' ? userAuditReport.flaggedUsers : userAuditReport.allAdmins;
+                                    if (rows.length === 0) {
+                                        return (
+                                            <div className="p-8 text-center bg-emerald-950/20 border border-emerald-500/30 rounded-2xl">
+                                                <i className="fas fa-shield-alt text-3xl text-emerald-400 mb-2 block"></i>
+                                                <div className="text-sm font-black text-emerald-300">All User Profiles Look Clean!</div>
+                                                <p className="text-xs text-slate-400 mt-1">
+                                                    No duplicate emails, orphan IDs, or suspected auto-provisioned Ghost Admins were found.
+                                                </p>
+                                            </div>
+                                        );
+                                    }
+
+                                    return (
+                                        <div className="space-y-2.5 max-h-[45vh] overflow-y-auto pr-1">
+                                            {rows.map(({ user, flags }) => {
+                                                const isDisactive = user.status === 'Disactive' || user.status === 'Inactive';
+                                                const isSelf = isSelfUser(user);
+                                                const isLastAdmin = isActiveAdmin(user) && activeAdminCount <= 1;
+                                                const isProtected = isSelf || isLastAdmin;
+                                                const isBusy = auditBusyId === user.id;
+                                                const canRepair = flags.some(f => ['Missing Status', 'Invalid Role', 'Auto-Provisioned Admin'].includes(f));
+
+                                                return (
+                                                    <div key={user.id} className="bg-slate-900/70 p-3.5 rounded-xl border border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                                        <div className="min-w-0 space-y-1">
+                                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                                <span className="font-bold text-sm text-white truncate">{user.name || 'Unnamed User'}</span>
+                                                                <span className="px-2 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30 text-[10px] font-bold">
+                                                                    {user.role || 'No Role'}
+                                                                </span>
+                                                                <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                                                    isDisactive
+                                                                        ? 'bg-red-500/15 text-red-300 border-red-500/30'
+                                                                        : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                                                }`}>
+                                                                    {isDisactive ? 'Disactive' : (user.status || 'Missing')}
+                                                                </span>
+                                                                {isSelf && (
+                                                                    <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 text-[10px] font-black uppercase">
+                                                                        You
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            <div className="text-xs text-slate-400 font-mono truncate">
+                                                                {user.email || '(no email)'} • Doc ID: {user.id}
+                                                            </div>
+                                                            {flags.length > 0 && (
+                                                                <div className="flex flex-wrap gap-1 pt-0.5">
+                                                                    {flags.map(flag => (
+                                                                        <span
+                                                                            key={flag}
+                                                                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                                                                flag === 'Auto-Provisioned Admin'
+                                                                                    ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                                                                                    : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                                                            }`}
+                                                                        >
+                                                                            <i className="fas fa-exclamation-triangle text-[9px]"></i>
+                                                                            <span>{flag}</span>
+                                                                        </span>
+                                                                    ))}
+                                                                </div>
+                                                            )}
+                                                        </div>
+
+                                                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                                            {canRepair && (
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={isBusy}
+                                                                    onClick={() => handleRepairUserProfile(user)}
+                                                                    className="px-2.5 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600 text-cyan-300 hover:text-white border border-cyan-500/40 text-xs font-bold transition disabled:opacity-40"
+                                                                    title="Normalize role, status, email, and remove legacy auto-provisioned flags"
+                                                                >
+                                                                    <i className={`fas ${isBusy ? 'fa-spinner fa-spin' : 'fa-wrench'} mr-1`}></i>
+                                                                    Repair
+                                                                </button>
+                                                            )}
+                                                            {!isDisactive && (
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={isProtected || isBusy}
+                                                                    onClick={() => handleToggleUserStatus(user)}
+                                                                    className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/40 text-xs font-bold transition disabled:opacity-35 disabled:cursor-not-allowed"
+                                                                    title={isProtected ? 'Protected Admin account' : 'Deactivate & block login'}
+                                                                >
+                                                                    <i className="fas fa-user-slash mr-1"></i>
+                                                                    Deactivate
+                                                                </button>
+                                                            )}
+                                                            <button
+                                                                type="button"
+                                                                disabled={isProtected || isBusy}
+                                                                onClick={() => handleRequestDelete(user)}
+                                                                className="px-2.5 py-1.5 rounded-lg bg-red-600/20 hover:bg-red-600 text-red-400 hover:text-white border border-red-500/40 text-xs font-bold transition disabled:opacity-35 disabled:cursor-not-allowed"
+                                                                title={isProtected ? 'Protected Admin account' : 'Permanently delete profile'}
+                                                            >
+                                                                <i className="fas fa-trash mr-1"></i>
+                                                                Delete
+                                                            </button>
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    );
+                                })()}
+                            </div>
+                        </ModalBody>
+                        <ModalFooter>
+                            <button
+                                type="button"
+                                onClick={() => setShowAuditModal(false)}
+                                className="bg-blue-600 hover:bg-blue-500 text-white font-bold py-2 px-6 rounded-xl text-sm transition"
+                            >
+                                Done
+                            </button>
+                        </ModalFooter>
+                    </Modal>
                 )}
 
                 {showUserModal && (
@@ -37121,6 +37846,42 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                                         </div>
                                     </div>
 
+                                    {/* Product Photo Upload Permission Toggle (Applies to All Roles) */}
+                                    <div className="bg-slate-900/60 p-3.5 rounded-xl border border-slate-700 flex items-center justify-between gap-3">
+                                        <div className="min-w-0">
+                                            <div className="text-xs font-bold uppercase text-slate-200 flex items-center gap-2">
+                                                <i className={`fas fa-camera ${formData.allowAddProductPhoto ? 'text-emerald-400' : 'text-slate-500'}`}></i>
+                                                <span>Allow Add Product Photo</span>
+                                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase border ${
+                                                    formData.allowAddProductPhoto
+                                                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                                        : 'bg-slate-800 text-slate-400 border-slate-600'
+                                                }`}>
+                                                    {formData.allowAddProductPhoto ? 'ON' : 'OFF'}
+                                                </span>
+                                            </div>
+                                            <p className="text-[11px] text-slate-400 mt-0.5">
+                                                Turn OFF to prevent this user from uploading or pasting product photos in Inventory.
+                                            </p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            role="switch"
+                                            aria-checked={Boolean(formData.allowAddProductPhoto)}
+                                            onClick={() => setFormData(prev => ({ ...prev, allowAddProductPhoto: !prev.allowAddProductPhoto }))}
+                                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                                                formData.allowAddProductPhoto ? 'bg-emerald-500' : 'bg-slate-600'
+                                            }`}
+                                            title={formData.allowAddProductPhoto ? 'Click to turn OFF product photo uploads' : 'Click to turn ON product photo uploads'}
+                                        >
+                                            <span
+                                                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                                                    formData.allowAddProductPhoto ? 'translate-x-5' : 'translate-x-0'
+                                                }`}
+                                            />
+                                        </button>
+                                    </div>
+
                                     {formData.role !== 'Admin' && (
                                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                                             <div className="bg-slate-900/60 p-3.5 rounded-xl border border-slate-700 space-y-2">
@@ -37165,6 +37926,21 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                                 </div>
                             </ModalBody>
                             <ModalFooter>
+                                {editId && isAdminUser && (() => {
+                                    const editingUserObj = (Array.isArray(users) ? users : []).find(u => u && u.id === editId);
+                                    if (!editingUserObj || !canDeleteUser(editingUserObj)) return null;
+                                    return (
+                                        <button
+                                            type="button"
+                                            disabled={isSubmitting || isDeletingUsers}
+                                            onClick={() => handleRequestDelete(editingUserObj)}
+                                            className="sm:mr-auto bg-red-600/20 hover:bg-red-600 text-red-400 hover:text-white border border-red-500/40 font-bold py-2 px-4 rounded-xl text-sm flex items-center justify-center gap-2 transition disabled:opacity-50"
+                                        >
+                                            <i className="fas fa-trash-alt"></i>
+                                            <span>Delete User</span>
+                                        </button>
+                                    );
+                                })()}
                                 <button type="button" onClick={resetForm} className="bg-slate-600 hover:bg-slate-500 text-white font-bold py-2 px-5 rounded-xl text-sm transition">
                                     Cancel
                                 </button>
@@ -37205,11 +37981,45 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                                 <option value="Disactive">Disactive</option>
                             </select>
                         </div>
-
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
                             {hasActiveFilters && (
                                 <button type="button" onClick={resetFilters} className="px-3 py-2 rounded-xl bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-bold h-[40px]">
                                     Reset
+                                </button>
+                            )}
+                            {isAdminUser && selectedUserIds.length > 0 && (
+                                <button
+                                    type="button"
+                                    disabled={isDeletingUsers}
+                                    onClick={() => setModal({ type: 'confirmBulkDelete' })}
+                                    className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-2 shadow-lg shadow-red-900/30 transition h-[40px] disabled:opacity-50"
+                                    title="Permanently delete all selected users"
+                                >
+                                    <i className={`fas ${isDeletingUsers ? 'fa-spinner fa-spin' : 'fa-trash-alt'}`}></i>
+                                    <span>Delete Selected ({selectedUserIds.length})</span>
+                                </button>
+                            )}
+                            {isAdminUser && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setAuditTab(userAuditReport.counts.flagged > 0 ? 'flagged' : 'admins');
+                                        setShowAuditModal(true);
+                                    }}
+                                    className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 border transition h-[40px] ${
+                                        userAuditReport.counts.flagged > 0
+                                            ? 'bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border-amber-500/50'
+                                            : 'bg-slate-700 hover:bg-slate-600 text-slate-200 border-slate-600'
+                                    }`}
+                                    title="Audit users for Ghost Admins, duplicate emails, and orphan profiles"
+                                >
+                                    <i className="fas fa-user-shield"></i>
+                                    <span>Audit Users</span>
+                                    {userAuditReport.counts.flagged > 0 && (
+                                        <span className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-black font-mono">
+                                            {userAuditReport.counts.flagged}
+                                        </span>
+                                    )}
                                 </button>
                             )}
                             <button type="button" onClick={handleAddNew} className="bg-blue-600 hover:bg-blue-500 text-white font-bold py-2 px-4 rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg h-[40px]">
@@ -37227,6 +38037,18 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                             <table className="min-w-full divide-y divide-slate-700 whitespace-nowrap">
                                 <thead className="bg-slate-900/50">
                                     <tr>
+                                        {isAdminUser && (
+                                            <th className="px-3 py-3 text-center w-10">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={allDeletableSelected}
+                                                    disabled={deletableFilteredUsers.length === 0}
+                                                    onChange={toggleSelectAllDeletable}
+                                                    className="w-4 h-4 rounded accent-red-500 cursor-pointer disabled:opacity-35"
+                                                    title={deletableFilteredUsers.length > 0 ? 'Select all deletable users' : 'No deletable users'}
+                                                />
+                                            </th>
+                                        )}
                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">User</th>
                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Role</th>
                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Assigned Shops</th>
@@ -37238,29 +38060,80 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                                     {filteredUsers.map(user => {
                                         const isDisactive = user.status === 'Disactive' || user.status === 'Inactive';
                                         const userPhoto = String(user.photoUrl || user.photoURL || '').trim();
+                                        const isSelf = isSelfUser(user);
+                                        const isLastAdmin = isActiveAdmin(user) && activeAdminCount <= 1;
+                                        const isProtected = isSelf || isLastAdmin;
+                                        const isRowDeletable = canDeleteUser(user);
+                                        const isSelected = selectedUserIds.includes(user.id);
+                                        const anomalies = getUserAnomalies(user);
                                         const assignedNames = user.role === 'Admin'
                                             ? ['All Shops']
                                             : (Array.isArray(user.assignedShops) ? user.assignedShops : [])
                                                 .map(id => (shops || []).find(s => s.id === id)?.name)
                                                 .filter(Boolean);
                                         return (
-                                            <tr key={user.id} className="hover:bg-slate-700/50 transition-colors">
+                                            <tr key={user.id} className={`transition-colors ${isSelected ? 'bg-red-950/25 hover:bg-red-950/35' : anomalies.length > 0 ? 'bg-amber-950/20 hover:bg-amber-950/30' : 'hover:bg-slate-700/50'}`}>
+                                                {isAdminUser && (
+                                                    <td className="px-3 py-3 text-center">
+                                                        <input
+                                                            type="checkbox"
+                                                            checked={isSelected}
+                                                            disabled={!isRowDeletable}
+                                                            onChange={() => toggleSelectUser(user.id)}
+                                                            className="w-4 h-4 rounded accent-red-500 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                                                            title={isRowDeletable ? 'Select for bulk delete' : 'Protected Admin account'}
+                                                        />
+                                                    </td>
+                                                )}
                                                 <td className="px-4 py-3 text-sm">
                                                     <div className="flex items-center gap-3">
                                                         <div className="w-8 h-8 rounded-full overflow-hidden bg-slate-800 border border-slate-600 flex items-center justify-center text-xs font-black text-blue-300 uppercase shrink-0">
                                                             {userPhoto ? (
                                                                 <img src={userPhoto} alt={user.name || 'User'} className="w-full h-full object-cover" />
                                                             ) : (
-                                                                <span>{(user.name || 'U').slice(0, 2)}</span>
+                                                                <span>{String(user.name || user.email || 'U').slice(0, 2)}</span>
                                                             )}
                                                         </div>
-                                                        <div>
-                                                            <div className="font-bold text-slate-100">{user.name || 'Unnamed'}</div>
-                                                            <div className="text-xs text-slate-400">{user.email || '-'}</div>
+                                                        <div className="min-w-0">
+                                                            <div className="font-bold text-slate-100 truncate flex items-center gap-1.5">
+                                                                <span className="truncate">{user.name || 'Unnamed User'}</span>
+                                                                {isSelf && (
+                                                                    <span className="px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/40 text-[10px] font-black uppercase">
+                                                                        You
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            <div className="text-xs text-slate-400 truncate">{user.email || '-'}</div>
+                                                            {anomalies.length > 0 && (
+                                                                <div className="flex flex-wrap gap-1 mt-1">
+                                                                    {anomalies.map(flag => (
+                                                                        <span
+                                                                            key={flag}
+                                                                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-bold"
+                                                                            title="Flagged profile anomaly — review, deactivate, or delete"
+                                                                        >
+                                                                            <i className="fas fa-exclamation-triangle text-[9px]"></i>
+                                                                            <span>{flag}</span>
+                                                                        </span>
+                                                                    ))}
+                                                                </div>
+                                                            )}
                                                         </div>
                                                     </div>
                                                 </td>
-                                                <td className="px-4 py-3 text-xs font-bold text-blue-300">{user.role || 'Staff'}</td>
+                                                <td className="px-4 py-3 text-xs font-bold text-blue-300">
+                                                    <div>{user.role || 'Staff'}</div>
+                                                    <div className="mt-1">
+                                                        <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                                                            user.allowAddProductPhoto
+                                                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                                                : 'bg-slate-800 text-slate-400 border-slate-700'
+                                                        }`}>
+                                                            <i className="fas fa-camera text-[9px]"></i>
+                                                            <span>Photo: {user.allowAddProductPhoto ? 'ON' : 'OFF'}</span>
+                                                        </span>
+                                                    </div>
+                                                </td>
                                                 <td className="px-4 py-3 text-xs text-slate-300 max-w-[220px] truncate" title={assignedNames.join(', ')}>
                                                     {assignedNames.length > 0 ? assignedNames.join(', ') : <span className="text-slate-500 italic">Unassigned</span>}
                                                 </td>
@@ -37273,13 +38146,48 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                                                         {isDisactive ? 'Disactive' : 'Active'}
                                                     </span>
                                                 </td>
-                                                <td className="px-4 py-3 text-center space-x-3">
+                                                <td className="px-4 py-3 text-center space-x-2">
+                                                    <button
+                                                        type="button"
+                                                        disabled={!isDisactive && isProtected}
+                                                        onClick={() => handleToggleUserStatus(user)}
+                                                        className={`p-1.5 rounded-lg transition disabled:opacity-35 disabled:cursor-not-allowed ${
+                                                            isDisactive
+                                                                ? 'text-emerald-400 hover:text-emerald-300 hover:bg-emerald-900/30'
+                                                                : 'text-amber-400 hover:text-amber-300 hover:bg-amber-900/30'
+                                                        }`}
+                                                        title={
+                                                            !isDisactive && isSelf
+                                                                ? 'Cannot deactivate your own account'
+                                                                : !isDisactive && isLastAdmin
+                                                                    ? 'Cannot deactivate the last Active Admin'
+                                                                    : isDisactive
+                                                                        ? 'Reactivate User'
+                                                                        : 'Deactivate User (Recommended)'
+                                                        }
+                                                    >
+                                                        <i className={`fas ${isDisactive ? 'fa-user-check' : 'fa-user-slash'}`}></i>
+                                                    </button>
                                                     <button type="button" onClick={() => handleEdit(user)} className="p-1.5 text-blue-400 hover:text-blue-300 hover:bg-blue-900/30 rounded-lg transition" title="Edit User">
                                                         <i className="fas fa-edit"></i>
                                                     </button>
-                                                    <button type="button" onClick={() => setModal({ type: 'confirmDelete', data: user.id })} className="p-1.5 text-red-500 hover:text-red-400 hover:bg-red-900/30 rounded-lg transition" title="Delete User">
-                                                        <i className="fas fa-trash"></i>
-                                                    </button>
+                                                    {isAdminUser && (
+                                                        <button
+                                                            type="button"
+                                                            disabled={isProtected || isDeletingUsers}
+                                                            onClick={() => handleRequestDelete(user)}
+                                                            className="p-1.5 text-red-500 hover:text-red-400 hover:bg-red-900/30 rounded-lg transition disabled:opacity-35 disabled:cursor-not-allowed"
+                                                            title={
+                                                                isSelf
+                                                                    ? 'Cannot delete your own account'
+                                                                    : isLastAdmin
+                                                                        ? 'Cannot delete the last Active Admin'
+                                                                        : 'Permanently Delete User (Admin Only)'
+                                                            }
+                                                        >
+                                                            <i className="fas fa-trash"></i>
+                                                        </button>
+                                                    )}
                                                 </td>
                                             </tr>
                                         );
@@ -37289,6 +38197,30 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                         </div>
                     )}
                 </TableCard>
+
+                {/* Render Confirmation & Message Modals last so their portals always stack ABOVE Edit User & Audit Users modals */}
+                <ConfirmationModal
+                    show={modal.type === 'confirmDelete'}
+                    title="Delete User Profile"
+                    message={`Permanently delete profile for "${modal.data?.name || modal.data?.email || 'this user'}"? Tip: Deactivating (Disactive) is recommended to preserve audit trails. If deleted, their login remains blocked and will NOT auto-create a Ghost Admin.`}
+                    onConfirm={() => {
+                        const target = modal.data;
+                        setModal({ type: null });
+                        handleDelete(target);
+                    }}
+                    onCancel={() => setModal({ type: null })}
+                />
+                <ConfirmationModal
+                    show={modal.type === 'confirmBulkDelete'}
+                    title="Delete Selected Users"
+                    message={`Permanently delete ${selectedUserIds.length} selected user profile(s) from Users & Permissions? Their active sessions will be terminated and they will NOT be able to sign back in or auto-create Ghost Admins.`}
+                    onConfirm={() => {
+                        setModal({ type: null });
+                        handleBulkDeleteSelected();
+                    }}
+                    onCancel={() => setModal({ type: null })}
+                />
+                <MessageModal {...modal.data} show={modal.type === 'message'} onClose={() => setModal({ type: null })} />
             </div>
         );
     };
@@ -38775,6 +39707,14 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
         useEffect(() => {
             const unsubscribe = auth.onAuthStateChanged(async (firebaseUser) => {
                 if (firebaseUser) {
+                    // Phase 1 Security Gate: Immediately reject anonymous Firebase Auth sessions
+                    if (firebaseUser.isAnonymous) {
+                        setAuthBlockedMsg('Access Denied: Anonymous accounts are not authorized to access this system.');
+                        await window.safeSignOut();
+                        setAuthState({ loading: false, userProfile: null });
+                        return;
+                    }
+
                     const lastActiveTs = Number(localStorage.getItem(AUTH_LAST_ACTIVE_TS_KEY) || '0');
                     const isSessionFlagged = sessionStorage.getItem(AUTH_SESSION_ACTIVE_KEY) === '1';
                     const isInactiveTooLong = lastActiveTs > 0 && (Date.now() - lastActiveTs > MAX_INACTIVITY_MS);
@@ -38797,18 +39737,39 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                         } else {
                             let querySnapshot = await db.collection("users").where("uid", "==", firebaseUser.uid).get();
 
-                            // Fallback 1: Match by email if the user was migrated from a previous project
+                            // Fallback 1: Match by email (exact or lowercase) if the user was migrated from a previous project
                             if (querySnapshot.empty && firebaseUser.email) {
-                                const emailSnap = await db.collection("users").where("email", "==", firebaseUser.email).get();
+                                const rawEmail = firebaseUser.email.trim();
+                                const lowerEmail = rawEmail.toLowerCase();
+                                let emailSnap = await db.collection("users").where("email", "==", lowerEmail).get();
+                                if (emailSnap.empty && rawEmail !== lowerEmail) {
+                                    emailSnap = await db.collection("users").where("email", "==", rawEmail).get();
+                                }
                                 if (!emailSnap.empty) {
                                     const matchedDoc = emailSnap.docs[0];
-                                    await db.collection("users").doc(firebaseUser.uid).set({ ...matchedDoc.data(), uid: firebaseUser.uid }, { merge: true });
-                                    try { await db.collection("users").doc(matchedDoc.id).delete(); } catch(e){}
-                                    querySnapshot = await db.collection("users").where("uid", "==", firebaseUser.uid).get();
+                                    const rawMatchedData = matchedDoc.data() || {};
+                                    // Phase 3 Security Hardening: Never migrate or write a Disactive/Inactive profile to `users/{uid}`
+                                    if (rawMatchedData.status === 'Disactive' || rawMatchedData.status === 'Inactive') {
+                                        matchedDocId = matchedDoc.id;
+                                        matchedData = rawMatchedData;
+                                    } else {
+                                        const migratedData = {
+                                            ...rawMatchedData,
+                                            uid: firebaseUser.uid,
+                                            email: lowerEmail,
+                                            pendingUidLink: false
+                                        };
+                                        await db.collection("users").doc(firebaseUser.uid).set(migratedData, { merge: true });
+                                        if (matchedDoc.id !== firebaseUser.uid) {
+                                            try { await db.collection("users").doc(matchedDoc.id).delete(); } catch (e) {}
+                                        }
+                                        matchedDocId = firebaseUser.uid;
+                                        matchedData = migratedData;
+                                    }
                                 }
                             }
 
-                            if (!querySnapshot.empty) {
+                            if (!matchedData && !querySnapshot.empty) {
                                 const userDoc = querySnapshot.docs[0];
                                 matchedDocId = userDoc.id;
                                 matchedData = userDoc.data() || {};
@@ -38818,8 +39779,8 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                         if (matchedData) {
                             const resolvedPhoto = String(matchedData.photoUrl || matchedData.photoURL || matchedData.avatarUrl || firebaseUser.photoURL || '').trim();
                             const profileObj = {
-                                id: matchedDocId,
                                 ...matchedData,
+                                id: matchedDocId,
                                 uid: firebaseUser.uid,
                                 photoUrl: resolvedPhoto
                             };
@@ -38835,7 +39796,8 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                             // Auto-migrate to UID as document ID if it isn't already to satisfy Firestore Security Rules
                             if (matchedDocId !== firebaseUser.uid) {
                                 try {
-                                    await db.collection("users").doc(firebaseUser.uid).set(profileObj, { merge: true });
+                                    const { id: _stripLegacyId, ...migratedProfilePayload } = profileObj;
+                                    await db.collection("users").doc(firebaseUser.uid).set(migratedProfilePayload, { merge: true });
                                     await db.collection("users").doc(matchedDocId).delete();
                                     profileObj.id = firebaseUser.uid;
                                 } catch (e) {
@@ -38847,46 +39809,54 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                             setAuthBlockedMsg('');
                             setAuthState({ loading: false, userProfile: profileObj });
                         } else {
-                            // Auto-provision Admin profile in the new database if no profile document exists yet
-                            const newProfileData = {
-                                uid: firebaseUser.uid,
-                                name: firebaseUser.displayName || (firebaseUser.email ? firebaseUser.email.split('@')[0] : 'Admin'),
-                                email: firebaseUser.email || '',
-                                photoUrl: String(firebaseUser.photoURL || '').trim(),
-                                role: 'Admin',
-                                status: 'Active',
-                                assignedShops: [],
-                                permissions: ['pos-terminal', 'sales-report', 'customer-management', 'inventory', 'settings'],
-                                createdAt: firebase.firestore.FieldValue.serverTimestamp()
-                            };
+                            // Phase 1 Security Gate: NEVER auto-create a Ghost Admin when users already exist.
+                            // Only permit first-time Admin bootstrap if the live server `users` collection is genuinely empty.
+                            let isTrulyEmptyServerUsers = false;
                             try {
-                                await db.collection("users").doc(firebaseUser.uid).set(newProfileData, { merge: true });
-                            } catch(e) {
-                                console.warn("Failed to create admin profile doc", e);
+                                const serverUsersCheck = await db.collection("users").limit(1).get({ source: 'server' });
+                                isTrulyEmptyServerUsers = serverUsersCheck.empty && !serverUsersCheck.metadata?.fromCache;
+                            } catch (serverCheckErr) {
+                                isTrulyEmptyServerUsers = false;
                             }
-                            const profileObj = { id: firebaseUser.uid, ...newProfileData };
-                            localStorage.setItem(AUTH_LAST_ACTIVE_TS_KEY, String(Date.now()));
-                            setAuthState({ loading: false, userProfile: profileObj });
+
+                            if (isTrulyEmptyServerUsers) {
+                                const newProfileData = {
+                                    uid: firebaseUser.uid,
+                                    name: firebaseUser.displayName || (firebaseUser.email ? firebaseUser.email.split('@')[0] : 'Admin'),
+                                    email: (firebaseUser.email || '').trim().toLowerCase(),
+                                    photoUrl: String(firebaseUser.photoURL || '').trim(),
+                                    role: 'Admin',
+                                    status: 'Active',
+                                    assignedShops: [],
+                                    permissions: ['pos-terminal', 'sales-report', 'customer-management', 'inventory', 'settings'],
+                                    createdAt: firebase.firestore.FieldValue.serverTimestamp()
+                                };
+                                await db.collection("users").doc(firebaseUser.uid).set(newProfileData, { merge: true });
+                                const profileObj = { id: firebaseUser.uid, ...newProfileData };
+                                localStorage.setItem(AUTH_LAST_ACTIVE_TS_KEY, String(Date.now()));
+                                setAuthBlockedMsg('');
+                                setAuthState({ loading: false, userProfile: profileObj });
+                            } else {
+                                // Fail-closed: Block unregistered, deleted, or cross-app (e.g. B2C) accounts
+                                setAuthBlockedMsg('Access Denied: No authorized staff profile exists for this account. If your profile was removed or not yet registered, please contact an Administrator.');
+                                await window.safeSignOut();
+                                setAuthState({ loading: false, userProfile: null });
+                            }
                         }
                     } catch (error) {
-                        // QUOTA RESILIENCE: If Firestore quota is exhausted during login, build a RAM-only session fallback without persisting to localStorage
-                        console.warn("User profile fetch fallback (Quota/Offline):", error?.code || error?.message);
-                        if (error?.code === 'resource-exhausted' && window.SolarisPayWayVerifier) {
+                        // Phase 1 Security Gate: Fail-closed on Firestore errors — NEVER escalate to Admin on error/quota/offline
+                        console.warn("User profile verification failed (Fail-Closed):", error?.code || error?.message);
+                        const isQuotaErr = error?.code === 'resource-exhausted' || /quota|exhausted/i.test(error?.message || '');
+                        if (isQuotaErr && window.SolarisPayWayVerifier) {
                             window.SolarisPayWayVerifier.isQuotaExceeded = true;
                         }
-                        const fallbackProfile = {
-                            id: firebaseUser.uid,
-                            uid: firebaseUser.uid,
-                            name: firebaseUser.displayName || (firebaseUser.email ? firebaseUser.email.split('@')[0] : 'Staff'),
-                            email: firebaseUser.email || '',
-                            photoUrl: String(firebaseUser.photoURL || '').trim(),
-                            role: 'Admin',
-                            status: 'Active',
-                            assignedShops: [],
-                            permissions: ['pos-terminal', 'sales-report', 'customer-management', 'inventory', 'settings']
-                        };
-                        localStorage.setItem(AUTH_LAST_ACTIVE_TS_KEY, String(Date.now()));
-                        setAuthState({ loading: false, userProfile: fallbackProfile });
+                        setAuthBlockedMsg(
+                            isQuotaErr
+                                ? 'Unable to verify your account right now because the database quota was reached. Please try again shortly.'
+                                : 'Unable to verify your account permissions due to a network or permission error. Please check your connection and try again.'
+                        );
+                        await window.safeSignOut();
+                        setAuthState({ loading: false, userProfile: null });
                     }
                 } else {
                     if (window.SolarisKHQREngine?.clearRamSettings) {
@@ -38905,12 +39875,19 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
         }, []);
 
         // Real-time Account Status & Live Profile Sync Guard:
-        // Immediately revokes session if Disactive, and syncs live photo/name/role/permissions/shops with 0 extra reads
+        // Immediately revokes session if Deleted or Disactive, and syncs live photo/name/role/permissions/shops with 0 extra reads
         useEffect(() => {
             const userDocId = authState.userProfile?.id || authState.userProfile?.uid;
             if (!userDocId) return;
             const unsubProfile = db.collection('users').doc(userDocId).onSnapshot((docSnap) => {
-                if (!docSnap.exists) return;
+                if (!docSnap.exists) {
+                    // Phase 1 Security Gate: Immediately terminate active session if profile is deleted on the server
+                    if (!docSnap.metadata?.fromCache) {
+                        setAuthBlockedMsg('Session Terminated: Your user profile has been removed by an Administrator.');
+                        window.safeSignOut();
+                    }
+                    return;
+                }
                 const liveData = docSnap.data() || {};
                 if (liveData.status === 'Disactive' || liveData.status === 'Inactive') {
                     setAuthBlockedMsg('Session Terminated: Your account has been marked Disactive (Resigned / Terminated).');
@@ -38936,6 +39913,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                         role: prev.userProfile.role,
                         status: prev.userProfile.status,
                         photoUrl: prev.userProfile.photoUrl,
+                        allowAddProductPhoto: Boolean(prev.userProfile.allowAddProductPhoto),
                         assignedShops: prev.userProfile.assignedShops,
                         permissions: prev.userProfile.permissions
                     });
@@ -38944,6 +39922,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                         role: updatedProfile.role,
                         status: updatedProfile.status,
                         photoUrl: updatedProfile.photoUrl,
+                        allowAddProductPhoto: Boolean(updatedProfile.allowAddProductPhoto),
                         assignedShops: updatedProfile.assignedShops,
                         permissions: updatedProfile.permissions
                     });
