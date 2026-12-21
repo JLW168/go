@@ -17727,6 +17727,9 @@
         // --- NEW: Bank State (TG Feed) State ---
         const [bankStateData, setBankStateData] = useState([]);
         const [bankStateLoading, setBankStateLoading] = useState(false);
+        const [bankStateBackgroundSyncing, setBankStateBackgroundSyncing] = useState(false);
+        const bankStateRangeCacheRef = useRef(new Map());
+        const bankStateRequestSeqRef = useRef(0);
         const [bankStateCurrentPage, setBankStateCurrentPage] = useState(1);
         const [bankStateSearchTerm, setBankStateSearchTerm] = useState('');
         const debouncedBankStateSearchTerm = useDebounce(bankStateSearchTerm, 200);
@@ -18166,9 +18169,12 @@
         // --- FIXED: Bank State (TG Feed) Strict Shop Filter & Dynamic Mode (Configured Strictly in Settings → KHQR & ABA PayWay Configuration) ---
         const [hasFetchedBankStateOnce, setHasFetchedBankStateOnce] = useState(false);
         const [secretChatIdsByShop, setSecretChatIdsByShop] = useState({});
-        const isRefreshingBankStateRef = useRef(false);
+        const selectedShopIdRef = useRef(selectedShopId);
 
-        // Resolve configured Bank State Feed Mode ('live' vs 'on-demand') strictly from Settings → KHQR & ABA PayWay Configuration
+        useEffect(() => {
+            selectedShopIdRef.current = selectedShopId;
+        }, [selectedShopId]);
+
         const configuredBankStateFeedMode = useMemo(() => {
             if (selectedShopId && selectedShopId !== 'All') {
                 const shopObj = shopMap.get(selectedShopId);
@@ -18352,16 +18358,6 @@
             const resolvedInvoiceNo = matchedSale?.receiptNo || directInvoiceNo || directOrderId || '';
             const isVerified = !!(matchedSale || resolvedOrderId);
 
-            // Sync VLOOKUP match back into local memory cache so POS Verifier & Render cache stay in sync
-            if (isVerified && trxId && window.SolarisPayWayVerifier) {
-                window.SolarisPayWayVerifier.processedTrxIdsMemory.add(trxId);
-                const memEntry = window.SolarisPayWayVerifier.inMemoryAbaPayments.get(trxId);
-                if (memEntry && !memEntry.claimedByOrderId) {
-                    memEntry.claimedByOrderId = resolvedOrderId || 'VERIFIED_BY_VLOOKUP';
-                    if (resolvedInvoiceNo) memEntry.claimedByInvoiceNo = resolvedInvoiceNo;
-                }
-            }
-
             return {
                 isVerified,
                 matchedSale,
@@ -18374,7 +18370,7 @@
         // 0. Explicit shopId or Linked/VLOOKUP POS Sale (claimedByOrderId / claimedByInvoiceNo / APV / Trx ID)
         // 1. Telegram Group Chat ID match (`paywayChatId`)
         // 2. Merchant Account Name / Invoice Prefix match (`accountName`)
-        const resolveShopForBankPayment = useCallback((paymentItem) => {
+        const resolveShopForBankPayment = useCallback((paymentItem, precomputedVlookup = null) => {
             if (!paymentItem || !shops || shops.length === 0) return null;
 
             // 0A. Explicit shopId on record
@@ -18384,7 +18380,7 @@
             }
 
             // 0B. VLOOKUP against Sale Detail Report (`Reference: APV/Trx`) or Linked POS Sale
-            const vlookupRes = vlookupBankVerification(paymentItem);
+            const vlookupRes = precomputedVlookup || vlookupBankVerification(paymentItem);
             if (vlookupRes.matchedSale?.shopId) {
                 const saleShop = shopMap.get(vlookupRes.matchedSale.shopId);
                 if (saleShop) return saleShop;
@@ -18475,18 +18471,16 @@
         }, [stripTgChatId, resolveShopForBankPayment, getShopPaywayChatIds, getShopMerchantAliases]);
 
         const refreshBankStateMultiSource = useCallback(async (forceNetworkPoll = true, showSpinner = true) => {
-            // Prevent overlapping refreshes
-            if (isRefreshingBankStateRef.current) return;
-            isRefreshingBankStateRef.current = true;
+            // Request-sequence cancellation guard: newer date-range fetches supersede older in-flight calls
+            const reqSeq = ++bankStateRequestSeqRef.current;
+            const isStale = () => bankStateRequestSeqRef.current !== reqSeq;
 
             const startMs = parseLocalDateInput(startDate, false).getTime();
             const endMs = parseLocalDateInput(endDate, true).getTime();
-            const shopObj = (selectedShopId && selectedShopId !== 'All')
-                ? (shopMap.get(selectedShopId) || null)
-                : null;
-            const targetChatId = shopObj
-                ? getShopPaywayChatIds(shopObj).join(',')
-                : Array.from(window.SolarisKHQREngine?.getAllowedChatIdsSet() || []).join(',');
+            const rangeKey = `${startDate}__${endDate}`;
+            const activeShopForRender = selectedShopIdRef.current || '';
+            const targetChatId = Array.from(window.SolarisKHQREngine?.getAllowedChatIdsSet() || []).join(',');
+            const shouldBypassDb = window.SolarisKHQREngine ? window.SolarisKHQREngine.shouldBypassFirebaseDb() : true;
 
             const mergedMap = new Map();
             const addCandidate = (rawDoc, fallbackId = '') => {
@@ -18524,145 +18518,303 @@
                 mergedMap.set(trxId, normalized);
             };
 
-            try {
-                // Phase 5.1: 0ms instant hydration from RAM / localStorage cache before awaiting network sources
-                if (window.SolarisPayWayVerifier) {
-                    window.SolarisPayWayVerifier.loadLocalAbaCache();
-                    window.SolarisPayWayVerifier.inMemoryAbaPayments.forEach((entry, trxId) => {
-                        if (entry && entry.parsedAba) {
-                            addCandidate({
-                                ...entry.parsedAba,
-                                id: trxId,
-                                trxId,
-                                chatId: entry.chatId || entry.parsedAba.chatId || '',
-                                receivedAt: entry.date || entry.parsedAba.receivedAt,
-                                claimedByOrderId: entry.claimedByOrderId || null,
-                                claimedByInvoiceNo: entry.claimedByInvoiceNo || null
-                            }, trxId);
-                        }
-                    });
-                }
-
-                const initialLocalList = Array.from(mergedMap.values()).sort(
+            const flushMergedToState = (saveToRangeCache = true) => {
+                if (isStale()) return [];
+                const sortedList = Array.from(mergedMap.values()).sort(
                     (a, b) => (Number(b.receivedAt) || 0) - (Number(a.receivedAt) || 0)
                 );
-                if (initialLocalList.length > 0) {
-                    setBankStateData(initialLocalList);
-                    setHasFetchedBankStateOnce(true);
+                if (saveToRangeCache) {
+                    if (bankStateRangeCacheRef.current.has(rangeKey)) {
+                        bankStateRangeCacheRef.current.delete(rangeKey);
+                    } else if (bankStateRangeCacheRef.current.size >= 12) {
+                        bankStateRangeCacheRef.current.delete(bankStateRangeCacheRef.current.keys().next().value);
+                    }
+                    bankStateRangeCacheRef.current.set(rangeKey, sortedList);
+                }
+                setBankStateData(sortedList);
+                setHasFetchedBankStateOnce(true);
+                return sortedList;
+            };
+
+            const ingestInMemoryAba = () => {
+                if (!window.SolarisPayWayVerifier) return;
+                window.SolarisPayWayVerifier.loadLocalAbaCache();
+                window.SolarisPayWayVerifier.inMemoryAbaPayments.forEach((entry, trxId) => {
+                    if (entry && entry.parsedAba) {
+                        addCandidate({
+                            ...entry.parsedAba,
+                            id: trxId,
+                            trxId,
+                            chatId: entry.chatId || entry.parsedAba.chatId || '',
+                            receivedAt: entry.date || entry.parsedAba.receivedAt,
+                            claimedByOrderId: entry.claimedByOrderId || null,
+                            claimedByInvoiceNo: entry.claimedByInvoiceNo || null
+                        }, trxId);
+                    }
+                });
+            };
+
+            try {
+                // Stage 1A: 0ms instant hydration from 12-range LRU RAM cache + localStorage cache
+                const cachedRangeList = bankStateRangeCacheRef.current.get(rangeKey);
+                if (Array.isArray(cachedRangeList) && cachedRangeList.length > 0) {
+                    cachedRangeList.forEach(item => addCandidate(item, item?.docId || item?.id));
+                }
+                ingestInMemoryAba();
+
+                if (mergedMap.size > 0 || cachedRangeList) {
+                    flushMergedToState(false);
                     setBankStateLoading(false);
                 } else if (showSpinner) {
                     setBankStateLoading(true);
                 }
 
-                await ensureSecretChatIdsLoaded();
+                // Kick off secret chat ID lookup without blocking Firestore fast path
+                const secretsPromise = ensureSecretChatIdsLoaded().catch(() => {});
 
-                let renderHistoryItems = [];
-                let mtprotoHistoryItems = [];
+                // Stage 1B (Phase 1A Fast Path): Firestore Cache-First + Direct Server Read when Save DB is active
+                if (!shouldBypassDb && !window.SolarisPayWayVerifier?.isQuotaExceeded) {
+                    const abaQuery = db.collection('aba_payments')
+                        .where('receivedAt', '>=', startMs)
+                        .where('receivedAt', '<=', endMs)
+                        .orderBy('receivedAt', 'desc')
+                        .limit(500);
 
-                // Poll Render / Telegram History + Bot + Firestore when requested or when viewing a historical date range
-                if (forceNetworkPoll) {
-                    const isHistoricalRange = startMs < (Date.now() - 12 * 60 * 60 * 1000);
-                    await Promise.all([
-                        window.SolarisRenderBridge
-                            ? window.SolarisRenderBridge.pollRecentFromRender(true).catch(() => {})
-                            : Promise.resolve(),
-                        window.SolarisRenderBridge?.fetchHistoryFromRender
-                            ? window.SolarisRenderBridge.fetchHistoryFromRender({
-                                chatId: targetChatId,
-                                startMs,
-                                endMs,
-                                limit: isHistoricalRange ? 800 : 300
-                            }).then(res => {
-                                if (res?.ok && Array.isArray(res.items)) renderHistoryItems = res.items;
-                            }).catch(() => {})
-                            : Promise.resolve(),
-                        window.SolarisBrowserMTProto?.isConnected && window.SolarisBrowserMTProto?.fetchHistoricalAbaMessagesByDateRange
-                            ? window.SolarisBrowserMTProto.fetchHistoricalAbaMessagesByDateRange(
-                                targetChatId,
-                                startMs,
-                                endMs,
-                                isHistoricalRange ? 600 : 200
-                            ).then(res => {
-                                if (res?.ok && Array.isArray(res.items)) mtprotoHistoryItems = res.items;
-                            }).catch(() => {})
-                            : Promise.resolve(),
-                        window.SolarisKHQREngine
-                            ? window.SolarisKHQREngine.fetchRecentAbaPaymentsFromFirestore(
-                                targetChatId,
-                                selectedShopId || '',
-                                true,
-                                true,
-                                false
-                            ).catch(() => {})
-                            : Promise.resolve()
-                    ]);
-                }
-
-                // Merge historical items pulled directly from Render `/history` & Browser MTProto
-                renderHistoryItems.forEach(item => addCandidate(item, item?.trxId));
-                mtprotoHistoryItems.forEach(item => addCandidate(item, item?.trxId));
-
-                // Re-merge any new in-memory live payments arrived during network poll
-                if (window.SolarisPayWayVerifier?.inMemoryAbaPayments) {
-                    window.SolarisPayWayVerifier.inMemoryAbaPayments.forEach((entry, trxId) => {
-                        if (entry && entry.parsedAba) {
-                            addCandidate({
-                                ...entry.parsedAba,
-                                id: trxId,
-                                trxId,
-                                chatId: entry.chatId || entry.parsedAba.chatId || '',
-                                receivedAt: entry.date || entry.parsedAba.receivedAt,
-                                claimedByOrderId: entry.claimedByOrderId || null,
-                                claimedByInvoiceNo: entry.claimedByInvoiceNo || null
-                            }, trxId);
-                        }
-                    });
-                }
-
-                // Direct Firestore `aba_payments` query ONLY when Bypass Firebase Database Mode is OFF!
-                if (!isBypassFirebaseDbActive && !window.SolarisPayWayVerifier?.isQuotaExceeded) {
+                    // 1. Try local IndexedDB cache first (<15ms) so table renders immediately
                     try {
-                        const snap = await db.collection('aba_payments')
-                            .where('receivedAt', '>=', startMs)
-                            .where('receivedAt', '<=', endMs)
-                            .orderBy('receivedAt', 'desc')
-                            .limit(500)
-                            .get();
-                        snap.forEach(doc => addCandidate(doc.data(), doc.id));
-                    } catch (qErr) {
+                        const cacheSnap = await abaQuery.get({ source: 'cache' });
+                        if (!isStale() && cacheSnap && !cacheSnap.empty) {
+                            cacheSnap.forEach(doc => addCandidate(doc.data(), doc.id));
+                            flushMergedToState(false);
+                            setBankStateLoading(false);
+                        }
+                    } catch (cacheErr) {}
+
+                    // 2. Direct Firestore server read (~150-300ms) — never blocked by Render or Telegram timeouts
+                    try {
+                        const serverSnap = await abaQuery.get({ source: 'server' });
+                        if (!isStale() && serverSnap) {
+                            serverSnap.forEach(doc => addCandidate(doc.data(), doc.id));
+                            flushMergedToState(true);
+                            setBankStateLoading(false);
+                        }
+                    } catch (serverErr) {
+                        if (serverErr?.code === 'resource-exhausted' && window.SolarisPayWayVerifier) {
+                            window.SolarisPayWayVerifier.isQuotaExceeded = true;
+                        }
                         try {
                             const fallbackSnap = await db.collection('aba_payments')
                                 .orderBy('receivedAt', 'desc')
                                 .limit(250)
                                 .get();
-                            fallbackSnap.forEach(doc => addCandidate(doc.data(), doc.id));
-                        } catch (e2) {}
+                            if (!isStale() && fallbackSnap) {
+                                fallbackSnap.forEach(doc => addCandidate(doc.data(), doc.id));
+                                flushMergedToState(true);
+                            }
+                        } catch (fbErr) {}
                     }
                 }
 
-                const sortedList = Array.from(mergedMap.values()).sort(
-                    (a, b) => (Number(b.receivedAt) || 0) - (Number(a.receivedAt) || 0)
-                );
-                setBankStateData(sortedList);
-                setHasFetchedBankStateOnce(true);
-            } catch (err) {
-                console.warn("Bank state multi-source refresh warning:", err);
-            } finally {
-                isRefreshingBankStateRef.current = false;
+                if (isStale()) return;
                 setBankStateLoading(false);
-            }
-        }, [startDate, endDate, selectedShopId, shopMap, isBypassFirebaseDbActive, ensureSecretChatIdsLoaded, getShopPaywayChatIds]);
 
-        // --- INTEGRATED WORKFLOW: Auto-Subscribe & Stream in "Live Feed" Mode vs. Pause in "On-Demand Fetch" Mode ---
+                // Stage 2: Non-Blocking Background Render Bridge & MTProto Enrichment
+                if (forceNetworkPoll) {
+                    setBankStateBackgroundSyncing(true);
+                    (async () => {
+                        try {
+                            await secretsPromise;
+                            if (isStale()) return;
+
+                            const bgTasks = [];
+                            if (window.SolarisRenderBridge && window.SolarisRenderBridge.getEndpointForShop(activeShopForRender)) {
+                                bgTasks.push(
+                                    window.SolarisRenderBridge.pollRecentFromRender(true, activeShopForRender).catch(() => {})
+                                );
+                                if (window.SolarisRenderBridge.fetchHistoryFromRender && targetChatId) {
+                                    bgTasks.push(
+                                        window.SolarisRenderBridge.fetchHistoryFromRender({
+                                            chatId: targetChatId,
+                                            startMs,
+                                            endMs,
+                                            limit: 800,
+                                            shopId: activeShopForRender
+                                        }).then(res => {
+                                            if (!isStale() && res?.ok && Array.isArray(res.items)) {
+                                                res.items.forEach(it => addCandidate(it, it?.trxId));
+                                            }
+                                        }).catch(() => {})
+                                    );
+                                }
+                            }
+
+                            if (window.SolarisBrowserMTProto?.isConnected && window.SolarisBrowserMTProto?.fetchHistoricalAbaMessagesByDateRange && targetChatId) {
+                                bgTasks.push(
+                                    window.SolarisBrowserMTProto.fetchHistoricalAbaMessagesByDateRange(
+                                        targetChatId,
+                                        startMs,
+                                        endMs,
+                                        500
+                                    ).then(res => {
+                                        if (!isStale() && res?.ok && Array.isArray(res.items)) {
+                                            res.items.forEach(it => addCandidate(it, it?.trxId));
+                                        }
+                                    }).catch(() => {})
+                                );
+                            }
+
+                            if (bgTasks.length > 0) {
+                                await Promise.all(bgTasks);
+                            }
+                            if (isStale()) return;
+
+                            ingestInMemoryAba();
+                            flushMergedToState(true);
+                        } catch (bgErr) {
+                            console.warn("Background Bank State enrichment warning:", bgErr);
+                        } finally {
+                            if (!isStale()) {
+                                setBankStateBackgroundSyncing(false);
+                                setBankStateLoading(false);
+                            }
+                        }
+                    })();
+                } else {
+                    flushMergedToState(true);
+                    setBankStateBackgroundSyncing(false);
+                }
+            } catch (err) {
+                console.warn("Bank state multi-source refresh error:", err);
+                if (!isStale()) {
+                    setBankStateLoading(false);
+                    setBankStateBackgroundSyncing(false);
+                }
+            }
+        }, [startDate, endDate, ensureSecretChatIdsLoaded]);
+
+        // --- INTEGRATED WORKFLOW: Real-Time Date-Scoped Firestore Stream (Save DB) & SSE-First Live Feed (Bypass DB) ---
+        // Phase 2: Eliminates the 8-second polling storm and streams date-scoped `aba_payments` deltas in real time
         useEffect(() => {
             if (activeTab !== 'bank-state') return;
             if (effectiveBankStateFeedMode !== 'live') return;
 
             let isMounted = true;
-            // 1. Trigger immediate fetch on entering Live Feed mode
-            refreshBankStateMultiSource(true, bankStateData.length === 0);
+            const rangeKey = `${startDate}__${endDate}`;
+            const startMs = parseLocalDateInput(startDate, false).getTime();
+            const endMs = parseLocalDateInput(endDate, true).getTime();
+            const shouldBypassDb = window.SolarisKHQREngine ? window.SolarisKHQREngine.shouldBypassFirebaseDb() : true;
 
-            // 2. Subscribe to real-time SolarisPayWayVerifier stream (Firestore onSnapshot + Render SSE + Cross-Tab Bus)
+            // SAVE DB MODE (Bypass Firebase DB = OFF): Real-time date-scoped Firestore `onSnapshot` stream (0 polling storm)
+            if (!shouldBypassDb && !window.SolarisPayWayVerifier?.isQuotaExceeded) {
+                const reqSeq = ++bankStateRequestSeqRef.current;
+                const isStale = () => !isMounted || bankStateRequestSeqRef.current !== reqSeq;
+
+                // 0ms RAM cache hydration so switching date ranges shows data instantly without spinner
+                const cachedRangeList = bankStateRangeCacheRef.current.get(rangeKey);
+                if (Array.isArray(cachedRangeList)) {
+                    setBankStateData(cachedRangeList);
+                    setHasFetchedBankStateOnce(true);
+                    setBankStateLoading(false);
+                } else {
+                    setBankStateLoading(true);
+                }
+
+                // Warm secret Chat IDs in background without blocking the Firestore stream
+                ensureSecretChatIdsLoaded().catch(() => {});
+
+                const targetChatId = Array.from(window.SolarisKHQREngine?.getAllowedChatIdsSet() || []).join(',');
+                const abaStreamQuery = db.collection('aba_payments')
+                    .where('receivedAt', '>=', startMs)
+                    .where('receivedAt', '<=', endMs)
+                    .orderBy('receivedAt', 'desc')
+                    .limit(500);
+
+                const unsubFirestore = abaStreamQuery.onSnapshot({ includeMetadataChanges: true }, (snap) => {
+                    if (isStale()) return;
+                    const mergedMap = new Map();
+
+                    const ingestDoc = (rawDoc, fallbackId = '') => {
+                        if (!rawDoc) return;
+                        const trxId = String(rawDoc.trxId || rawDoc.id || fallbackId).trim();
+                        if (!trxId || window.SolarisPayWayVerifier?.isTrxDeleted(trxId)) return;
+
+                        const rawRec = rawDoc.receivedAt?.toMillis
+                            ? rawDoc.receivedAt.toMillis()
+                            : (rawDoc.receivedAt || rawDoc.paidTimestamp || rawDoc.date);
+                        const recMs = Number(rawRec) || window.SolarisKHQREngine?.parseAbaPaidAtToMs(rawDoc.paidAtStr) || Date.now();
+                        if (recMs < startMs || recMs > endMs) return;
+
+                        const cleanDocChatId = String(rawDoc.chatId || '').trim();
+                        if (window.SolarisKHQREngine && !window.SolarisKHQREngine.isChatIdAllowed(cleanDocChatId, targetChatId)) {
+                            return;
+                        }
+
+                        const prev = mergedMap.get(trxId) || {};
+                        mergedMap.set(trxId, {
+                            ...prev,
+                            ...rawDoc,
+                            id: trxId,
+                            trxId,
+                            docId: String(fallbackId || rawDoc.id || prev.docId || trxId).trim(),
+                            receivedAt: recMs,
+                            paidTimestamp: Number(rawDoc.paidTimestamp) || recMs,
+                            chatId: cleanDocChatId || prev.chatId || '',
+                            claimedByOrderId: rawDoc.claimedByOrderId || prev.claimedByOrderId || null,
+                            claimedByInvoiceNo: rawDoc.claimedByInvoiceNo || prev.claimedByInvoiceNo || null
+                        });
+                    };
+
+                    // 1. Merge authoritative Firestore snapshot (IndexedDB cache first in <15ms, then live server deltas)
+                    snap.forEach(doc => ingestDoc(doc.data(), doc.id));
+
+                    // 2. Overlay any brand-new in-memory arrivals not yet echoed back from server
+                    if (window.SolarisPayWayVerifier?.inMemoryAbaPayments) {
+                        window.SolarisPayWayVerifier.inMemoryAbaPayments.forEach((entry, trxId) => {
+                            if (entry?.parsedAba && !mergedMap.has(trxId)) {
+                                ingestDoc({
+                                    ...entry.parsedAba,
+                                    id: trxId,
+                                    trxId,
+                                    chatId: entry.chatId || entry.parsedAba.chatId || '',
+                                    receivedAt: entry.date || entry.parsedAba.receivedAt,
+                                    claimedByOrderId: entry.claimedByOrderId || null,
+                                    claimedByInvoiceNo: entry.claimedByInvoiceNo || null
+                                }, trxId);
+                            }
+                        });
+                    }
+
+                    const sortedList = Array.from(mergedMap.values()).sort(
+                        (a, b) => (Number(b.receivedAt) || 0) - (Number(a.receivedAt) || 0)
+                    );
+
+                    if (bankStateRangeCacheRef.current.has(rangeKey)) {
+                        bankStateRangeCacheRef.current.delete(rangeKey);
+                    } else if (bankStateRangeCacheRef.current.size >= 12) {
+                        bankStateRangeCacheRef.current.delete(bankStateRangeCacheRef.current.keys().next().value);
+                    }
+                    bankStateRangeCacheRef.current.set(rangeKey, sortedList);
+
+                    setBankStateData(sortedList);
+                    setHasFetchedBankStateOnce(true);
+                    setBankStateLoading(false);
+                    setBankStateBackgroundSyncing(false);
+                }, (err) => {
+                    console.warn("Bank state live Firestore stream fallback:", err?.code || err?.message);
+                    if (!isStale()) {
+                        refreshBankStateMultiSource(false, false);
+                    }
+                });
+
+                return () => {
+                    isMounted = false;
+                    try { unsubFirestore(); } catch (e) {}
+                };
+            }
+
+            // BYPASS DB MODE (Bypass Firebase DB = ON): SSE-first stream with gentle 30s fallback only if SSE drops
+            refreshBankStateMultiSource(true, !bankStateRangeCacheRef.current.has(rangeKey));
+
             let debounceTimer = null;
             const unsubVerifier = window.SolarisPayWayVerifier
                 ? window.SolarisPayWayVerifier.subscribe(() => {
@@ -18674,12 +18826,12 @@
                 })
                 : () => {};
 
-            // 3. Periodic background sync every 8 seconds while viewing Bank State in Live Feed mode
+            // Gentle 30s fallback only when Render SSE is disconnected (eliminates the old 8s polling storm)
             const intervalId = setInterval(() => {
-                if (isMounted && !document.hidden) {
+                if (isMounted && !document.hidden && !window.SolarisRenderBridge?.isConnected) {
                     refreshBankStateMultiSource(true, false);
                 }
-            }, 8000);
+            }, 30000);
 
             return () => {
                 isMounted = false;
@@ -18687,21 +18839,19 @@
                 if (typeof unsubVerifier === 'function') unsubVerifier();
                 clearInterval(intervalId);
             };
-        }, [activeTab, effectiveBankStateFeedMode, startDate, endDate, selectedShopId, refreshBankStateMultiSource]);
+        }, [activeTab, effectiveBankStateFeedMode, isBypassFirebaseDbActive, startDate, endDate, refreshBankStateMultiSource, ensureSecretChatIdsLoaded]);
 
-        // Purge stray / unconfigured Chat ID documents (e.g., -5207801009, -5433742888) from `/aba_payments`
         const handlePurgeUnconfiguredChatIdsFromDb = async () => {
+            if (!isAdmin) return;
             setBankStateLoading(true);
             try {
-                if (window.SolarisKHQREngine) {
-                    window.SolarisKHQREngine.syncAllowedShops(shops);
-                }
+                await ensureSecretChatIdsLoaded();
                 const snap = await db.collection('aba_payments').limit(500).get();
                 const unconfiguredIds = [];
                 snap.forEach(doc => {
                     const d = doc.data() || {};
                     const cid = String(d.chatId || '').trim();
-                    if (!window.SolarisKHQREngine.isChatIdAllowed(cid)) {
+                    if (!window.SolarisKHQREngine?.isChatIdAllowed(cid)) {
                         unconfiguredIds.push(doc.id);
                     }
                 });
@@ -18711,7 +18861,7 @@
                         type: 'message',
                         data: {
                             title: 'Database Clean',
-                            message: 'No unconfigured Chat ID records were found in /aba_payments.'
+                            message: 'No stray transactions from unconfigured Telegram Chat IDs were found.'
                         }
                     });
                     setBankStateLoading(false);
@@ -18840,29 +18990,24 @@
             const selectedShopObj = (selectedShopId && selectedShopId !== 'All')
                 ? (shopMap.get(selectedShopId) || null)
                 : null;
-
-            const assignedShopIds = userProfile?.role !== 'Admin'
-                ? (userProfile?.assignedShops || [])
-                : null;
-
-            return bankStateData.filter(b => {
-                if (selectedShopObj) {
-                    return matchesShopBankFilter(b, selectedShopObj);
+            if (selectedShopObj) {
+                return (bankStateData || []).filter(item => matchesShopBankFilter(item, selectedShopObj));
+            }
+            if (userProfile?.role !== 'Admin') {
+                const allowedShops = (shops || []).filter(s => (userProfile?.assignedShops || []).includes(s.id));
+                if (allowedShops.length > 0) {
+                    return (bankStateData || []).filter(item => allowedShops.some(s => matchesShopBankFilter(item, s)));
                 }
-                if (assignedShopIds && assignedShopIds.length > 0) {
-                    const allowedShopObjs = shops.filter(s => assignedShopIds.includes(s.id));
-                    return allowedShopObjs.some(s => matchesShopBankFilter(b, s));
-                }
-                return true;
-            });
-        }, [activeTab, bankStateData, selectedShopId, shops, shopMap, userProfile, matchesShopBankFilter]);
+            }
+            return bankStateData || [];
+        }, [activeTab, bankStateData, selectedShopId, shopMap, shops, userProfile, matchesShopBankFilter]);
 
-        // Phase 5.2.2a: Pre-compute VLOOKUP, Shop Resolution & Search Haystack once per transaction
+        // Phase 5.2.2a: Pre-compute VLOOKUP, Shop Resolution & Search Haystack once per transaction (100% Pure)
         const enrichedBankStateRows = useMemo(() => {
             if (activeTab !== 'bank-state') return [];
             return shopFilteredBankStateData.map(b => {
                 const vlookup = vlookupBankVerification(b);
-                const shopObj = resolveShopForBankPayment(b);
+                const shopObj = resolveShopForBankPayment(b, vlookup);
                 const shopName = shopObj ? shopObj.name : (b.merchantName || 'Unknown');
                 const statusStr = vlookup.isVerified ? 'verified' : 'unverified';
                 const bizTypeStr = vlookup.matchedSale
@@ -18881,6 +19026,22 @@
                 return { item: b, vlookup, shopObj, shopName, bizTypeStr, searchHaystack };
             });
         }, [activeTab, shopFilteredBankStateData, vlookupBankVerification, resolveShopForBankPayment]);
+
+        // Phase 2: Sync VLOOKUP matches back into SolarisPayWayVerifier cache post-render (keeps useMemo 100% pure)
+        useEffect(() => {
+            if (activeTab !== 'bank-state' || !window.SolarisPayWayVerifier || enrichedBankStateRows.length === 0) return;
+            enrichedBankStateRows.forEach(({ item, vlookup }) => {
+                if (!vlookup?.isVerified) return;
+                const trxId = String(item?.trxId || item?.id || '').trim();
+                if (!trxId) return;
+                window.SolarisPayWayVerifier.processedTrxIdsMemory.add(trxId);
+                const memEntry = window.SolarisPayWayVerifier.inMemoryAbaPayments.get(trxId);
+                if (memEntry && !memEntry.claimedByOrderId) {
+                    memEntry.claimedByOrderId = vlookup.orderId || 'VERIFIED_BY_VLOOKUP';
+                    if (vlookup.invoiceNo) memEntry.claimedByInvoiceNo = vlookup.invoiceNo;
+                }
+            });
+        }, [activeTab, enrichedBankStateRows]);
 
         const filteredBankStateRows = useMemo(() => {
             if (activeTab !== 'bank-state') return [];
@@ -19167,26 +19328,21 @@
                 window.SolarisPayWayVerifier?.markTrxDeleted(idsToDelete);
                 const deletedSet = new Set(idsToDelete);
                 setBankStateData(prev => prev.filter(item => !deletedSet.has(String(item.id).trim()) && !deletedSet.has(String(item.trxId).trim())));
-
-                // 2. Notify Render Listener Bridge so its in-memory ring buffer also removes these transactions
-                if (window.SolarisRenderBridge?.baseUrl) {
-                    fetch(`${window.SolarisRenderBridge.baseUrl}/delete?trxIds=${encodeURIComponent(idsToDelete.slice(0, 100).join(','))}`, {
-                        mode: 'cors',
-                        cache: 'no-store'
-                    }).catch(() => {});
-                }
-
-                // 3. Delete documents from Firestore `/aba_payments` ONLY when Bypass Firebase DB is OFF
-                if (!isBypassFirebaseDbActive) {
-                    const chunks = [];
-                    for (let i = 0; i < idsToDelete.length; i += 450) {
-                        chunks.push(idsToDelete.slice(i, i + 450));
+                bankStateRangeCacheRef.current.forEach((cachedList, key) => {
+                    if (Array.isArray(cachedList)) {
+                        bankStateRangeCacheRef.current.set(
+                            key,
+                            cachedList.filter(item => !deletedSet.has(String(item.id).trim()) && !deletedSet.has(String(item.trxId).trim()))
+                        );
                     }
+                });
 
-                    for (const chunk of chunks) {
+                // 2. Delete from Firestore when Save DB mode is active
+                if (!isBypassFirebaseDbActive && !window.SolarisPayWayVerifier?.isQuotaExceeded) {
+                    for (let i = 0; i < idsToDelete.length; i += 450) {
                         const batch = db.batch();
-                        chunk.forEach(id => {
-                            batch.delete(db.collection('aba_payments').doc(id));
+                        idsToDelete.slice(i, i + 450).forEach(docId => {
+                            batch.delete(db.collection('aba_payments').doc(docId));
                         });
                         await batch.commit();
                     }
@@ -19194,10 +19350,7 @@
 
                 setModal({
                     type: 'message',
-                    data: {
-                        title: 'Deleted Successfully',
-                        message: `Deleted ${targetList.length} bank transaction(s) from ${isBypassFirebaseDbActive ? 'Render & Local Web Cache' : 'Bank State & Firebase storage'}.`
-                    }
+                    data: { title: 'Deleted', message: `Removed ${idsToDelete.length} bank transaction(s).` }
                 });
             } catch (err) {
                 console.error("Bulk delete error:", err);
@@ -19222,30 +19375,27 @@
                 window.SolarisPayWayVerifier?.markTrxDeleted(idsToDelete);
                 const deletedSet = new Set(idsToDelete);
                 setBankStateData(prev => prev.filter(item => !deletedSet.has(String(item.id).trim()) && !deletedSet.has(String(item.trxId).trim())));
+                bankStateRangeCacheRef.current.forEach((cachedList, key) => {
+                    if (Array.isArray(cachedList)) {
+                        bankStateRangeCacheRef.current.set(
+                            key,
+                            cachedList.filter(item => !deletedSet.has(String(item.id).trim()) && !deletedSet.has(String(item.trxId).trim()))
+                        );
+                    }
+                });
 
-                // 2. Remove from Render Listener Bridge memory buffer
-                if (window.SolarisRenderBridge?.baseUrl) {
-                    fetch(`${window.SolarisRenderBridge.baseUrl}/delete?trxIds=${encodeURIComponent(idsToDelete.join(','))}`, {
-                        mode: 'cors',
-                        cache: 'no-store'
-                    }).catch(() => {});
-                }
-
-                // 3. Delete from Firestore `/aba_payments` ONLY when Bypass Firebase DB is OFF
-                if (!isBypassFirebaseDbActive) {
+                // 2. Delete from Firestore when Save DB mode is active
+                if (!isBypassFirebaseDbActive && !window.SolarisPayWayVerifier?.isQuotaExceeded) {
                     const batch = db.batch();
-                    idsToDelete.forEach(id => {
-                        batch.delete(db.collection('aba_payments').doc(id));
+                    idsToDelete.forEach(docId => {
+                        batch.delete(db.collection('aba_payments').doc(docId));
                     });
                     await batch.commit();
                 }
 
                 setModal({
                     type: 'message',
-                    data: {
-                        title: 'Transaction Deleted',
-                        message: `Deleted transaction (APV: ${paymentObj.apv || paymentObj.trxId}) from Bank State.`
-                    }
+                    data: { title: 'Deleted', message: 'Bank transaction deleted successfully.' }
                 });
             } catch (err) {
                 console.error("Single bank state delete error:", err);
@@ -19486,56 +19636,55 @@
                 }
                 setLocalSalesVersion(v => v + 1);
                 setBankStateData(prev => prev.map(b => b.id === payment.id ? { ...b, claimedByOrderId: sale.id, claimedByInvoiceNo: sale.receiptNo } : b));
+                bankStateRangeCacheRef.current.forEach((cachedList, key) => {
+                    if (Array.isArray(cachedList)) {
+                        bankStateRangeCacheRef.current.set(
+                            key,
+                            cachedList.map(b => b.id === payment.id ? { ...b, claimedByOrderId: sale.id, claimedByInvoiceNo: sale.receiptNo } : b)
+                        );
+                    }
+                });
 
                 if (window.SolarisPayWayVerifier) {
                     window.SolarisPayWayVerifier.claimAbaPaymentForSale(payment.trxId || payment.id, sale.id, sale.receiptNo);
                 }
 
-                setModal({ type: 'message', data: { title: 'Success', message: `Bank payment linked to Receipt #${sale.receiptNo} successfully.` }});
                 setLinkPaymentData(null);
                 setLinkReceiptSearch('');
+                setModal({
+                    type: 'message',
+                    data: {
+                        title: 'Payment Linked',
+                        message: `Linked APV ${payment.apv || payment.trxId} to Receipt #${sale.receiptNo}.`
+                    }
+                });
             } catch (err) {
-                console.error("Link payment error:", err);
-                setModal({ type: 'message', data: { title: 'Error', message: 'Failed to link payment to receipt.', isError: true }});
+                console.error("Failed to link bank payment:", err);
+                setModal({
+                    type: 'message',
+                    data: {
+                        title: 'Link Error',
+                        message: err?.message || 'Failed to link bank payment to receipt.',
+                        isError: true
+                    }
+                });
             } finally {
                 setLinkingState(false);
             }
         };
 
-        // --- Unified Sale Financial Helper (Separates Delivery Fees from Product Gross Profit & Margin) ---
-        const computeSaleFinancials = useCallback((sale) => {
-            const discountVal = Number(sale?.discount) || (Number(sale?.manualDiscount || 0) + Number(sale?.redemptionAmount || 0));
-            const deliveryFeeVal = Math.max(0, Number(sale?.deliveryFee) || 0);
-            const revenueVal = Number(sale?.grandTotal) || 0;
-            const productNetRevenueVal = Math.max(0, revenueVal - deliveryFeeVal);
-            const subtotalVal = Number(sale?.subtotal) || (productNetRevenueVal + discountVal);
-            const fallbackItemsCost = (sale?.items || []).reduce((sum, i) => {
-                const q = Number(i.quantity) || 0;
-                const c = i.cost !== undefined && i.cost !== null
-                    ? (Number(i.cost) || 0)
-                    : (Number(productMap.get(i.productId)?.cost) || 0);
-                return sum + (q * c);
-            }, 0);
-            const costVal = sale?.totalCost !== undefined && sale?.totalCost !== null
-                ? (Number(sale.totalCost) || 0)
-                : fallbackItemsCost;
-            const profitVal = productNetRevenueVal - costVal;
-            const marginPct = productNetRevenueVal > 0 ? ((profitVal / productNetRevenueVal) * 100) : 0;
-            return { discountVal, subtotalVal, deliveryFeeVal, productNetRevenueVal, revenueVal, costVal, profitVal, marginPct };
-        }, [productMap]);
-
-        // Memoized Receipt Search List for Manual Link Payment Modal (Strictly "Unverified" Status Only)
+        // Eligible Unverified Bank/KHQR receipts for manual linking modal
         const matchingLinkReceipts = useMemo(() => {
             if (!linkPaymentData) return [];
             const q = linkReceiptSearch.trim().toLowerCase();
-            return salesData
+            return (salesData || [])
                 .filter(s => isReceiptUnverifiedStatus(s))
                 .filter(s => {
                     if (!q) return true;
                     return (
-                        (s.receiptNo || '').toLowerCase().includes(q) ||
-                        (s.shopName || '').toLowerCase().includes(q) ||
-                        (s.cashierName || '').toLowerCase().includes(q)
+                        String(s.receiptNo || '').toLowerCase().includes(q) ||
+                        String(s.shopName || '').toLowerCase().includes(q) ||
+                        String(s.cashierName || '').toLowerCase().includes(q)
                     );
                 })
                 .sort((a, b) => {
@@ -19544,457 +19693,346 @@
                     if (aMatch !== bMatch) return bMatch - aMatch;
                     return (safeToDate(b.timestamp || b.createdAt) || 0) - (safeToDate(a.timestamp || a.createdAt) || 0);
                 });
-        }, [salesData, linkPaymentData, linkReceiptSearch, isReceiptUnverifiedStatus, doesPaymentAmountMatchSale]);
+        }, [linkPaymentData, linkReceiptSearch, salesData, isReceiptUnverifiedStatus, doesPaymentAmountMatchSale]);
 
         const blockedSearchReceiptMatch = useMemo(() => {
-            if (!linkPaymentData) return null;
             const q = linkReceiptSearch.trim().toLowerCase();
-            if (!q) return null;
-            const found = salesData.find(s =>
-                s && !isReceiptUnverifiedStatus(s) && (s.receiptNo || '').toLowerCase().includes(q)
-            );
+            if (!linkPaymentData || !q || matchingLinkReceipts.length > 0) return null;
+            const found = (salesData || []).find(s => String(s?.receiptNo || '').toLowerCase().includes(q));
             if (!found) return null;
             const bankMeta = resolveSaleBankVerifyMeta(found);
             const statusLabel = found.status === 'void'
                 ? 'VOID'
-                : bankMeta.isBank
-                    ? (bankMeta.isVerified ? 'PAID / VERIFIED' : 'PAID / UNVERIFIED')
-                    : 'PAID (CASH)';
+                : !bankMeta.isBank
+                    ? 'Cash (Not Bank/KHQR)'
+                    : 'Already Verified';
             return { receiptNo: found.receiptNo, statusLabel };
-        }, [salesData, linkPaymentData, linkReceiptSearch, isReceiptUnverifiedStatus, resolveSaleBankVerifyMeta]);
+        }, [linkPaymentData, linkReceiptSearch, matchingLinkReceipts.length, salesData, resolveSaleBankVerifyMeta]);
 
-        // Summary KPI Aggregations (Excludes Voided Sales & Separates Delivery Fees from Product Profit — Gated to Summary Tab)
-        const summaryStats = useMemo(() => {
-            if (activeTab !== 'summary') {
-                return {
-                    totalRevenue: 0,
-                    totalProductRevenue: 0,
-                    totalDeliveryFees: 0,
-                    deliveryOrderCount: 0,
-                    totalCost: 0,
-                    totalProfit: 0,
-                    grossMarginPct: 0,
-                    totalTransactions: 0,
-                    avgTicket: 0,
-                    splitCount: 0,
-                    splitTotal: 0,
-                    localRevenue: 0,
-                    localCount: 0,
-                    b2cRevenue: 0,
-                    b2cCount: 0,
-                    b2cPickupCount: 0,
-                    b2cPickupRevenue: 0,
-                    b2cDeliveryCount: 0,
-                    b2cDeliveryRevenue: 0,
-                    b2cSyncedCount: 0,
-                    b2cPendingSyncCount: 0,
-                    paymentMethods: {}
-                };
+        // --- Financial & Margin Computation Helper (Excludes Delivery Fee from Product Gross Profit) ---
+        const computeSaleFinancials = useCallback((sale) => {
+            if (!sale) {
+                return { subtotalVal: 0, discountVal: 0, revenueVal: 0, deliveryFeeVal: 0, productNetRevenueVal: 0, costVal: 0, profitVal: 0, marginPct: 0 };
             }
-            const validSales = (salesData || []).filter(s => s && s.status !== 'void');
+            const items = Array.isArray(sale.items) ? sale.items : [];
+            const itemsSubtotal = items.reduce((sum, it) => sum + ((Number(it.price) || 0) * (Number(it.quantity) || 0)), 0);
+            const subtotalVal = Number(sale.subtotal) || itemsSubtotal;
+            const deliveryFeeVal = Math.max(0, Number(sale.deliveryFee) || 0);
+            const discountVal = Math.max(0, Number(sale.discount) || (Number(sale.manualDiscount || 0) + Number(sale.redemptionAmount || 0)));
+            const revenueVal = sale.grandTotal !== undefined && sale.grandTotal !== null
+                ? (Number(sale.grandTotal) || 0)
+                : Math.max(0, subtotalVal + deliveryFeeVal - discountVal);
+            const productNetRevenueVal = Math.max(0, revenueVal - deliveryFeeVal);
+
+            let costVal = 0;
+            if (items.length > 0) {
+                items.forEach(it => {
+                    const qty = Number(it.quantity) || 0;
+                    const unitCost = (it.cost !== undefined && it.cost !== null && it.cost !== '')
+                        ? (Number(it.cost) || 0)
+                        : (Number(productMap.get(it.productId)?.cost) || 0);
+                    costVal += qty * unitCost;
+                });
+            } else {
+                costVal = Number(sale.totalCost) || 0;
+            }
+
+            const profitVal = productNetRevenueVal - costVal;
+            const marginPct = productNetRevenueVal > 0 ? (profitVal / productNetRevenueVal) * 100 : 0;
+            return { subtotalVal, discountVal, revenueVal, deliveryFeeVal, productNetRevenueVal, costVal, profitVal, marginPct };
+        }, [productMap]);
+
+        // --- Summary Tab KPIs & Breakdowns ---
+        const summaryStats = useMemo(() => {
             let totalRevenue = 0;
-            let totalProductRevenue = 0;
             let totalDeliveryFees = 0;
-            let deliveryOrderCount = 0;
+            let totalProductRevenue = 0;
+            let totalTransactions = 0;
             let totalCost = 0;
             let splitCount = 0;
-            let splitTotal = 0;
-            let localRevenue = 0;
+            let deliveryOrderCount = 0;
             let localCount = 0;
-            let b2cRevenue = 0;
+            let localRevenue = 0;
             let b2cCount = 0;
+            let b2cRevenue = 0;
+            let b2cSyncedCount = 0;
+            let b2cPendingSyncCount = 0;
             let b2cPickupCount = 0;
             let b2cPickupRevenue = 0;
             let b2cDeliveryCount = 0;
             let b2cDeliveryRevenue = 0;
-            let b2cSyncedCount = 0;
-            let b2cPendingSyncCount = 0;
-            const paymentMethods = {};
+            const paymentMethods = { Cash: 0, 'Bank (KHQR)': 0 };
 
-            validSales.forEach(s => {
-                const fin = computeSaleFinancials(s);
-                const breakdown = getSalePaymentBreakdown(s);
+            (salesData || []).forEach(sale => {
+                if (!sale || sale.status === 'void') return;
+                const fin = computeSaleFinancials(sale);
+                const breakdown = getSalePaymentBreakdown(sale);
+
                 totalRevenue += fin.revenueVal;
-                totalProductRevenue += fin.productNetRevenueVal;
                 totalDeliveryFees += fin.deliveryFeeVal;
-                if (fin.deliveryFeeVal > 0) deliveryOrderCount += 1;
+                totalProductRevenue += fin.productNetRevenueVal;
                 totalCost += fin.costVal;
+                totalTransactions += 1;
 
-                if (s.bizType === 'B2C' || s.isB2cOrder) {
-                    b2cRevenue += fin.revenueVal;
+                paymentMethods.Cash += breakdown.cashAmount;
+                paymentMethods['Bank (KHQR)'] += breakdown.khqrAmount;
+                if (breakdown.isSplit) splitCount += 1;
+                if (fin.deliveryFeeVal > 0 || (sale.bizType === 'B2C' && sale.fulfilmentType === 'delivery')) {
+                    deliveryOrderCount += 1;
+                }
+
+                if (sale.bizType === 'B2C' || sale.isB2cOrder) {
                     b2cCount += 1;
-                    const isDelivery = String(s.fulfilmentType || '').toLowerCase() === 'delivery';
-                    if (isDelivery) {
+                    b2cRevenue += fin.revenueVal;
+                    if (sale.posSyncStatus === 'synced') b2cSyncedCount += 1;
+                    else b2cPendingSyncCount += 1;
+                    if (sale.fulfilmentType === 'delivery') {
                         b2cDeliveryCount += 1;
                         b2cDeliveryRevenue += fin.revenueVal;
                     } else {
                         b2cPickupCount += 1;
                         b2cPickupRevenue += fin.revenueVal;
                     }
-                    if (String(s.posSyncStatus || '').toLowerCase() === 'synced') {
-                        b2cSyncedCount += 1;
-                    } else {
-                        b2cPendingSyncCount += 1;
-                    }
                 } else {
-                    localRevenue += fin.revenueVal;
                     localCount += 1;
-                }
-
-                if (breakdown.isSplit) {
-                    splitCount += 1;
-                    splitTotal += breakdown.totalAmount;
-                    if (breakdown.cashAmount > 0) {
-                        paymentMethods['Cash'] = (paymentMethods['Cash'] || 0) + breakdown.cashAmount;
-                    }
-                    if (breakdown.khqrAmount > 0) {
-                        paymentMethods['KHQR (ABA)'] = (paymentMethods['KHQR (ABA)'] || 0) + breakdown.khqrAmount;
-                    }
-                } else {
-                    const normalizedMethod = breakdown.isBank ? 'KHQR (ABA)' : 'Cash';
-                    paymentMethods[normalizedMethod] = (paymentMethods[normalizedMethod] || 0) + fin.revenueVal;
+                    localRevenue += fin.revenueVal;
                 }
             });
 
-            const totalTransactions = validSales.length;
-            const totalProfit = Math.ceil(Number((totalProductRevenue - totalCost).toFixed(6)));
-            const grossMarginPct = totalProductRevenue > 0 ? ((totalProfit / totalProductRevenue) * 100) : 0;
-            const avgTicket = totalTransactions > 0 ? totalRevenue / totalTransactions : 0;
+            const totalProfit = totalProductRevenue - totalCost;
+            const grossMarginPct = totalProductRevenue > 0 ? (totalProfit / totalProductRevenue) * 100 : 0;
+            const avgTicket = totalTransactions > 0 ? (totalRevenue / totalTransactions) : 0;
 
             return {
                 totalRevenue,
-                totalProductRevenue,
                 totalDeliveryFees,
-                deliveryOrderCount,
-                totalCost,
+                totalProductRevenue,
+                totalTransactions,
                 totalProfit,
                 grossMarginPct,
-                totalTransactions,
                 avgTicket,
                 splitCount,
-                splitTotal,
-                localRevenue,
+                paymentMethods,
+                deliveryOrderCount,
                 localCount,
-                b2cRevenue,
+                localRevenue,
                 b2cCount,
+                b2cRevenue,
+                b2cSyncedCount,
+                b2cPendingSyncCount,
                 b2cPickupCount,
                 b2cPickupRevenue,
                 b2cDeliveryCount,
-                b2cDeliveryRevenue,
-                b2cSyncedCount,
-                b2cPendingSyncCount,
-                paymentMethods
+                b2cDeliveryRevenue
             };
-        }, [activeTab, salesData, computeSaleFinancials]);
+        }, [salesData, computeSaleFinancials]);
 
-        // Active Period Length in Days (for Daily Velocity calculations)
+        // --- Smart Sale By Product & Vendor Hot-Sale Engine ---
         const activePeriodDays = useMemo(() => {
             const s = parseLocalDateInput(startDate, false);
             const e = parseLocalDateInput(endDate, false);
-            if (isNaN(s.getTime()) || isNaN(e.getTime())) return 1;
-            const diffDays = Math.floor((e.getTime() - s.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+            const diffDays = Math.round((e.getTime() - s.getTime()) / (24 * 60 * 60 * 1000)) + 1;
             return Math.max(1, diffDays);
         }, [startDate, endDate]);
 
-        // Hot-Sale Velocity & Margin Tier Classifier
-        const classifyHotTier = useCallback((hotScore, rankIdx, totalCount) => {
-            if (hotScore >= 70 || (rankIdx === 0 && hotScore >= 40)) {
-                return {
-                    code: 'HOT',
-                    label: '🔥 Hot Sale',
-                    badgeClass: 'bg-orange-500/20 text-orange-300 border-orange-500/40'
-                };
-            }
-            if (hotScore >= 45 || (totalCount > 3 && rankIdx < Math.ceil(totalCount * 0.25) && hotScore >= 30)) {
-                return {
-                    code: 'FAST',
-                    label: '⚡ Fast',
-                    badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/35'
-                };
-            }
-            if (hotScore >= 20) {
-                return {
-                    code: 'STEADY',
-                    label: '✅ Steady',
-                    badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
-                };
-            }
-            return {
-                code: 'SLOW',
-                label: '❄️ Slow',
-                badgeClass: 'bg-slate-700/60 text-slate-300 border-slate-600'
-            };
-        }, []);
-
-        // Smart Hot-Sale Product & Vendor Intelligence Analytics (Gated to Products Tab)
         const smartProductAndVendorAnalytics = useMemo(() => {
             if (activeTab !== 'products') {
-                return {
-                    products: [],
-                    vendors: [],
-                    grandTotalQty: 0,
-                    grandTotalRev: 0,
-                    grandTotalProfit: 0,
-                    hotProductsCount: 0,
-                    hotVendorsCount: 0
-                };
+                return { productStats: [], vendorHotStats: [], grandTotalProfit: 0, grandTotalQty: 0, hotProductsCount: 0 };
             }
-            const validSales = (salesData || []).filter(s => s && s.status !== 'void');
-            const prodAccMap = new Map();
-            const vendorAccMap = new Map();
+
+            const prodAcc = new Map();
+            const vendorAcc = new Map();
             let grandTotalQty = 0;
             let grandTotalRev = 0;
-            let grandTotalCost = 0;
+            let grandTotalProfit = 0;
 
-            validSales.forEach(sale => {
-                const shopLabel = sale.shopName || 'Unknown';
-                const seenVendorsInSale = new Set();
-
+            (salesData || []).forEach(sale => {
+                if (!sale || sale.status === 'void') return;
+                const shopName = sale.shopName || shopMap.get(sale.shopId)?.name || '-';
                 (sale.items || []).forEach(item => {
                     const qty = Number(item.quantity) || 0;
                     if (qty <= 0) return;
+                    const prodObj = productMap.get(item.productId);
+                    const pKey = item.productId || item.code || item.name || 'unknown';
                     const price = Number(item.price) || 0;
-                    const prodInfo = productMap.get(item.productId);
-                    const unitCost = item.cost !== undefined && item.cost !== null
+                    const unitCost = (item.cost !== undefined && item.cost !== null && item.cost !== '')
                         ? (Number(item.cost) || 0)
-                        : (Number(prodInfo?.cost) || 0);
-                    const revenue = qty * price;
+                        : (Number(prodObj?.cost) || 0);
+                    const rev = qty * price;
                     const cost = qty * unitCost;
-                    const prodKey = item.productId || item.code || item.name || 'unknown';
-                    const vendorName = (item.vendorName || prodInfo?.vendorName || 'Uncategorized').trim() || 'Uncategorized';
+                    const profit = rev - cost;
+                    const vendorName = prodObj?.vendorName || item.vendorName || 'Unassigned Vendor';
 
                     grandTotalQty += qty;
-                    grandTotalRev += revenue;
-                    grandTotalCost += cost;
+                    grandTotalRev += rev;
+                    grandTotalProfit += profit;
 
-                    if (!prodAccMap.has(prodKey)) {
-                        prodAccMap.set(prodKey, {
-                            productId: item.productId || prodKey,
-                            name: item.name || prodInfo?.name || 'Unknown Product',
-                            code: item.code || prodInfo?.code || '-',
+                    if (!prodAcc.has(pKey)) {
+                        prodAcc.set(pKey, {
+                            productId: item.productId || pKey,
+                            name: item.name || prodObj?.name || 'Unnamed',
+                            code: item.code || prodObj?.code || '-',
                             vendorName,
-                            shopsSet: new Set(),
+                            shopSet: new Set(),
                             qty: 0,
                             revenue: 0,
-                            cost: 0
+                            cost: 0,
+                            profit: 0
                         });
                     }
-                    const pAcc = prodAccMap.get(prodKey);
-                    pAcc.qty += qty;
-                    pAcc.revenue += revenue;
-                    pAcc.cost += cost;
-                    pAcc.shopsSet.add(shopLabel);
+                    const pEntry = prodAcc.get(pKey);
+                    pEntry.qty += qty;
+                    pEntry.revenue += rev;
+                    pEntry.cost += cost;
+                    pEntry.profit += profit;
+                    pEntry.shopSet.add(shopName);
 
-                    if (!vendorAccMap.has(vendorName)) {
-                        vendorAccMap.set(vendorName, {
+                    if (!vendorAcc.has(vendorName)) {
+                        vendorAcc.set(vendorName, {
                             vendorName,
-                            shopsSet: new Set(),
-                            productsSoldMap: {},
-                            txCount: 0,
+                            shopSet: new Set(),
+                            productsMap: new Map(),
                             qty: 0,
                             revenue: 0,
-                            cost: 0
+                            cost: 0,
+                            profit: 0
                         });
                     }
-                    const vAcc = vendorAccMap.get(vendorName);
-                    vAcc.qty += qty;
-                    vAcc.revenue += revenue;
-                    vAcc.cost += cost;
-                    vAcc.shopsSet.add(shopLabel);
-                    if (!seenVendorsInSale.has(vendorName)) {
-                        vAcc.txCount += 1;
-                        seenVendorsInSale.add(vendorName);
-                    }
-                    if (!vAcc.productsSoldMap[prodKey]) {
-                        vAcc.productsSoldMap[prodKey] = {
-                            name: pAcc.name,
-                            qty: 0,
-                            revenue: 0
-                        };
-                    }
-                    vAcc.productsSoldMap[prodKey].qty += qty;
-                    vAcc.productsSoldMap[prodKey].revenue += revenue;
+                    const vEntry = vendorAcc.get(vendorName);
+                    vEntry.qty += qty;
+                    vEntry.revenue += rev;
+                    vEntry.cost += cost;
+                    vEntry.profit += profit;
+                    vEntry.shopSet.add(shopName);
+                    const prevVp = vEntry.productsMap.get(pKey) || { name: pEntry.name, qty: 0, revenue: 0 };
+                    prevVp.qty += qty;
+                    prevVp.revenue += rev;
+                    vEntry.productsMap.set(pKey, prevVp);
                 });
             });
 
-            const rawProducts = Array.from(prodAccMap.values());
-            const maxProdQty = rawProducts.reduce((m, p) => Math.max(m, p.qty), 0) || 1;
-            const maxProdRev = rawProducts.reduce((m, p) => Math.max(m, p.revenue), 0) || 1;
-
-            const scoredProducts = rawProducts.map(p => {
-                const profit = p.revenue - p.cost;
-                const marginPct = p.revenue > 0 ? (profit / p.revenue) * 100 : 0;
-                const revSharePct = grandTotalRev > 0 ? (p.revenue / grandTotalRev) * 100 : 0;
-                const qtySharePct = grandTotalQty > 0 ? (p.qty / grandTotalQty) * 100 : 0;
-                const dailyVelocity = p.qty / activePeriodDays;
-
-                const qtyNorm = (p.qty / maxProdQty) * 100;
-                const revNorm = (p.revenue / maxProdRev) * 100;
-                const marginNorm = Math.max(0, Math.min(100, marginPct * 2));
-                const hotScore = Math.round(Math.min(100, (qtyNorm * 0.55) + (revNorm * 0.35) + (marginNorm * 0.10)));
-
-                return {
-                    productId: p.productId,
-                    name: p.name,
-                    code: p.code,
-                    vendorName: p.vendorName,
-                    shopName: Array.from(p.shopsSet).join(', '),
-                    qty: p.qty,
-                    revenue: p.revenue,
-                    cost: p.cost,
-                    profit,
-                    marginPct,
-                    revSharePct,
-                    qtySharePct,
-                    dailyVelocity,
-                    hotScore
-                };
-            }).sort((a, b) => b.hotScore - a.hotScore || b.qty - a.qty);
-
-            const enrichedProducts = scoredProducts.map((p, idx) => ({
-                ...p,
-                rank: idx + 1,
-                tier: classifyHotTier(p.hotScore, idx, scoredProducts.length)
-            }));
-
-            const rawVendors = Array.from(vendorAccMap.values());
-            const maxVenQty = rawVendors.reduce((m, v) => Math.max(m, v.qty), 0) || 1;
-            const maxVenRev = rawVendors.reduce((m, v) => Math.max(m, v.revenue), 0) || 1;
-
-            const scoredVendors = rawVendors.map(v => {
-                const profit = v.revenue - v.cost;
-                const marginPct = v.revenue > 0 ? (profit / v.revenue) * 100 : 0;
-                const revSharePct = grandTotalRev > 0 ? (v.revenue / grandTotalRev) * 100 : 0;
-                const qtySharePct = grandTotalQty > 0 ? (v.qty / grandTotalQty) * 100 : 0;
-                const dailyVelocity = v.qty / activePeriodDays;
-                const topProductsList = Object.values(v.productsSoldMap).sort((a, b) => b.qty - a.qty || b.revenue - a.revenue);
-                const topProduct = topProductsList[0] || null;
-
-                const qtyNorm = (v.qty / maxVenQty) * 100;
-                const revNorm = (v.revenue / maxVenRev) * 100;
-                const marginNorm = Math.max(0, Math.min(100, marginPct * 2));
-                const hotScore = Math.round(Math.min(100, (qtyNorm * 0.55) + (revNorm * 0.35) + (marginNorm * 0.10)));
-
-                return {
-                    vendorName: v.vendorName,
-                    shopName: Array.from(v.shopsSet).join(', '),
-                    uniqueProductsCount: topProductsList.length,
-                    topProduct,
-                    topProductsList: topProductsList.slice(0, 3),
-                    txCount: v.txCount,
-                    qty: v.qty,
-                    revenue: v.revenue,
-                    cost: v.cost,
-                    profit,
-                    marginPct,
-                    revSharePct,
-                    qtySharePct,
-                    dailyVelocity,
-                    hotScore
-                };
-            }).sort((a, b) => b.hotScore - a.hotScore || b.revenue - a.revenue);
-
-            const enrichedVendors = scoredVendors.map((v, idx) => ({
-                ...v,
-                rank: idx + 1,
-                tier: classifyHotTier(v.hotScore, idx, scoredVendors.length)
-            }));
-
-            return {
-                products: enrichedProducts,
-                vendors: enrichedVendors,
-                grandTotalQty,
-                grandTotalRev,
-                grandTotalProfit: grandTotalRev - grandTotalCost,
-                hotProductsCount: enrichedProducts.filter(p => p.tier.code === 'HOT').length,
-                hotVendorsCount: enrichedVendors.filter(v => v.tier.code === 'HOT').length
+            const getTier = (score) => {
+                if (score >= 70) return { id: 'HOT', label: '🔥 Hot Sale', badgeClass: 'bg-orange-500/20 text-orange-300 border-orange-500/40' };
+                if (score >= 45) return { id: 'FAST', label: '⚡ Fast', badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/40' };
+                if (score >= 20) return { id: 'STEADY', label: '✅ Steady', badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' };
+                return { id: 'SLOW', label: '❄️ Slow', badgeClass: 'bg-slate-700/70 text-slate-300 border-slate-600' };
             };
-        }, [activeTab, salesData, productMap, activePeriodDays, classifyHotTier]);
 
-        const productStats = smartProductAndVendorAnalytics.products;
-        const vendorHotStats = smartProductAndVendorAnalytics.vendors;
+            const rawProducts = Array.from(prodAcc.values());
+            const maxProdQty = rawProducts.reduce((m, p) => Math.max(m, p.qty), 1);
+            const maxProdRev = rawProducts.reduce((m, p) => Math.max(m, p.revenue), 1);
+
+            const productStats = rawProducts.map(p => {
+                const marginPct = p.revenue > 0 ? (p.profit / p.revenue) * 100 : 0;
+                const revSharePct = grandTotalRev > 0 ? (p.revenue / grandTotalRev) * 100 : 0;
+                const qtyScore = (p.qty / maxProdQty) * 55;
+                const revScore = (p.revenue / maxProdRev) * 35;
+                const marginScore = Math.max(0, Math.min(10, (marginPct / 50) * 10));
+                const hotScore = Math.round(qtyScore + revScore + marginScore);
+                return {
+                    ...p,
+                    shopName: Array.from(p.shopSet).slice(0, 2).join(', '),
+                    marginPct,
+                    revSharePct,
+                    dailyVelocity: p.qty / activePeriodDays,
+                    hotScore,
+                    tier: getTier(hotScore)
+                };
+            }).sort((a, b) => b.hotScore - a.hotScore || b.revenue - a.revenue)
+              .map((p, idx) => ({ ...p, rank: idx + 1 }));
+
+            const rawVendors = Array.from(vendorAcc.values());
+            const maxVendorQty = rawVendors.reduce((m, v) => Math.max(m, v.qty), 1);
+            const maxVendorRev = rawVendors.reduce((m, v) => Math.max(m, v.revenue), 1);
+
+            const vendorHotStats = rawVendors.map(v => {
+                const marginPct = v.revenue > 0 ? (v.profit / v.revenue) * 100 : 0;
+                const revSharePct = grandTotalRev > 0 ? (v.revenue / grandTotalRev) * 100 : 0;
+                const qtyScore = (v.qty / maxVendorQty) * 55;
+                const revScore = (v.revenue / maxVendorRev) * 35;
+                const marginScore = Math.max(0, Math.min(10, (marginPct / 50) * 10));
+                const hotScore = Math.round(qtyScore + revScore + marginScore);
+                const topProductsList = Array.from(v.productsMap.values())
+                    .sort((a, b) => b.qty - a.qty)
+                    .slice(0, 3);
+                return {
+                    ...v,
+                    shopName: Array.from(v.shopSet).slice(0, 2).join(', '),
+                    uniqueProductsCount: v.productsMap.size,
+                    topProductsList,
+                    marginPct,
+                    revSharePct,
+                    dailyVelocity: v.qty / activePeriodDays,
+                    hotScore,
+                    tier: getTier(hotScore)
+                };
+            }).sort((a, b) => b.hotScore - a.hotScore || b.revenue - a.revenue)
+              .map((v, idx) => ({ ...v, rank: idx + 1 }));
+
+            const hotProductsCount = productStats.filter(p => p.tier.id === 'HOT').length;
+            return { productStats, vendorHotStats, grandTotalProfit, grandTotalQty, hotProductsCount };
+        }, [activeTab, salesData, productMap, shopMap, activePeriodDays]);
+
+        const { productStats, vendorHotStats } = smartProductAndVendorAnalytics;
 
         const filteredProductStats = useMemo(() => {
-            if (activeTab !== 'products') return [];
             const q = debouncedProductSearchTerm.trim().toLowerCase();
-            const list = productStats.filter(p => {
-                if (productTierFilter !== 'ALL' && p.tier.code !== productTierFilter) return false;
-                if (!q) return true;
-                return (
-                    (p.name || '').toLowerCase().includes(q) ||
-                    (p.code || '').toLowerCase().includes(q) ||
-                    (p.vendorName || '').toLowerCase().includes(q) ||
-                    (p.shopName || '').toLowerCase().includes(q)
-                );
-            });
-            return [...list].sort((a, b) => {
-                if (productSortBy === 'qty') return b.qty - a.qty;
-                if (productSortBy === 'revenue') return b.revenue - a.revenue;
-                if (productSortBy === 'profit') return b.profit - a.profit;
-                if (productSortBy === 'margin') return b.marginPct - a.marginPct;
-                return b.hotScore - a.hotScore || b.qty - a.qty;
-            });
-        }, [activeTab, productStats, debouncedProductSearchTerm, productTierFilter, productSortBy]);
+            return productStats
+                .filter(p => {
+                    if (productTierFilter !== 'ALL' && p.tier.id !== productTierFilter) return false;
+                    if (!q) return true;
+                    return (
+                        String(p.name || '').toLowerCase().includes(q) ||
+                        String(p.code || '').toLowerCase().includes(q) ||
+                        String(p.vendorName || '').toLowerCase().includes(q)
+                    );
+                })
+                .sort((a, b) => {
+                    if (productSortBy === 'qty') return b.qty - a.qty;
+                    if (productSortBy === 'revenue') return b.revenue - a.revenue;
+                    if (productSortBy === 'profit') return b.profit - a.profit;
+                    if (productSortBy === 'margin') return b.marginPct - a.marginPct;
+                    return b.hotScore - a.hotScore || b.revenue - a.revenue;
+                });
+        }, [productStats, debouncedProductSearchTerm, productTierFilter, productSortBy]);
 
         const filteredVendorHotStats = useMemo(() => {
-            if (activeTab !== 'products') return [];
             const q = debouncedProductSearchTerm.trim().toLowerCase();
-            const list = vendorHotStats.filter(v => {
-                if (productTierFilter !== 'ALL' && v.tier.code !== productTierFilter) return false;
-                if (!q) return true;
-                return (
-                    (v.vendorName || '').toLowerCase().includes(q) ||
-                    (v.topProduct?.name || '').toLowerCase().includes(q) ||
-                    (v.shopName || '').toLowerCase().includes(q)
-                );
-            });
-            return [...list].sort((a, b) => {
-                if (productSortBy === 'qty') return b.qty - a.qty;
-                if (productSortBy === 'revenue') return b.revenue - a.revenue;
-                if (productSortBy === 'profit') return b.profit - a.profit;
-                if (productSortBy === 'margin') return b.marginPct - a.marginPct;
-                return b.hotScore - a.hotScore || b.revenue - a.revenue;
-            });
-        }, [activeTab, vendorHotStats, debouncedProductSearchTerm, productTierFilter, productSortBy]);
+            return vendorHotStats
+                .filter(v => {
+                    if (productTierFilter !== 'ALL' && v.tier.id !== productTierFilter) return false;
+                    if (!q) return true;
+                    return (
+                        String(v.vendorName || '').toLowerCase().includes(q) ||
+                        (v.topProductsList || []).some(tp => String(tp.name || '').toLowerCase().includes(q))
+                    );
+                })
+                .sort((a, b) => {
+                    if (productSortBy === 'qty') return b.qty - a.qty;
+                    if (productSortBy === 'revenue') return b.revenue - a.revenue;
+                    if (productSortBy === 'profit') return b.profit - a.profit;
+                    if (productSortBy === 'margin') return b.marginPct - a.marginPct;
+                    return b.hotScore - a.hotScore || b.revenue - a.revenue;
+                });
+        }, [vendorHotStats, debouncedProductSearchTerm, productTierFilter, productSortBy]);
 
         const totalProductPages = Math.max(1, Math.ceil(filteredProductStats.length / productItemsPerPage));
+        const totalVendorPages = Math.max(1, Math.ceil(filteredVendorHotStats.length / productItemsPerPage));
         const paginatedProductStats = useMemo(() => {
             const start = (productCurrentPage - 1) * productItemsPerPage;
             return filteredProductStats.slice(start, start + productItemsPerPage);
         }, [filteredProductStats, productCurrentPage, productItemsPerPage]);
-
-        const totalVendorPages = Math.max(1, Math.ceil(filteredVendorHotStats.length / productItemsPerPage));
         const paginatedVendorHotStats = useMemo(() => {
             const start = (productCurrentPage - 1) * productItemsPerPage;
             return filteredVendorHotStats.slice(start, start + productItemsPerPage);
         }, [filteredVendorHotStats, productCurrentPage, productItemsPerPage]);
 
-        const cashierStats = useMemo(() => {
-            if (activeTab !== 'cashier') return [];
-            const cashiers = {};
-            salesData.filter(s => s.status !== 'void').forEach(sale => {
-                // Group by Shop AND Cashier to show Shop Name clearly
-                const key = `${sale.shopId}_${sale.cashierId}`;
-                if (!cashiers[key]) {
-                    cashiers[key] = { 
-                        name: sale.cashierName || 'Unknown', 
-                        shopName: sale.shopName || 'Unknown',
-                        count: 0, 
-                        revenue: 0 
-                    };
-                }
-                cashiers[key].count += 1;
-                cashiers[key].revenue += sale.grandTotal;
-            });
-            return Object.values(cashiers).sort((a, b) => b.revenue - a.revenue);
-        }, [activeTab, salesData]);
-
-        // Sale Detail Report View State & Hover Popover
+        // --- Unified Sale Detail Report State & Computations ---
         const [detailViewMode, setDetailViewMode] = useState('receipts'); // 'receipts' | 'items' | 'voided'
         const [detailSearchTerm, setDetailSearchTerm] = useState('');
         const debouncedDetailSearchTerm = useDebounce(detailSearchTerm, 200);
-        const [detailStatusFilter, setDetailStatusFilter] = useState('ALL'); // 'ALL' | 'PAID' | 'PAID_VERIFIED' | 'PAID_UNVERIFIED' | 'VOID'
         const [detailPaymentFilter, setDetailPaymentFilter] = useState('ALL'); // 'ALL' | 'CASH' | 'BANK' | 'SPLIT'
+        const [detailStatusFilter, setDetailStatusFilter] = useState('ALL'); // 'ALL' | 'PAID' | 'PAID_VERIFIED' | 'PAID_UNVERIFIED' | 'VOID'
         const [detailCurrentPage, setDetailCurrentPage] = useState(1);
         const detailItemsPerPage = 50;
         const [expandedReceiptIds, setExpandedReceiptIds] = useState({});
@@ -20003,31 +20041,7 @@
 
         useEffect(() => {
             setDetailCurrentPage(1);
-        }, [detailViewMode, bizTypeFilter, debouncedDetailSearchTerm, detailStatusFilter, detailPaymentFilter, selectedShopId, startDate, endDate]);
-        const renderBizTypeBadge = useCallback((bizType, fulfilmentType = '') => {
-            const isB2c = bizType === 'B2C';
-            if (isB2c) {
-                const isDelivery = String(fulfilmentType || '').toLowerCase() === 'delivery';
-                return (
-                    <span
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-black uppercase tracking-wide bg-cyan-500/20 text-cyan-300 border border-cyan-500/40"
-                        title={`B2C Online (${isDelivery ? 'Delivery' : 'Pickup'})`}
-                    >
-                        <i className={`fas ${isDelivery ? 'fa-motorcycle' : 'fa-shopping-bag'} text-[9px]`}></i>
-                        <span>B2C</span>
-                    </span>
-                );
-            }
-            return (
-                <span
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-700/80 text-slate-200 border border-slate-600"
-                    title="Local POS In-Store"
-                >
-                    <i className="fas fa-store text-[9px] text-emerald-400"></i>
-                    <span>Local</span>
-                </span>
-            );
-        }, []);
+        }, [detailViewMode, debouncedDetailSearchTerm, detailPaymentFilter, detailStatusFilter, selectedShopId, bizTypeFilter, startDate, endDate]);
 
         const handleShowSaleHoverPopover = useCallback((e, sale, bankMeta, financials) => {
             if (hoverPopoverTimeoutRef.current) {
@@ -20041,616 +20055,333 @@
             if (hoverPopoverTimeoutRef.current) clearTimeout(hoverPopoverTimeoutRef.current);
             hoverPopoverTimeoutRef.current = setTimeout(() => {
                 setHoveredSalePopover(null);
-            }, 160);
+            }, 180);
         }, []);
 
-        const toggleReceiptExpand = (saleId) => {
-            setExpandedReceiptIds(prev => ({ ...prev, [saleId]: !prev[saleId] }));
-        };
+        const toggleReceiptExpand = useCallback((id) => {
+            setExpandedReceiptIds(prev => ({ ...prev, [id]: !prev[id] }));
+        }, []);
+
+        const renderBizTypeBadge = useCallback((bizType, fulfilmentType) => {
+            if (bizType === 'B2C') {
+                return (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-[10px] font-black uppercase">
+                        <i className={`fas ${fulfilmentType === 'delivery' ? 'fa-motorcycle' : 'fa-shopping-bag'} text-[9px]`}></i>
+                        <span>B2C</span>
+                    </span>
+                );
+            }
+            return (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/35 text-[10px] font-black uppercase">
+                    <i className="fas fa-store text-[9px]"></i>
+                    <span>Local</span>
+                </span>
+            );
+        }, []);
 
         const sortedDetailSales = useMemo(() => {
             if (activeTab !== 'details') return [];
             const q = debouncedDetailSearchTerm.trim().toLowerCase();
-            return [...salesData]
-                .filter(sale => {
-                    const saleBizType = sale.bizType === 'B2C' ? 'B2C' : 'Local';
-                    const breakdown = getSalePaymentBreakdown(sale);
-                    const bankMeta = resolveSaleBankVerifyMeta(sale);
-                    const isBank = bankMeta.isBank || breakdown.hasBank;
+            return (salesData || []).filter(sale => {
+                if (!sale) return false;
+                const breakdown = getSalePaymentBreakdown(sale);
+                const bankMeta = resolveSaleBankVerifyMeta(sale);
+                const isBank = bankMeta.isBank || breakdown.hasBank;
 
-                    if (detailStatusFilter !== 'ALL') {
-                        if (detailStatusFilter === 'PAID' && sale.status === 'void') return false;
-                        if (detailStatusFilter === 'PAID_VERIFIED' && (sale.status === 'void' || !isBank || !bankMeta.isVerified)) return false;
-                        if (detailStatusFilter === 'PAID_UNVERIFIED' && (sale.status === 'void' || !isBank || bankMeta.isVerified)) return false;
-                        if (detailStatusFilter === 'VOID' && sale.status !== 'void') return false;
-                    }
+                if (detailPaymentFilter === 'CASH' && !breakdown.isCash) return false;
+                if (detailPaymentFilter === 'BANK' && !breakdown.isBank) return false;
+                if (detailPaymentFilter === 'SPLIT' && !breakdown.isSplit) return false;
 
-                    if (detailPaymentFilter !== 'ALL') {
-                        if (detailPaymentFilter === 'CASH' && !breakdown.isCash) return false;
-                        if (detailPaymentFilter === 'BANK' && !breakdown.isBank) return false;
-                        if (detailPaymentFilter === 'SPLIT' && !breakdown.isSplit) return false;
-                    }
+                if (detailStatusFilter === 'VOID' && sale.status !== 'void') return false;
+                if (detailStatusFilter === 'PAID' && sale.status === 'void') return false;
+                if (detailStatusFilter === 'PAID_VERIFIED' && (sale.status === 'void' || !isBank || !bankMeta.isVerified)) return false;
+                if (detailStatusFilter === 'PAID_UNVERIFIED' && (sale.status === 'void' || !isBank || bankMeta.isVerified)) return false;
 
-                    if (!q) return true;
-                    const matchBizType = saleBizType.toLowerCase().includes(q) || (sale.fulfilmentType || '').toLowerCase().includes(q);
-                    const matchReceipt = (sale.receiptNo || '').toLowerCase().includes(q);
-                    const matchCashier = (sale.cashierName || '').toLowerCase().includes(q);
-                    const matchCustomer = (sale.customerName || '').toLowerCase().includes(q) || (sale.customerPhone || '').toLowerCase().includes(q);
-                    const matchShop = (sale.shopName || '').toLowerCase().includes(q);
-                    const matchApvOrTrx = bankMeta.apv.toLowerCase().includes(q) || bankMeta.trxId.toLowerCase().includes(q) || bankMeta.payer.toLowerCase().includes(q);
-                    const matchItem = (sale.items || []).some(item =>
-                        (item.name || '').toLowerCase().includes(q) ||
-                        (item.code || '').toLowerCase().includes(q) ||
-                        String(item.barcode || '').toLowerCase().includes(q)
-                    );
-                    const matchVoidedMeta =
-                        (sale.voidReason || '').toLowerCase().includes(q) ||
-                        (sale.voidedBy || '').toLowerCase().includes(q) ||
-                        (sale.linkedVoidReceiptNo || '').toLowerCase().includes(q) ||
-                        (sale.linkedReplacementReceiptNo || '').toLowerCase().includes(q) ||
-                        (Array.isArray(sale.voidedItems) && sale.voidedItems.some(vi =>
-                            (vi.name || '').toLowerCase().includes(q) ||
-                            (vi.code || '').toLowerCase().includes(q) ||
-                            (vi.reason || '').toLowerCase().includes(q) ||
-                            (vi.voidedBy || '').toLowerCase().includes(q)
-                        ));
-                    return matchBizType || matchReceipt || matchCashier || matchCustomer || matchShop || matchApvOrTrx || matchItem || matchVoidedMeta;
-                })
-                .sort((a, b) => (safeToDate(b.timestamp || b.createdAt) || 0) - (safeToDate(a.timestamp || a.createdAt) || 0));
-        }, [activeTab, salesData, debouncedDetailSearchTerm, detailStatusFilter, detailPaymentFilter, resolveSaleBankVerifyMeta]);
+                if (!q) return true;
+                const itemsText = (sale.items || []).map(i => `${i.name || ''} ${i.code || ''}`).join(' ').toLowerCase();
+                return (
+                    String(sale.receiptNo || '').toLowerCase().includes(q) ||
+                    String(sale.shopName || '').toLowerCase().includes(q) ||
+                    String(sale.cashierName || '').toLowerCase().includes(q) ||
+                    String(sale.customerName || '').toLowerCase().includes(q) ||
+                    String(sale.customerPhone || '').toLowerCase().includes(q) ||
+                    String(sale.bizType || 'Local').toLowerCase().includes(q) ||
+                    String(bankMeta.apv || '').toLowerCase().includes(q) ||
+                    String(bankMeta.trxId || '').toLowerCase().includes(q) ||
+                    itemsText.includes(q)
+                );
+            });
+        }, [activeTab, salesData, debouncedDetailSearchTerm, detailPaymentFilter, detailStatusFilter, resolveSaleBankVerifyMeta]);
 
-        const expandAllReceipts = () => {
-            const allMap = {};
-            sortedDetailSales.forEach(s => { allMap[s.id] = true; });
-            setExpandedReceiptIds(allMap);
-        };
+        const expandAllReceipts = useCallback(() => {
+            const next = {};
+            sortedDetailSales.forEach(s => { if (s?.id) next[s.id] = true; });
+            setExpandedReceiptIds(next);
+        }, [sortedDetailSales]);
 
-        const collapseAllReceipts = () => {
+        const collapseAllReceipts = useCallback(() => {
             setExpandedReceiptIds({});
-        };
+        }, []);
 
-        // Flattened Itemized List (with Receipt, Payment & Bank Verify Reference context)
         const saleByItems = useMemo(() => {
             if (activeTab !== 'details') return [];
-            const items = [];
-            const q = debouncedDetailSearchTerm.trim().toLowerCase();
+            const rows = [];
             sortedDetailSales.forEach(sale => {
-                const { discountVal } = computeSaleFinancials(sale);
                 const bankMeta = resolveSaleBankVerifyMeta(sale);
-                const saleBizType = sale.bizType === 'B2C' ? 'B2C' : 'Local';
-                (sale.items || []).forEach((item, index) => {
-                    if (q) {
-                        const matchBizType = saleBizType.toLowerCase().includes(q) || (sale.fulfilmentType || '').toLowerCase().includes(q);
-                        const matchReceipt = (sale.receiptNo || '').toLowerCase().includes(q);
-                        const matchCashier = (sale.cashierName || '').toLowerCase().includes(q);
-                        const matchCustomer = (sale.customerName || '').toLowerCase().includes(q) || (sale.customerPhone || '').toLowerCase().includes(q);
-                        const matchApvOrTrx = bankMeta.apv.toLowerCase().includes(q) || bankMeta.trxId.toLowerCase().includes(q);
-                        const matchItem = (item.name || '').toLowerCase().includes(q) || (item.code || '').toLowerCase().includes(q);
-                        if (!matchBizType && !matchReceipt && !matchCashier && !matchCustomer && !matchApvOrTrx && !matchItem) return;
-                    }
-                    const qty = Number(item.quantity) || 0;
-                    const price = Number(item.price) || 0;
-                    const productInfo = productMap.get(item.productId);
-                    const unitCost = item.cost !== undefined && item.cost !== null
-                        ? (Number(item.cost) || 0)
-                        : (Number(productInfo?.cost) || 0);
-                    const lineRevenue = qty * price;
-                    const lineCost = qty * unitCost;
-                    const lineProfit = lineRevenue - lineCost;
-                    const lineMarginPct = lineRevenue > 0 ? ((lineProfit / lineRevenue) * 100) : 0;
-
-                    items.push({
-                        uniqueKey: `${sale.id}_${index}`,
-                        saleObj: sale,
-                        date: sale.timestamp,
-                        receiptNo: sale.receiptNo,
-                        bizType: saleBizType,
+                (sale.items || []).forEach((it, idx) => {
+                    const qty = Number(it.quantity) || 0;
+                    const price = Number(it.price) || 0;
+                    const unitCost = (it.cost !== undefined && it.cost !== null && it.cost !== '')
+                        ? (Number(it.cost) || 0)
+                        : (Number(productMap.get(it.productId)?.cost) || 0);
+                    const total = qty * price;
+                    const profit = total - (qty * unitCost);
+                    const marginPct = total > 0 ? (profit / total) * 100 : 0;
+                    rows.push({
+                        uniqueKey: `${sale.id}_${idx}`,
+                        date: sale.timestamp || sale.createdAt,
+                        receiptNo: sale.receiptNo || '-',
+                        bizType: sale.bizType || 'Local',
                         fulfilmentType: sale.fulfilmentType || '',
-                        shopName: sale.shopName,
-                        cashierName: sale.cashierName,
-                        customerName: sale.customerName || 'Walk-in',
-                        paymentMethod: sale.paymentMethod,
-                        bankMeta,
-                        status: sale.status,
-                        productName: item.name,
-                        code: item.code,
-                        note: item.note || '',
+                        shopName: sale.shopName || '-',
+                        cashierName: sale.cashierName || '-',
+                        productName: it.name || 'Unnamed',
+                        code: it.code || '-',
+                        note: it.note || '',
                         quantity: qty,
-                        price: price,
-                        unitCost: unitCost,
-                        total: lineRevenue,
-                        totalCost: lineCost,
-                        profit: lineProfit,
-                        marginPct: lineMarginPct,
-                        receiptDiscount: discountVal,
-                        receiptGrandTotal: sale.grandTotal
+                        unitCost,
+                        price,
+                        total,
+                        profit,
+                        marginPct,
+                        paymentMethod: sale.paymentMethod || 'Cash',
+                        status: sale.status || 'paid',
+                        bankMeta,
+                        saleObj: sale
                     });
                 });
             });
-            return items;
-        }, [activeTab, sortedDetailSales, debouncedDetailSearchTerm, productMap, computeSaleFinancials, resolveSaleBankVerifyMeta]);
+            return rows;
+        }, [activeTab, sortedDetailSales, productMap, resolveSaleBankVerifyMeta]);
 
-        // Unified Voided Items Audit List (Combines Full Bill Voids + Partial Voided Items)
         const voidedItemsList = useMemo(() => {
             if (activeTab !== 'details') return [];
-            const entries = [];
-            const q = debouncedDetailSearchTerm.trim().toLowerCase();
-
-            (salesData || []).forEach(sale => {
+            const rows = [];
+            sortedDetailSales.forEach(sale => {
                 if (!sale) return;
-                if (detailPaymentFilter !== 'ALL') {
-                    const breakdown = getSalePaymentBreakdown(sale);
-                    if (detailPaymentFilter === 'CASH' && !breakdown.isCash) return;
-                    if (detailPaymentFilter === 'BANK' && !breakdown.isBank) return;
-                    if (detailPaymentFilter === 'SPLIT' && !breakdown.isSplit) return;
-                }
-                const saleBizType = sale.bizType === 'B2C' ? 'B2C' : 'Local';
-                const isLinked = !!(sale.voidCreditRedeemed || sale.linkedReplacementReceiptNo);
-                const replacementInv = sale.linkedReplacementReceiptNo || '';
-                const exchangeStatusLabel = isLinked
-                    ? `LINKED TO ${replacementInv || 'NEW BILL'}`
-                    : 'OPEN CREDIT';
+                const isLinked = Boolean(sale.voidCreditRedeemed || sale.linkedReplacementReceiptNo);
+                const exchangeStatusLabel = sale.linkedReplacementReceiptNo
+                    ? `LINKED: ${sale.linkedReplacementReceiptNo}`
+                    : (isLinked ? 'REDEEMED' : 'OPEN CREDIT');
 
-                // 1. Partial Voided Items (`sale.voidedItems[]`)
-                if (Array.isArray(sale.voidedItems) && sale.voidedItems.length > 0) {
-                    sale.voidedItems.forEach((vi, idx) => {
-                        const qty = Math.max(0, Number(vi.quantity) || 0);
-                        const price = Number(vi.price) || 0;
-                        const amount = vi.amount !== undefined && vi.amount !== null
-                            ? (Number(vi.amount) || 0)
-                            : (qty * price);
-                        const voidedAt = vi.voidedAt || sale.lastVoidedAt || sale.updatedAt || sale.timestamp || sale.createdAt;
-                        const voidedBy = vi.voidedBy || sale.lastVoidedBy || sale.cashierName || 'Unknown';
-                        const reason = vi.reason || sale.lastVoidReason || 'Partial Item Void';
-
-                        entries.push({
-                            uniqueKey: `${sale.id}_pvoid_${idx}`,
-                            saleObj: sale,
-                            voidType: 'Partial Void',
-                            voidDate: voidedAt,
+                if (sale.status === 'void') {
+                    (sale.items || []).forEach((it, idx) => {
+                        const qty = Number(it.quantity) || 0;
+                        const amt = qty * (Number(it.price) || 0);
+                        rows.push({
+                            uniqueKey: `fullvoid_${sale.id}_${idx}`,
+                            voidDate: sale.voidedAt || sale.updatedAt || sale.timestamp || sale.createdAt,
                             originalReceiptNo: sale.receiptNo || '-',
-                            bizType: saleBizType,
+                            voidType: 'Full Void',
+                            bizType: sale.bizType || 'Local',
                             fulfilmentType: sale.fulfilmentType || '',
-                            shopName: sale.shopName || 'Unknown',
-                            voidedBy,
-                            productName: vi.name || 'Unknown Product',
-                            code: vi.code || '-',
+                            shopName: sale.shopName || '-',
+                            voidedBy: sale.voidedBy || sale.cashierName || 'Staff',
+                            productName: it.name || 'Unnamed',
+                            code: it.code || '-',
                             voidedQty: qty,
-                            unitPrice: price,
-                            voidedAmount: amount,
-                            voidReason: reason,
+                            voidedAmount: amt,
+                            voidReason: sale.voidReason || 'Voided Bill',
                             isLinked,
-                            replacementReceiptNo: replacementInv,
-                            exchangeStatusLabel
+                            exchangeStatusLabel,
+                            saleObj: sale
                         });
                     });
-                }
-
-                // 2. Full Bill Voids (`sale.status === 'void'`)
-                if (sale.status === 'void') {
-                    const voidedAt = sale.voidedAt || sale.updatedAt || sale.timestamp || sale.createdAt;
-                    const voidedBy = sale.voidedBy || sale.cashierName || 'Unknown';
-                    const reason = sale.voidReason || 'Full Bill Void';
-                    const saleItems = Array.isArray(sale.items) ? sale.items : [];
-                    const fullVoidLabel = saleBizType === 'B2C'
-                        ? (sale.b2cOrderStatus === 'rejected' ? 'B2C Rejected' : 'B2C Cancelled')
-                        : 'Full Void';
-
-                    saleItems.forEach((item, idx) => {
-                        const qty = Math.max(0, Number(item.quantity) || 0);
-                        const price = Number(item.price) || 0;
-                        const amount = qty * price;
-
-                        entries.push({
-                            uniqueKey: `${sale.id}_fvoid_${idx}`,
-                            saleObj: sale,
-                            voidType: fullVoidLabel,
-                            voidDate: voidedAt,
+                } else if (Array.isArray(sale.voidedItems) && sale.voidedItems.length > 0) {
+                    sale.voidedItems.forEach((vi, idx) => {
+                        const qty = Number(vi.quantity) || 0;
+                        const amt = Number(vi.amount) || (qty * (Number(vi.price) || 0));
+                        rows.push({
+                            uniqueKey: `partvoid_${sale.id}_${idx}`,
+                            voidDate: vi.voidedAt || sale.updatedAt || sale.timestamp,
                             originalReceiptNo: sale.receiptNo || '-',
-                            bizType: saleBizType,
+                            voidType: 'Partial Void',
+                            bizType: sale.bizType || 'Local',
                             fulfilmentType: sale.fulfilmentType || '',
-                            shopName: sale.shopName || 'Unknown',
-                            voidedBy,
-                            productName: item.name || 'Unknown Product',
-                            code: item.code || '-',
+                            shopName: sale.shopName || '-',
+                            voidedBy: vi.voidedBy || sale.cashierName || 'Staff',
+                            productName: vi.name || 'Unnamed',
+                            code: vi.code || '-',
                             voidedQty: qty,
-                            unitPrice: price,
-                            voidedAmount: amount,
-                            voidReason: reason,
+                            voidedAmount: amt,
+                            voidReason: vi.reason || 'Partial Void',
                             isLinked,
-                            replacementReceiptNo: replacementInv,
-                            exchangeStatusLabel
+                            exchangeStatusLabel,
+                            saleObj: sale
                         });
                     });
                 }
             });
-
-            const filtered = q
-                ? entries.filter(e =>
-                    (e.saleObj?.bizType === 'B2C' ? 'b2c' : 'local').includes(q) ||
-                    (e.saleObj?.fulfilmentType || '').toLowerCase().includes(q) ||
-                    (e.saleObj?.customerPhone || '').toLowerCase().includes(q) ||
-                    e.originalReceiptNo.toLowerCase().includes(q) ||
-                    e.shopName.toLowerCase().includes(q) ||
-                    e.voidedBy.toLowerCase().includes(q) ||
-                    e.productName.toLowerCase().includes(q) ||
-                    e.code.toLowerCase().includes(q) ||
-                    e.voidReason.toLowerCase().includes(q) ||
-                    e.exchangeStatusLabel.toLowerCase().includes(q)
-                )
-                : entries;
-
-            return filtered.sort((a, b) => (safeToDate(b.voidDate) || 0) - (safeToDate(a.voidDate) || 0));
-        }, [activeTab, salesData, debouncedDetailSearchTerm, detailPaymentFilter]);
+            return rows.sort((a, b) => (safeToDate(b.voidDate) || 0) - (safeToDate(a.voidDate) || 0));
+        }, [activeTab, sortedDetailSales]);
 
         const totalDetailReceiptPages = Math.max(1, Math.ceil(sortedDetailSales.length / detailItemsPerPage));
+        const totalDetailItemPages = Math.max(1, Math.ceil(saleByItems.length / detailItemsPerPage));
+        const totalDetailVoidedPages = Math.max(1, Math.ceil(voidedItemsList.length / detailItemsPerPage));
+
         const paginatedDetailSales = useMemo(() => {
             const start = (detailCurrentPage - 1) * detailItemsPerPage;
             return sortedDetailSales.slice(start, start + detailItemsPerPage);
         }, [sortedDetailSales, detailCurrentPage, detailItemsPerPage]);
 
-        const totalDetailItemPages = Math.max(1, Math.ceil(saleByItems.length / detailItemsPerPage));
         const paginatedSaleByItems = useMemo(() => {
             const start = (detailCurrentPage - 1) * detailItemsPerPage;
             return saleByItems.slice(start, start + detailItemsPerPage);
         }, [saleByItems, detailCurrentPage, detailItemsPerPage]);
 
-        const totalDetailVoidedPages = Math.max(1, Math.ceil(voidedItemsList.length / detailItemsPerPage));
         const paginatedVoidedItems = useMemo(() => {
             const start = (detailCurrentPage - 1) * detailItemsPerPage;
             return voidedItemsList.slice(start, start + detailItemsPerPage);
         }, [voidedItemsList, detailCurrentPage, detailItemsPerPage]);
 
-        // --- NEW: Handle Export Logic ---
+        // --- Sale By Cashier Stats ---
+        const cashierStats = useMemo(() => {
+            if (activeTab !== 'cashier') return [];
+            const map = new Map();
+            (salesData || []).forEach(sale => {
+                if (!sale || sale.status === 'void') return;
+                const name = sale.cashierName || 'Unknown';
+                const shopName = sale.shopName || '-';
+                const key = `${name}__${shopName}`;
+                const prev = map.get(key) || { name, shopName, count: 0, revenue: 0 };
+                prev.count += 1;
+                prev.revenue += Number(sale.grandTotal) || 0;
+                map.set(key, prev);
+            });
+            return Array.from(map.values()).sort((a, b) => b.revenue - a.revenue);
+        }, [activeTab, salesData]);
+
+        // --- Unified Excel Export for Active Sale Report Tab ---
         const handleExport = async () => {
             try {
                 await window.SolarisBackgroundLibs.ensure('xlsx');
-            } catch (err) {
-                setModal({ type: 'message', data: { title: 'Library Error', message: 'Failed to load Excel library. Please check your internet connection.', isError: true } });
-                return;
-            }
-            const wb = XLSX.utils.book_new();
-            let ws;
-            const isBizFilteredTab = ['summary', 'details', 'products', 'cashier', 'bank-state'].includes(activeTab);
-            const bizSuffix = isBizFilteredTab && bizTypeFilter !== 'ALL' ? `_${bizTypeFilter}` : '';
-            const bizLabel = bizTypeFilter === 'B2C'
-                ? 'B2C Online'
-                : bizTypeFilter === 'Local'
-                    ? 'Local POS'
-                    : 'All Biz (Local POS + B2C Online)';
-            let filename = `Report_${activeTab}_${startDate}${bizSuffix}`;
+                const XLSX = window.XLSX;
+                let rows = [];
+                let sheetName = 'Report';
 
-            if (activeTab === 'summary') {
-                const data = [
-                    ['Sale Summary Report'],
-                    ['Period:', `${startDate} to ${endDate}`],
-                    ['Shop:', selectedShopId ? shopMap.get(selectedShopId)?.name : 'All Shops'],
-                    ['Biz Type:', bizLabel],
-                    [],
-                    ['Total Sales (Incl. Delivery)', `៛${khrFormatter.format(summaryStats.totalRevenue)}`],
-                    ['Product Net Revenue', `៛${khrFormatter.format(summaryStats.totalProductRevenue)}`],
-                    ['Delivery Fees Collected (Pass-Through)', `៛${khrFormatter.format(summaryStats.totalDeliveryFees)}`],
-                    ['Total Transactions', summaryStats.totalTransactions],
-                    ['Average Ticket', `៛${khrFormatter.format(summaryStats.avgTicket)}`],
-                    ['Product Gross Profit (Excl. Delivery)', `៛${khrFormatter.format(summaryStats.totalProfit)}`],
-                    ['Product Gross Margin (%)', `${summaryStats.grossMarginPct.toFixed(2)}%`],
-                    [],
-                    ['Payment Method', 'Amount'],
-                    ...Object.entries(summaryStats.paymentMethods).map(([k, v]) => [k, v])
-                ];
-                ws = XLSX.utils.aoa_to_sheet(data);
-                ws['!cols'] = [{wch:34}, {wch:22}];
-            } 
-            else if (activeTab === 'products') {
-                const prodSheetData = filteredProductStats.map((p, i) => ({
-                    'Rank': i + 1,
-                    'Biz Type': bizLabel,
-                    'Hot Status': p.tier.label,
-                    'Hot Score (0-100)': p.hotScore,
-                    'Product Name': p.name,
-                    'Product Code': p.code,
-                    'Vendor': p.vendorName,
-                    'Shop(s)': p.shopName,
-                    'Qty Sold': p.qty,
-                    'Daily Velocity (Qty/Day)': parseFloat(p.dailyVelocity.toFixed(2)),
-                    'Revenue Share (%)': parseFloat(p.revSharePct.toFixed(2)),
-                    'Total Revenue (KHR)': p.revenue,
-                    'Net Profit (KHR)': p.profit,
-                    'Sale Margin (%)': parseFloat(p.marginPct.toFixed(2))
-                }));
-                const vendorSheetData = filteredVendorHotStats.map((v, i) => ({
-                    'Rank': i + 1,
-                    'Biz Type': bizLabel,
-                    'Hot Status': v.tier.label,
-                    'Hot Score (0-100)': v.hotScore,
-                    'Vendor Name': v.vendorName,
-                    'Active SKUs Sold': v.uniqueProductsCount,
-                    'Top Hot Product': v.topProduct ? `${v.topProduct.name} (${v.topProduct.qty} sold)` : '-',
-                    'Total Qty Sold': v.qty,
-                    'Daily Velocity (Qty/Day)': parseFloat(v.dailyVelocity.toFixed(2)),
-                    'Revenue Share (%)': parseFloat(v.revSharePct.toFixed(2)),
-                    'Total Revenue (KHR)': v.revenue,
-                    'Net Profit (KHR)': v.profit,
-                    'Sale Margin (%)': parseFloat(v.marginPct.toFixed(2))
-                }));
-                const wsProducts = XLSX.utils.json_to_sheet(prodSheetData);
-                wsProducts['!cols'] = [{wch:8}, {wch:18}, {wch:16}, {wch:16}, {wch:30}, {wch:15}, {wch:22}, {wch:20}, {wch:12}, {wch:20}, {wch:16}, {wch:18}, {wch:18}, {wch:14}];
-                const wsVendors = XLSX.utils.json_to_sheet(vendorSheetData);
-                wsVendors['!cols'] = [{wch:8}, {wch:18}, {wch:16}, {wch:16}, {wch:24}, {wch:14}, {wch:32}, {wch:14}, {wch:20}, {wch:16}, {wch:18}, {wch:18}, {wch:14}];
-                XLSX.utils.book_append_sheet(wb, wsProducts, "Hot Sale Products");
-                XLSX.utils.book_append_sheet(wb, wsVendors, "Hot Sale Vendors");
-                XLSX.writeFile(wb, `Smart_Hot_Sale_Report_${startDate}_to_${endDate}${bizSuffix}.xlsx`);
-                return;
-            } 
-            else if (activeTab === 'details') {
-                // Phase 4.1: Export Receipt-level and Item-level sheets with Biz Type, Fulfilment & Delivery Fee
-                const getExportBizMeta = (sale) => {
-                    const isB2c = sale?.bizType === 'B2C' || Boolean(sale?.isB2cOrder);
-                    const fulfilment = isB2c
-                        ? (String(sale?.fulfilmentType || '').toLowerCase() === 'delivery' ? 'Delivery' : 'Pickup')
-                        : 'In-Store';
-                    return {
-                        bizType: isB2c ? 'B2C' : 'Local',
-                        fulfilment,
-                        deliveryFee: isB2c ? Math.max(0, Number(sale?.deliveryFee) || 0) : 0
-                    };
-                };
-
-                const itemData = [];
-                sortedDetailSales.forEach(s => {
-                    const { discountVal, subtotalVal } = computeSaleFinancials(s);
-                    const breakdown = getSalePaymentBreakdown(s);
-                    const bankMeta = resolveSaleBankVerifyMeta(s);
-                    const bizMeta = getExportBizMeta(s);
-                    const payMethod = breakdown.isSplit
-                        ? 'Split (Cash + KHQR)'
-                        : (bankMeta.isBank ? 'BANK (KHQR)' : (s.paymentMethod || 'Cash'));
-                    const statusLabel = s.status === 'void'
-                        ? 'VOID'
-                        : (bankMeta.isBank || breakdown.hasBank)
-                            ? (bankMeta.isVerified ? 'PAID / VERIFIED' : 'PAID / UNVERIFIED')
-                            : 'PAID';
-                    const refApvTrx = (bankMeta.isBank || breakdown.hasBank)
-                        ? [bankMeta.apv ? `APV: ${bankMeta.apv}` : '', bankMeta.trxId ? `Trx: ${bankMeta.trxId}` : ''].filter(Boolean).join(' | ') || '-'
-                        : '-';
-
-                    (s.items || []).forEach(item => {
-                        const qty = Number(item.quantity) || 0;
-                        const price = Number(item.price) || 0;
-                        const productInfo = productMap.get(item.productId);
-                        const unitCost = item.cost !== undefined && item.cost !== null
-                            ? (Number(item.cost) || 0)
-                            : (Number(productInfo?.cost) || 0);
-                        const lineRev = qty * price;
-                        const lineCost = qty * unitCost;
-                        const lineProfit = lineRev - lineCost;
-                        const lineMargin = lineRev > 0 ? parseFloat(((lineProfit / lineRev) * 100).toFixed(2)) : 0;
-
-                        itemData.push({
-                            'Date/Time': safeFormatDateTime(s.timestamp || s.createdAt, ''),
-                            'Receipt #': s.receiptNo,
-                            'Biz Type': bizMeta.bizType,
-                            'Fulfilment': bizMeta.fulfilment,
-                            'Shop': s.shopName,
-                            'Cashier': s.cashierName,
-                            'Customer': s.customerName || 'Walk-in',
-                            'Payment Method': payMethod,
-                            'Cash Portion (KHR)': breakdown.cashAmount,
-                            'Bank KHQR Portion (KHR)': breakdown.khqrAmount,
-                            'Reference: APV/Trx': refApvTrx,
-                            'Product Name': item.name,
-                            'Product Code': item.code,
-                            'Item Note': item.note || '',
-                            'Qty': qty,
-                            'Unit Cost (KHR)': unitCost,
-                            'Unit Price (KHR)': price,
-                            'Line Subtotal (KHR)': lineRev,
-                            'Line Profit (KHR)': lineProfit,
-                            'Line Margin (%)': lineMargin,
-                            'Receipt Subtotal (KHR)': subtotalVal,
-                            'Delivery Fee (KHR)': bizMeta.deliveryFee,
-                            'Receipt Discount (KHR)': discountVal,
-                            'Receipt Grand Total (KHR)': s.grandTotal,
-                            'Status': statusLabel
-                        });
-                    });
-                });
-                ws = XLSX.utils.json_to_sheet(itemData);
-                ws['!cols'] = [{wch:20}, {wch:16}, {wch:10}, {wch:12}, {wch:16}, {wch:15}, {wch:16}, {wch:20}, {wch:18}, {wch:20}, {wch:26}, {wch:28}, {wch:14}, {wch:18}, {wch:8}, {wch:15}, {wch:15}, {wch:18}, {wch:16}, {wch:14}, {wch:18}, {wch:16}, {wch:18}, {wch:20}, {wch:18}];
-
-                const receiptData = sortedDetailSales.map(s => {
-                    const { discountVal, subtotalVal, revenueVal, costVal, profitVal, marginPct } = computeSaleFinancials(s);
-                    const breakdown = getSalePaymentBreakdown(s);
-                    const bankMeta = resolveSaleBankVerifyMeta(s);
-                    const bizMeta = getExportBizMeta(s);
-                    const itemSummary = (s.items || []).map(i => `${i.quantity}x ${i.name}`).join(', ');
-                    const statusLabel = s.status === 'void'
-                        ? 'VOID'
-                        : (bankMeta.isBank || breakdown.hasBank)
-                            ? (bankMeta.isVerified ? 'PAID / VERIFIED' : 'PAID / UNVERIFIED')
-                            : 'PAID';
-                    const refApvTrx = (bankMeta.isBank || breakdown.hasBank)
-                        ? [bankMeta.apv ? `APV: ${bankMeta.apv}` : '', bankMeta.trxId ? `Trx: ${bankMeta.trxId}` : ''].filter(Boolean).join(' | ') || '-'
-                        : '-';
-
-                    return {
-                        'Date/Time': safeFormatDateTime(s.timestamp || s.createdAt, ''),
-                        'Receipt #': s.receiptNo,
-                        'Biz Type': bizMeta.bizType,
-                        'Fulfilment': bizMeta.fulfilment,
-                        'Shop': s.shopName,
-                        'Cashier': s.cashierName,
-                        'Customer': s.customerName || 'Walk-in',
-                        'Items Summary': itemSummary,
-                        'Payment Method': breakdown.isSplit ? 'Split (Cash + KHQR)' : (bankMeta.isBank ? 'BANK (KHQR)' : (s.paymentMethod || 'Cash')),
-                        'Cash Portion (KHR)': breakdown.cashAmount,
-                        'Bank KHQR Portion (KHR)': breakdown.khqrAmount,
-                        'Reference: APV/Trx': refApvTrx,
-                        'Subtotal (KHR)': subtotalVal,
-                        'Delivery Fee (KHR)': bizMeta.deliveryFee,
-                        'Discount (KHR)': discountVal,
-                        'Total (KHR)': revenueVal,
-                        'Total Cost (KHR)': costVal,
-                        'Profit (KHR)': profitVal,
-                        'Margin (%)': parseFloat(marginPct.toFixed(2)),
-                        'Status': statusLabel
-                    };
-                });
-                
-                const wsReceipts = XLSX.utils.json_to_sheet(receiptData);
-                wsReceipts['!cols'] = [{wch:20}, {wch:16}, {wch:10}, {wch:12}, {wch:16}, {wch:15}, {wch:16}, {wch:40}, {wch:20}, {wch:18}, {wch:20}, {wch:26}, {wch:15}, {wch:16}, {wch:15}, {wch:15}, {wch:15}, {wch:15}, {wch:10}, {wch:18}];
-
-                // Phase 4.2: Voided Items worksheet with Biz Type & Fulfilment + filtered filename suffix
-                const voidedSheetData = voidedItemsList.map(v => {
-                    const bizMeta = getExportBizMeta(v.saleObj || { bizType: v.bizType, fulfilmentType: v.fulfilmentType });
-                    return {
-                        'Void Date & Time': safeFormatDateTime(v.voidDate, ''),
-                        'Original Invoice #': v.originalReceiptNo,
-                        'Biz Type': bizMeta.bizType,
-                        'Fulfilment': bizMeta.fulfilment,
-                        'Void Type': v.voidType,
-                        'Shop': v.shopName,
-                        'Voided By': v.voidedBy,
-                        'Product Name': v.productName,
-                        'Product Code': v.code,
-                        'Voided QTY': v.voidedQty,
-                        'Unit Price (KHR)': v.unitPrice,
-                        'Voided Amount (KHR)': v.voidedAmount,
-                        'Void Reason': v.voidReason,
-                        'Exchange Status': v.exchangeStatusLabel
-                    };
-                });
-                const wsVoided = XLSX.utils.json_to_sheet(voidedSheetData);
-                wsVoided['!cols'] = [{wch:22}, {wch:18}, {wch:10}, {wch:12}, {wch:14}, {wch:18}, {wch:16}, {wch:28}, {wch:14}, {wch:12}, {wch:16}, {wch:18}, {wch:26}, {wch:22}];
-
-                XLSX.utils.book_append_sheet(wb, wsReceipts, "Receipts");
-                XLSX.utils.book_append_sheet(wb, ws, "Line Items"); // ws is itemData
-                XLSX.utils.book_append_sheet(wb, wsVoided, "Voided Items");
-                XLSX.writeFile(wb, `${filename}.xlsx`);
-                return; // Return early since we appended 3 sheets
-            }
-            else if (activeTab === 'cashier') {
-                const data = cashierStats.map(c => ({
-                    'Cashier Name': c.name,
-                    'Shop': c.shopName,
-                    'Biz Type': bizLabel,
-                    'Transactions': c.count,
-                    'Total Collected (KHR)': c.revenue
-                }));
-                ws = XLSX.utils.json_to_sheet(data);
-                ws['!cols'] = [{wch:20}, {wch:20}, {wch:20}, {wch:15}, {wch:20}];
-            }
-            else if (activeTab === 'shifts') {
-                const data = filteredShiftsData.map(s => {
-                    const shop = shopMap.get(s.shopId)?.name || 'Unknown';
-                    const saleMarginVal = resolveShiftSaleMargin(s);
-                    return {
-                        'Start Time': safeFormatDateTime(s.startTime || s.createdAt, ''),
-                        'End Time': safeFormatDateTime(s.endTime, ''),
-                        'Shop': shop,
-                        'Shift': s.shiftName || '-',
-                        'Cashier': s.cashierName,
-                        'Status': s.status,
-                        'Tx Count': s.transactionCount,
-                        'Start Cash': s.startCash,
-                        'Total Sales': s.totalSales,
-                        'Sale Margin (%)': saleMarginVal !== null ? Number(saleMarginVal.toFixed(2)) : '',
-                        'Expected Cash': s.expectedCash || '',
-                        'Actual Cash': s.actualCash,
-                        'Variance': s.difference
-                    };
-                });
-                ws = XLSX.utils.json_to_sheet(data);
-            }
-            else if (activeTab === 'cash-drop') {
-                const data = cashDropSubTab === 'summary'
-                    ? cashDropReportData.summaryTransactions.map(row => ({
-                        'Date & Time': safeFormatDateTime(row.lastClosedTs, ''),
-                        'Shop Name': row.shopName,
-                        'Staff Name': row.staffNames,
-                        'NetSale (Drop)': row.calcNetSale,
-                        'Sale Margin (%)': row.saleMarginVal !== null ? Number(row.saleMarginVal.toFixed(2)) : 0,
-                        'Cash (KHR)': row.cashKHR || 0,
-                        'Cash (USD)': row.cashUSD || 0,
-                        'Bank (KHR)': row.bankKHR || 0,
-                        'Bank (USD)': row.bankUSD || 0,
-                        'System Net Sale (KHR)': row.systemNet || 0
-                    }))
-                    : cashDropReportData.closedShifts.map(({ shift: s, shopName, calcNetSale, saleMarginVal }) => ({
-                        'Date & Time': safeFormatDateTime(s.endTime || s.startTime, ''),
-                        'Shop Name': shopName,
-                        'Shift Name': s.shiftName || '-',
-                        'Staff Name': s.closedBy || s.cashierName || '-',
-                        'NetSale (Drop)': calcNetSale,
-                        'Sale Margin (%)': saleMarginVal !== null ? Number(saleMarginVal.toFixed(2)) : 0,
-                        'Cash (KHR)': s.closeInputCashKHR || 0,
-                        'Cash (USD)': s.closeInputCashUSD || 0,
-                        'Bank (KHR)': s.closeInputBankKHR || 0,
-                        'Bank (USD)': s.closeInputBankUSD || 0,
-                        'System Net Sale (KHR)': s.statsNet || s.totalSales || 0
-                    }));
-                ws = XLSX.utils.json_to_sheet(data);
-            }
-            else if (activeTab === 'bank-state') {
-                // Phase 5.2.3 & Phase 4.3: Read pre-computed shopName, bizTypeStr & vlookup directly from filteredBankStateRows
-                const data = filteredBankStateRows.map(({ item: b, vlookup, shopName, bizTypeStr }) => {
-                    const displayInvoice = vlookup.invoiceNo || '';
-                    return {
+                if (activeTab === 'bank-state') {
+                    sheetName = 'Bank_Statement';
+                    rows = filteredBankStateRows.map(({ item: b, vlookup, shopName }) => ({
                         'Date & Time': formatDateTimeFullAba(b.receivedAt || b.paidTimestamp),
-                        'Shop Name': shopName,
-                        'Paid By': `${b.payerName || 'ABA Customer'} (${b.maskedAccount || '*ABA'})`,
-                        'Amount': b.amount,
+                        'Shop': shopName,
+                        'Chat ID': b.chatId || '',
+                        'Payer': b.payerName || '',
+                        'Account': b.maskedAccount || '',
                         'Currency': b.currency || 'KHR',
-                        'Bank Name': b.sourceBank || b.paymentChannel || 'ABA Bank',
+                        'Amount': Number(b.amount) || 0,
+                        'Channel': b.sourceBank || b.paymentChannel || 'ABA Bank',
                         'APV': b.apv || '',
                         'Trx ID': b.trxId || '',
-                        'Status': vlookup.isVerified ? 'Verified (Matched Sale Detail)' : 'Unverified (Open)',
-                        'Biz Type': bizTypeStr || '-',
-                        'Invoice No.': displayInvoice
-                    };
-                });
-                ws = XLSX.utils.json_to_sheet(data);
-                ws['!cols'] = [{wch:25}, {wch:20}, {wch:25}, {wch:15}, {wch:10}, {wch:20}, {wch:15}, {wch:20}, {wch:20}, {wch:10}, {wch:20}];
-            }
-            else if (activeTab === 'cleared-carts') {
-                const data = filteredClearedCartsData.map(log => {
-                    const action = log.actionType || 'clear_cart';
-                    const statusLabel = action === 'delete_item'
-                        ? 'Delete Item'
-                        : action === 'delete_recall'
-                            ? 'Delete Recall'
-                            : 'Clear Cart';
-                    const itemSummary = (log.items || []).map(i => `${i.quantity}x ${i.name}`).join(', ');
-                    return {
-                        'Date & Time': safeFormatDateTime(log.timestamp || log.createdAt, 'N/A'),
-                        'Status': statusLabel,
-                        'Cashier': log.cashierName || 'Unknown',
-                        'Shop Name': log.shopName || 'Unknown',
-                        'Terminal': log.deviceName || '-',
-                        'Items Summary': itemSummary || 'No items',
-                        'Total QTY': log.totalQty || 0,
-                        'Total Amount (KHR)': log.totalAmount || 0
-                    };
-                });
-                ws = XLSX.utils.json_to_sheet(data);
-                ws['!cols'] = [{wch:22}, {wch:15}, {wch:18}, {wch:20}, {wch:16}, {wch:40}, {wch:12}, {wch:18}];
-            }
+                        'Invoice': vlookup.invoiceNo || '',
+                        'Status': vlookup.isVerified ? 'Verified' : 'Unverified'
+                    }));
+                } else if (activeTab === 'products') {
+                    sheetName = productReportMode === 'vendors' ? 'Sale_By_Vendor' : 'Sale_By_Product';
+                    rows = productReportMode === 'vendors'
+                        ? filteredVendorHotStats.map(v => ({
+                            'Rank': v.rank,
+                            'Vendor': v.vendorName,
+                            'Tier': v.tier.label,
+                            'Hot Score': v.hotScore,
+                            'Qty Sold': v.qty,
+                            'Revenue (KHR)': v.revenue,
+                            'Profit (KHR)': v.profit,
+                            'Margin (%)': Number(v.marginPct.toFixed(2))
+                        }))
+                        : filteredProductStats.map(p => ({
+                            'Rank': p.rank,
+                            'Code': p.code,
+                            'Product': p.name,
+                            'Vendor': p.vendorName,
+                            'Tier': p.tier.label,
+                            'Hot Score': p.hotScore,
+                            'Qty Sold': p.qty,
+                            'Revenue (KHR)': p.revenue,
+                            'Profit (KHR)': p.profit,
+                            'Margin (%)': Number(p.marginPct.toFixed(2))
+                        }));
+                } else if (activeTab === 'shifts' || activeTab === 'cash-drop') {
+                    sheetName = activeTab === 'cash-drop' ? 'CDR_Report' : 'Shift_Report';
+                    rows = filteredShiftsData.map(s => ({
+                        'Start Time': safeFormatDateTime(s.startTime || s.createdAt, '-'),
+                        'End Time': safeFormatDateTime(s.endTime, '-'),
+                        'Shop': shopMap.get(s.shopId)?.name || 'Unknown',
+                        'Shift': s.shiftName || '',
+                        'Cashier': s.cashierName || '',
+                        'Status': s.status || '',
+                        'Total Sales (KHR)': Number(s.totalSales) || 0,
+                        'Actual Cash (KHR)': Number(s.actualCash) || 0,
+                        'Variance (KHR)': Number(s.difference) || 0
+                    }));
+                } else if (activeTab === 'cleared-carts') {
+                    sheetName = 'Cleared_Carts';
+                    rows = filteredClearedCartsData.map(c => ({
+                        'Date & Time': safeFormatDateTime(c.timestamp || c.createdAt, '-'),
+                        'Status': c.actionType || 'clear_cart',
+                        'Cashier': c.cashierName || '',
+                        'Shop': c.shopName || '',
+                        'Total Qty': Number(c.totalQty) || 0,
+                        'Total Amount (KHR)': Number(c.totalAmount) || 0
+                    }));
+                } else if (activeTab === 'cashier') {
+                    sheetName = 'Sale_By_Cashier';
+                    rows = cashierStats.map(c => ({
+                        'Cashier': c.name,
+                        'Shop': c.shopName,
+                        'Transactions': c.count,
+                        'Total Collected (KHR)': c.revenue
+                    }));
+                } else {
+                    sheetName = 'Sale_Detail';
+                    rows = (salesData || []).map(s => {
+                        const fin = computeSaleFinancials(s);
+                        const bankMeta = resolveSaleBankVerifyMeta(s);
+                        return {
+                            'Date & Time': safeFormatDateTime(s.timestamp || s.createdAt, '-'),
+                            'Receipt No': s.receiptNo || '',
+                            'Biz Type': s.bizType || 'Local',
+                            'Shop': s.shopName || '',
+                            'Cashier': s.cashierName || '',
+                            'Payment': s.paymentMethod || 'Cash',
+                            'Discount (KHR)': fin.discountVal,
+                            'Total (KHR)': fin.revenueVal,
+                            'Net Profit (KHR)': fin.profitVal,
+                            'Margin (%)': Number(fin.marginPct.toFixed(2)),
+                            'Status': s.status === 'void' ? 'VOID' : (bankMeta.isBank ? (bankMeta.isVerified ? 'PAID / VERIFIED' : 'PAID / UNVERIFIED') : 'PAID'),
+                            'APV': bankMeta.apv || '',
+                            'Trx ID': bankMeta.trxId || ''
+                        };
+                    });
+                }
 
-            if (ws) {
-                XLSX.utils.book_append_sheet(wb, ws, "Report Data");
-                XLSX.writeFile(wb, `${filename}.xlsx`);
+                const ws = XLSX.utils.json_to_sheet(rows);
+                const wb = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(wb, ws, sheetName);
+                XLSX.writeFile(wb, `${sheetName}_${startDate}_to_${endDate}.xlsx`);
+            } catch (err) {
+                console.error('Export failed:', err);
+                setModal({ type: 'message', data: { title: 'Export Error', message: 'Failed to export Excel report.', isError: true } });
             }
         };
 
-        // --- NEW: Admin / Shop Manager / Cashier Edit & Admin-Only Delete Sale Handlers ---
         const handleOpenEditSale = (sale) => {
-            if (!sale || !canEditSales) return;
+            if (!sale) return;
             if (sale.bizType === 'B2C' || sale.isB2cOrder) {
                 setModal({
                     type: 'message',
                     data: {
                         title: 'B2C Order Protected',
-                        message: `Receipt #${sale.receiptNo || sale.id} is a B2C Online order. Please manage it in the B2C Back Office to protect stock reservations and POS sync integrity.`
+                        message: 'B2C Online orders cannot be edited from the Local POS Sale Report. Please manage this order from the B2C Back Office.'
                     }
                 });
                 return;
@@ -23635,6 +23366,12 @@
                                         <span className="truncate">Bank Statement - {filteredBankStateData.length} Trx</span>
                                     </h4>
                                     <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                                        {bankStateBackgroundSyncing && (
+                                            <span className="px-2 py-1 rounded-full text-[10px] font-bold bg-blue-500/15 text-blue-300 border border-blue-500/35 inline-flex items-center gap-1.5 whitespace-nowrap">
+                                                <i className="fas fa-spinner fa-spin text-[9px]"></i>
+                                                <span className="hidden sm:inline">Syncing TG...</span>
+                                            </span>
+                                        )}
                                         <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold border inline-flex items-center gap-1.5 whitespace-nowrap ${
                                             effectiveBankStateFeedMode === 'live'
                                                 ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
