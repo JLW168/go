@@ -12,6 +12,67 @@
     <html lang="en" class="h-full bg-slate-900">
     <head>
         <meta charset="UTF-8">
+        <!-- Phase 1: Zero-Dependency Boot Timing Profiler -->
+        <script>
+            (function() {
+                var now = function() {
+                    return (window.performance && typeof performance.now === 'function')
+                        ? Math.round(performance.now())
+                        : 0;
+                };
+                window.__JLW_PERF__ = {
+                    marks: { headStart: now() },
+                    mark: function(name) {
+                        if (this.marks[name] === undefined) {
+                            this.marks[name] = now();
+                        }
+                    },
+                    getResources: function() {
+                        try {
+                            if (!window.performance || !performance.getEntriesByType) return [];
+                            return performance.getEntriesByType('resource')
+                                .filter(function(r) {
+                                    return /tailwind|react|babel|firebase|gstatic|fonts|unpkg|cdnjs|manifest/i.test(r.name);
+                                })
+                                .map(function(r) {
+                                    return {
+                                        name: r.name.replace(/^https?:\/\//, '').slice(0, 70),
+                                        fullUrl: r.name,
+                                        duration: Math.round(r.duration || 0),
+                                        start: Math.round(r.startTime || 0),
+                                        transferSize: r.transferSize || 0,
+                                        cached: r.transferSize === 0 && (r.decodedBodySize || 0) > 0
+                                    };
+                                })
+                                .sort(function(a, b) { return b.duration - a.duration; });
+                        } catch (e) {
+                            return [];
+                        }
+                    },
+                    getNavigationInfo: function() {
+                        try {
+                            var nav = (window.performance && performance.getEntriesByType)
+                                ? performance.getEntriesByType('navigation')[0]
+                                : null;
+                            return {
+                                redirectCount: nav ? (nav.redirectCount || 0) : ((window.performance && window.performance.navigation && window.performance.navigation.redirectCount) || 0),
+                                navType: nav ? nav.type : 'unknown',
+                                ttfb: nav ? Math.round(nav.responseStart - nav.requestStart) : null,
+                                htmlDownload: nav ? Math.round(nav.responseEnd - nav.responseStart) : null,
+                                domInteractive: nav ? Math.round(nav.domInteractive) : null,
+                                domContentLoaded: nav ? Math.round(nav.domContentLoadedEventEnd) : null
+                            };
+                        } catch (e) {
+                            return { redirectCount: 0, navType: 'unknown', ttfb: null, htmlDownload: null, domInteractive: null, domContentLoaded: null };
+                        }
+                    }
+                };
+                // Phase 2: Safe Firebase readiness promise so React never races against ES module load
+                window.__JLW_FIREBASE_READY__ = new Promise(function(resolve) {
+                    window.__JLW_RESOLVE_FIREBASE__ = resolve;
+                });
+            })();
+        </script>
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
         <title>CasFlow Mananger</title> 
         <!-- PWA Meta Tags (iOS & Android Fullscreen Standalone) -->
@@ -21,15 +82,24 @@
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
         <meta name="apple-mobile-web-app-title" content="CashFlow Manager">
 
-        <!-- Phase B1: Early Preconnect Hints & Non-Blocking Google Font -->
+        <!-- Phase 2: Early Preconnect Hints, Firebase Module Preloads & Non-Blocking Google Font -->
+        <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
+        <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
+        <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
         <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
         <link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin>
-        <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
-        <link rel="preconnect" href="https://unpkg.com" crossorigin>
-        <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
         <link rel="preconnect" href="https://fonts.googleapis.com">
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+
+        <!-- Start downloading Firebase v9 ES modules immediately in parallel with head scripts -->
+        <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/9.6.10/firebase-app.js" crossorigin>
+        <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/9.6.10/firebase-firestore.js" crossorigin>
+        <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/9.6.10/firebase-auth.js" crossorigin>
+
+        <!-- Truly non-blocking Inter font load (never delays first paint) -->
+        <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" media="print" onload="this.media='all'">
+        <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"></noscript>
         
         <!-- --- UPDATED: Home Screen Icon & Permanent Standalone Manifest --- -->
         <link id="apple-touch-icon" rel="apple-touch-icon" sizes="180x180" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MTIgNTEyIiBzdHlsZT0iYmFja2dyb3VuZC1jb2xvcjogIzI1NjNlYjsgYm9yZGVyLXJhZGl1czDogMjUlOyI+PHJlY3Qgd2lkdGg9IjUxMiIgaGVpZ2h0PSI1MTIiIGZpbGw9IiMyNTYzZWIiLz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg1NiwgNTYpIHNjYWxlKDE2LjY2KSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCI+PHBvbHlnb24gcG9pbnRzPSIxMiAyIDIgNyAxMiAxMiAyMiA3IDEyIDIiLz48cG9seWxpbmUgcG9pbnRzPSIyIDE3IDEyIDIyIDIyIDE3Ii8+PHBvbHlsaW5lIHBvaW50cz0iMiAxMiAxMiAxNyAyMiAxMiIvPjwvZz48L3N2Zz4=">
@@ -121,10 +191,11 @@
         
         <!-- External Libraries -->
         <script src="https://cdn.tailwindcss.com"></script>
-        <!-- UPDATED: React 18 Production Build for faster mobile & form performance -->
-        <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
-        <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
-        <script src="https://unpkg.com/@babel/standalone@7.24.7/babel.min.js"></script>
+        <!-- Phase 2: Pinned Cloudflare cdnjs Production Builds (0 redirects, 1-year immutable edge cache) -->
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js" crossorigin="anonymous"></script>
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js" crossorigin="anonymous"></script>
+        <!-- Phase 3: @babel/standalone (~2.7 MB) is now lazy-loaded ONLY on first boot or after code updates -->
+        <script>window.__JLW_PERF__ && window.__JLW_PERF__.mark('headScriptsDone');</script>
         <!-- Phase B4: SheetJS (xlsx, ~900 KB) is now lazy-loaded on demand via ensureXlsx() -->
         <!-- Phase B3: html2canvas (~200 KB) is now lazy-loaded on demand via ensureHtml2Canvas() -->
         
@@ -236,12 +307,13 @@
                     </svg>
                 </div>
                 <div class="boot-title">JLW <span style="color: #60a5fa;">Manager</span></div>
-                <div class="boot-subtitle">Starting up...</div>
+                <div id="boot-splash-subtitle" class="boot-subtitle">Starting up...</div>
                 <div class="boot-spinner"></div>
             </div>
         </div>
     
         <script type="module">
+            window.__JLW_PERF__ && window.__JLW_PERF__.mark('firebaseModuleStart');
             // Firebase v9 Modular Imports
             // --- UPDATED: Added getApp and getApps imports ---
             import { initializeApp, deleteApp, getApp, getApps } from "https://www.gstatic.com/firebasejs/9.6.10/firebase-app.js";
@@ -286,9 +358,14 @@
                 initializeApp, deleteApp, getApp, getApps,
                 getAuth, getFirestore 
             };
+            window.__JLW_PERF__ && window.__JLW_PERF__.mark('firebaseReady');
+            if (typeof window.__JLW_RESOLVE_FIREBASE__ === 'function') {
+                window.__JLW_RESOLVE_FIREBASE__(window.Firebase);
+            }
         </script>
-        
-        <script type="text/babel">
+        <!-- Phase 3: Bootloader-managed JSX source (prevents automatic Babel download on cached repeat launches) -->
+        <script type="application/x-jlw-jsx" id="jlw-app-source">
+            window.__JLW_PERF__ && window.__JLW_PERF__.mark('babelExecStart');
             const { useState, useEffect, useMemo, useCallback, createContext, useContext, useRef } = React;
             
             // =================================================================================
@@ -843,70 +920,84 @@
     
                 useEffect(() => {
                     let isActiveEffect = true;
-                    const { onAuthStateChanged, signOut, doc, getDoc } = window.Firebase;
-                    const unsubscribe = onAuthStateChanged(window.auth, async (firebaseUser) => {
-                        if (!isActiveEffect) return;
-                        if (firebaseUser) {
-                            // Phase C: 0ms instant hydration from cached profile if available for this UID
-                            const cachedProfile = readCachedAuthProfile(firebaseUser.uid);
-                            const hydratedFromCache = !!(cachedProfile && cachedProfile.status !== 'Inactive');
-                            if (hydratedFromCache) {
-                                setUser(firebaseUser);
-                                setUserData(cachedProfile);
-                                setIsLoading(false);
-                            }
+                    let unsubscribe = null;
 
-                            // Silent background verification against Firestore (enforces Inactive/deleted security)
-                            const userDocRef = doc(window.db, "employees", firebaseUser.uid);
-                            try {
-                                const userDocSnap = await getDoc(userDocRef);
-                                if (!isActiveEffect) return;
-                                if (userDocSnap.exists()) {
-                                    const userDataFromDb = userDocSnap.data();
-                                    if (userDataFromDb.status === 'Inactive') {
+                    const initAuth = async () => {
+                        if (!window.Firebase && window.__JLW_FIREBASE_READY__) {
+                            await window.__JLW_FIREBASE_READY__;
+                        }
+                        if (!isActiveEffect || !window.Firebase || !window.auth) return;
+
+                        const { onAuthStateChanged, signOut, doc, getDoc } = window.Firebase;
+                        unsubscribe = onAuthStateChanged(window.auth, async (firebaseUser) => {
+                            if (!isActiveEffect) return;
+                            if (firebaseUser) {
+                                // Phase C: 0ms instant hydration from cached profile if available for this UID
+                                const cachedProfile = readCachedAuthProfile(firebaseUser.uid);
+                                const hydratedFromCache = !!(cachedProfile && cachedProfile.status !== 'Inactive');
+                                if (hydratedFromCache) {
+                                    window.__JLW_PERF__ && window.__JLW_PERF__.mark('authCacheHydrated');
+                                    setUser(firebaseUser);
+                                    setUserData(cachedProfile);
+                                    setIsLoading(false);
+                                }
+
+                                // Silent background verification against Firestore (enforces Inactive/deleted security)
+                                const userDocRef = doc(window.db, "employees", firebaseUser.uid);
+                                try {
+                                    const userDocSnap = await getDoc(userDocRef);
+                                    if (!isActiveEffect) return;
+                                    if (userDocSnap.exists()) {
+                                        const userDataFromDb = userDocSnap.data();
+                                        if (userDataFromDb.status === 'Inactive') {
+                                            clearCachedAuthProfile();
+                                            clearAllBootCaches();
+                                            showNotification("Account is Inactive. Please contact admin.", "error");
+                                            await signOut(window.auth);
+                                        } else {
+                                            const freshProfile = { uid: firebaseUser.uid, ...userDataFromDb };
+                                            writeCachedAuthProfile(firebaseUser.uid, freshProfile);
+                                            setUser(firebaseUser);
+                                            setUserData(prev => {
+                                                if (prev && JSON.stringify(prev) === JSON.stringify(freshProfile)) {
+                                                    return prev;
+                                                }
+                                                return freshProfile;
+                                            });
+                                        }
+                                    } else {
                                         clearCachedAuthProfile();
                                         clearAllBootCaches();
-                                        showNotification("Account is Inactive. Please contact admin.", "error");
+                                        showNotification("Access denied. User profile not found.", "error");
                                         await signOut(window.auth);
-                                    } else {
-                                        const freshProfile = { uid: firebaseUser.uid, ...userDataFromDb };
-                                        writeCachedAuthProfile(firebaseUser.uid, freshProfile);
-                                        setUser(firebaseUser);
-                                        setUserData(prev => {
-                                            if (prev && JSON.stringify(prev) === JSON.stringify(freshProfile)) {
-                                                return prev;
-                                            }
-                                            return freshProfile;
-                                        });
                                     }
-                                } else {
-                                    clearCachedAuthProfile();
-                                    clearAllBootCaches();
-                                    showNotification("Access denied. User profile not found.", "error");
-                                    await signOut(window.auth);
+                                } catch (error) {
+                                    if (!isActiveEffect) return;
+                                    console.error("Auth state change error:", error);
+                                    // Keep offline-cached users signed in; only sign out if no cached profile exists
+                                    if (!hydratedFromCache) {
+                                        showNotification("Error fetching user profile.", "error");
+                                        await signOut(window.auth);
+                                    }
+                                } finally {
+                                    window.__JLW_PERF__ && window.__JLW_PERF__.mark('authResolved');
+                                    if (isActiveEffect) setIsLoading(false);
                                 }
-                            } catch (error) {
-                                if (!isActiveEffect) return;
-                                console.error("Auth state change error:", error);
-                                // Keep offline-cached users signed in; only sign out if no cached profile exists
-                                if (!hydratedFromCache) {
-                                    showNotification("Error fetching user profile.", "error");
-                                    await signOut(window.auth);
-                                }
-                            } finally {
-                                if (isActiveEffect) setIsLoading(false);
+                            } else {
+                                window.__JLW_PERF__ && window.__JLW_PERF__.mark('authResolved');
+                                clearCachedAuthProfile();
+                                clearAllBootCaches();
+                                setUser(null);
+                                setUserData(null);
+                                setIsLoading(false);
                             }
-                        } else {
-                            clearCachedAuthProfile();
-                            clearAllBootCaches();
-                            setUser(null);
-                            setUserData(null);
-                            setIsLoading(false);
-                        }
-                    });
+                        });
+                    };
+
+                    initAuth();
                     return () => {
                         isActiveEffect = false;
-                        unsubscribe();
+                        if (typeof unsubscribe === 'function') unsubscribe();
                     };
                 }, [showNotification]);
 
@@ -1059,6 +1150,7 @@
                 // --- NEW: Query Definitions to Prevent Database Read Bloat ---
                 // Fetches data from Jan 1st of the previous year to drastically limit read volume on scaling
                 // Phase 3A: Stable 60-day cutoff for tiered hot/archive cashDrops loading
+                const hasAuthenticatedUser = Boolean(user);
                 const { hotCashDropsCutoffMs, tsHotCashDropsCutoff, tsTwoYearsAgo, strTwoYearsAgo } = useMemo(() => {
                     const now = new Date();
                     const twoYrs = new Date(now.getFullYear() - 1, 0, 1);
@@ -1070,8 +1162,7 @@
                         tsTwoYearsAgo: window.Firebase?.Timestamp ? window.Firebase.Timestamp.fromDate(twoYrs) : null,
                         strTwoYearsAgo: twoYrs.toISOString().split('T')[0]
                     };
-                }, []);
-
+                }, [hasAuthenticatedUser]);
                 const financialDateQuery = tsTwoYearsAgo ? [{ type: 'where', field: 'date', op: '>=', val: tsTwoYearsAgo }] : [];
                 // Phase 3D: Narrow live cashDrops listener to 60-day hot window; older records load on-demand via ensureHistoricalCashDrops
                 const hotCashDropsQuery = tsHotCashDropsCutoff ? [{ type: 'where', field: 'createdAt', op: '>=', val: tsHotCashDropsCutoff }] : [];
@@ -17339,6 +17430,223 @@
             // =================================================================================
             // #region 5. MAIN APP & AUTHENTICATION
             // =================================================================================
+            // Phase 1: Discreet 5-tap trigger hook & Boot/iOS PWA Diagnostics Inspector
+            const useSecretTapTrigger = (onTrigger, requiredTaps = 5, windowMs = 2000) => {
+                const countRef = useRef(0);
+                const timerRef = useRef(null);
+
+                useEffect(() => {
+                    return () => {
+                        if (timerRef.current) clearTimeout(timerRef.current);
+                    };
+                }, []);
+
+                return useCallback(() => {
+                    countRef.current += 1;
+                    if (timerRef.current) clearTimeout(timerRef.current);
+                    if (countRef.current >= requiredTaps) {
+                        countRef.current = 0;
+                        onTrigger();
+                        return;
+                    }
+                    timerRef.current = setTimeout(() => {
+                        countRef.current = 0;
+                    }, windowMs);
+                }, [onTrigger, requiredTaps, windowMs]);
+            };
+
+            const BootDiagnosticsModal = ({ onClose }) => {
+                const { showNotification } = useNotification();
+
+                const report = useMemo(() => {
+                    const perf = window.__JLW_PERF__;
+                    const marks = perf ? { ...perf.marks } : {};
+                    const nav = perf ? perf.getNavigationInfo() : {};
+                    const resources = perf ? perf.getResources() : [];
+
+                    const diff = (endKey, startKey) => {
+                        if (marks[endKey] === undefined || marks[startKey] === undefined) return null;
+                        return Math.max(0, marks[endKey] - marks[startKey]);
+                    };
+
+                    const manifestLink = document.querySelector('link[rel="manifest"]');
+                    const manifestHref = manifestLink ? (manifestLink.getAttribute('href') || '') : '';
+                    let manifestStatus = 'missing';
+                    let manifestDetail = 'No <link rel="manifest"> found';
+                    if (manifestHref.startsWith('data:')) {
+                        manifestStatus = 'fail';
+                        manifestDetail = 'data: URI (opaque origin — iOS rejects standalone scope)';
+                    } else if (manifestHref.startsWith('blob:')) {
+                        manifestStatus = 'fail';
+                        manifestDetail = 'blob: URI (expires when Safari closes)';
+                    } else if (manifestHref) {
+                        manifestStatus = 'ok';
+                        manifestDetail = manifestHref;
+                    }
+
+                    const appleIconLink = document.querySelector('link[rel="apple-touch-icon"]');
+                    const appleIconHref = appleIconLink ? (appleIconLink.getAttribute('href') || '') : '';
+                    const appleIconType = appleIconHref.startsWith('data:image/png') || /\.png(\?|$)/i.test(appleIconHref)
+                        ? 'PNG (OK)'
+                        : appleIconHref.startsWith('data:image/svg')
+                            ? 'SVG (iOS ignores SVG)'
+                            : (appleIconHref ? 'Custom URL' : 'Missing');
+
+                    const getDisplayMode = () => {
+                        try {
+                            if (window.navigator.standalone === true) return 'standalone (iOS)';
+                            if (window.matchMedia('(display-mode: standalone)').matches) return 'standalone';
+                            if (window.matchMedia('(display-mode: fullscreen)').matches) return 'fullscreen';
+                            if (window.matchMedia('(display-mode: minimal-ui)').matches) return 'minimal-ui';
+                        } catch (e) {}
+                        return 'browser';
+                    };
+
+                    const displayMode = getDisplayMode();
+                    const isStandalone = displayMode.startsWith('standalone') || displayMode === 'fullscreen';
+                    let inIframe = false;
+                    try { inIframe = window.self !== window.top; } catch (e) { inIframe = true; }
+
+                    const swStatus = ('serviceWorker' in navigator)
+                        ? (navigator.serviceWorker.controller ? 'Active' : 'Not Registered')
+                        : 'Unsupported';
+
+                    const bootMode = (perf && perf.bootMode) || 'unknown';
+                    const bootModeLabel = bootMode === 'cache-hit'
+                        ? 'Zero-Babel Cache Hit'
+                        : bootMode === 'babel-compile'
+                            ? 'Fresh Babel Compile (Cached for next boot)'
+                            : 'Standard';
+
+                    const steps = [
+                        { label: 'HTML TTFB', ms: nav.ttfb, hint: 'Server / Cloudflare response' },
+                        { label: 'Head CDNs (Tailwind / React)', ms: diff('headScriptsDone', 'headStart'), hint: 'Synchronous <head> scripts (Babel removed)' },
+                        { label: 'JSX Bootloader', ms: diff('babelExecStart', 'headScriptsDone'), hint: bootModeLabel },
+                        { label: 'Firebase SDK Load', ms: diff('firebaseReady', 'firebaseModuleStart'), hint: 'ES module download & init' },
+                        { label: 'React First Paint', ms: marks.firstPaint ?? null, hint: 'Total time from headStart' },
+                        { label: 'Auth Cache Hydrated', ms: marks.authCacheHydrated ?? null, hint: '0ms localStorage profile' },
+                        { label: 'Auth Resolved', ms: marks.authResolved ?? null, hint: 'Firebase session ready' }
+                    ];
+
+                    return {
+                        marks,
+                        nav,
+                        steps,
+                        resources,
+                        bootMode,
+                        bootModeLabel,
+                        pwa: {
+                            url: window.location.href,
+                            pathname: window.location.pathname,
+                            displayMode,
+                            isStandalone,
+                            navigatorStandalone: window.navigator.standalone === true,
+                            inIframe,
+                            redirectCount: nav.redirectCount || 0,
+                            manifestStatus,
+                            manifestDetail,
+                            appleIconType,
+                            swStatus,
+                            viewport: `${window.innerWidth}x${window.innerHeight} (dpr ${window.devicePixelRatio || 1})`,
+                            userAgent: navigator.userAgent
+                        }
+                    };
+                }, []);
+
+                const getMsColor = (ms) => {
+                    if (ms === null || ms === undefined) return 'text-slate-500';
+                    if (ms < 500) return 'text-emerald-400';
+                    if (ms < 2000) return 'text-amber-400';
+                    return 'text-red-400';
+                };
+
+                const handleCopyReport = () => {
+                    const summary = {
+                        capturedAt: new Date().toISOString(),
+                        bootMode: report.bootMode,
+                        bootMs: report.steps.reduce((acc, s) => { acc[s.label] = s.ms; return acc; }, {}),
+                        rawMarks: report.marks,
+                        navigation: report.nav,
+                        pwa: report.pwa,
+                        slowestResources: report.resources.slice(0, 8).map(r => ({
+                            name: r.name,
+                            ms: r.duration,
+                            cached: r.cached
+                        }))
+                    };
+                    const text = JSON.stringify(summary, null, 2);
+                    const ta = document.createElement('textarea');
+                    ta.value = text;
+                    ta.style.position = 'fixed';
+                    ta.style.opacity = '0';
+                    document.body.appendChild(ta);
+                    ta.focus();
+                    ta.select();
+                    try {
+                        document.execCommand('copy');
+                        showNotification('Diagnostics report copied to clipboard.', 'success');
+                    } catch (e) {
+                        showNotification('Unable to copy report automatically.', 'error');
+                    }
+                    document.body.removeChild(ta);
+                };
+
+                const handleClearJsxCache = async () => {
+                    try {
+                        if (typeof window.__JLW_CLEAR_JSX_CACHE__ === 'function') {
+                            await window.__JLW_CLEAR_JSX_CACHE__();
+                            showNotification('Compiled JS cache cleared. Reload to recompile.', 'success');
+                        }
+                    } catch (e) {
+                        showNotification('Unable to clear JS cache.', 'error');
+                    }
+                };
+
+                return (
+                    <Modal title="Boot Profiler & iOS PWA Diagnostics" onClose={onClose} size="2xl">
+                        <div className="space-y-5 text-sm">
+                            {/* Section 1: Boot Waterfall */}
+                            <div className="bg-slate-900/60 border border-slate-700 rounded-xl p-4">
+                                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                                    <h4 className="font-bold text-slate-100 uppercase text-xs tracking-wider">Boot Waterfall (ms)</h4>
+                                    <div className="flex items-center gap-2">
+                                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${report.bootMode === 'cache-hit' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'}`}>
+                                            {report.bootMode === 'cache-hit' ? 'Cache Hit' : 'Compiled'}
+                                        </span>
+                                        <span className="text-[11px] font-mono text-slate-400">
+                                            Nav: {report.nav.navType || 'unknown'}
+                                        </span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Section 3: Slowest CDN / SDK Resources */}
+                            {report.resources.length > 0 && (
+                                <div className="bg-slate-900/60 border border-slate-700 rounded-xl p-4">
+                                    <h4 className="font-bold text-slate-100 uppercase text-xs tracking-wider mb-3">
+                                        Slowest External Assets ({report.resources.length})
+                                    </h4>
+                                    <div className="space-y-1.5 max-h-44 overflow-y-auto pr-1">
+                                        {report.resources.slice(0, 10).map((r, idx) => (
+                                            <div key={idx} className="flex items-center justify-between gap-2 text-xs py-1 border-b border-slate-800/70 last:border-0">
+                                                <span className="font-mono text-slate-300 truncate" title={r.fullUrl}>{r.name}</span>
+                                                <span className={`font-mono font-bold shrink-0 ${getMsColor(r.duration)}`}>
+                                                    {r.duration} ms{r.cached ? ' (cache)' : ''}
+                                                </span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+                            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-700">
+                                <Button variant="secondary" onClick={handleClearJsxCache} icon="RefreshCcw">Clear Boot Cache</Button>
+                                <Button variant="secondary" onClick={handleCopyReport} icon="Copy">Copy Report</Button>
+                                <Button onClick={onClose}>Close</Button>
+                            </div>
+                        </div>
+                    </Modal>
+                );
+            };
              // --- REMOVED SignUpPage ---
     
             const LoginPage = () => {
@@ -17348,6 +17656,8 @@
                 const [password, setPassword] = useState('');
                 const [isLoading, setIsLoading] = useState(false);
                 const [showPassword, setShowPassword] = useState(false);
+                const [showDiagnostics, setShowDiagnostics] = useState(false);
+                const handleSecretLogoTap = useSecretTapTrigger(() => setShowDiagnostics(true));
                 // Phase A: Default "Remember me" to true in standalone Home Screen PWA mode
                 const [rememberMe, setRememberMe] = useState(() => {
                     try {
@@ -17394,7 +17704,7 @@
                                 
                                 <div className="relative z-10">
                                     {/* --- UPDATED: Logo & Text Side-by-Side --- */}
-                                    <div className="flex items-center gap-4 mb-6">
+                                    <div className="flex items-center gap-4 mb-6 cursor-pointer select-none" onClick={handleSecretLogoTap}>
                                         <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg shadow-blue-500/20 border border-white/10 shrink-0">
                                             <Icon name="AppLogo" size={28} className="text-white" />
                                         </div>
@@ -17436,7 +17746,7 @@
                             <div className="flex flex-col justify-center p-8 md:p-12 relative bg-slate-900/20">
                                  <div className="md:hidden mb-8 text-center">
                                     {/* --- UPDATED: Logo Mobile --- */}
-                                    <div className="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg mb-4">
+                                    <div onClick={handleSecretLogoTap} className="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center shadow-lg mb-4 cursor-pointer select-none">
                                         <Icon name="AppLogo" size={36} className="text-white" />
                                     </div>
                                     {/* ---------------------------- */}
@@ -17514,6 +17824,7 @@
                                 </form>
                             </div>
                         </div>
+                        {showDiagnostics && <BootDiagnosticsModal onClose={() => setShowDiagnostics(false)} />}
                     </div>
                 );
             };
@@ -17521,7 +17832,9 @@
             const AppLayout = () => {
                 const { userData } = useAuth();
                 const { showNotification } = useNotification();
-                
+                const [showDiagnostics, setShowDiagnostics] = useState(false);
+                const handleSecretLogoTap = useSecretTapTrigger(() => setShowDiagnostics(true));
+
                 const greeting = useMemo(() => {
                     try {
                         const hour = parseInt(new Intl.DateTimeFormat('en-GB', { 
@@ -17586,7 +17899,10 @@
                                     {/* --- UPDATED HEADER LOGO & TITLE --- */}
                                     <div 
                                         className="flex items-center gap-3 cursor-pointer hover:opacity-80 transition-opacity"
-                                        onClick={() => setActivePage('home')}
+                                        onClick={() => {
+                                            setActivePage('home');
+                                            handleSecretLogoTap();
+                                        }}
                                         title="Go to Home"
                                     >
                                         <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-700 flex items-center justify-center shadow-lg shadow-blue-500/20 border border-white/10 shrink-0">
@@ -17621,6 +17937,7 @@
                                 </div>
                             </main>
                         </div>
+                        {showDiagnostics && <BootDiagnosticsModal onClose={() => setShowDiagnostics(false)} />}
                     </div>
                 );
             };
@@ -17672,7 +17989,8 @@
             // --- UPDATED: React 18 createRoot API ---
             const rootElement = document.getElementById('root');
             const root = ReactDOM.createRoot(rootElement);
-    
+
+            window.__JLW_PERF__ && window.__JLW_PERF__.mark('reactRenderCalled');
             root.render(
                 <NotificationProvider>
                     <AuthProvider>
@@ -17682,6 +18000,9 @@
                     </AuthProvider>
                 </NotificationProvider>
             );
+            requestAnimationFrame(() => {
+                window.__JLW_PERF__ && window.__JLW_PERF__.mark('firstPaint');
+            });
             // #endregion
         </script>
         
@@ -17696,6 +18017,233 @@
                 "appId": "1:873891130920:web:b6b8f0432943c33a930f1d",
                 "measurementId": "G-LVLMJ8ZY0B"
             }
+        </script>
+
+        <!-- Phase 3: Zero-Babel IndexedDB Compiled-JS Bootloader -->
+        <script>
+            (function() {
+                var DB_NAME = 'jlw_jsx_cache_db';
+                var STORE_NAME = 'bundles';
+                var RECORD_KEY = 'app_bundle_v1';
+                var CACHE_SCHEMA = 'react18_jsx_only_v1';
+                var BABEL_PRIMARY_URL = 'https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.26.5/babel.min.js';
+                var BABEL_FALLBACK_URL = 'https://unpkg.com/@babel/standalone@7.24.7/babel.min.js';
+
+                function setSplashStatus(text) {
+                    var el = document.getElementById('boot-splash-subtitle');
+                    if (el) el.textContent = text;
+                }
+
+                // Fast dual 32-bit FNV/Murmur hash (~1ms for 150 KB) — any 1-char code change invalidates cache
+                function hashSource(str) {
+                    var h1 = 0x811c9dc5;
+                    var h2 = 0x9e3779b9;
+                    for (var i = 0; i < str.length; i++) {
+                        var c = str.charCodeAt(i);
+                        h1 ^= c;
+                        h1 = Math.imul(h1, 0x01000193);
+                        h2 ^= (c + i);
+                        h2 = Math.imul(h2, 0x85ebca6b);
+                    }
+                    return CACHE_SCHEMA + '_' + str.length + '_' + (h1 >>> 0).toString(16) + '_' + (h2 >>> 0).toString(16);
+                }
+
+                function openCacheDB() {
+                    return new Promise(function(resolve, reject) {
+                        if (!window.indexedDB) return reject(new Error('IndexedDB unavailable'));
+                        var settled = false;
+                        var timer = setTimeout(function() {
+                            if (!settled) { settled = true; reject(new Error('IndexedDB open timeout')); }
+                        }, 1200);
+                        try {
+                            var req = window.indexedDB.open(DB_NAME, 1);
+                            req.onupgradeneeded = function(e) {
+                                var db = e.target.result;
+                                if (!db.objectStoreNames.contains(STORE_NAME)) {
+                                    db.createObjectStore(STORE_NAME);
+                                }
+                            };
+                            req.onsuccess = function(e) {
+                                if (!settled) { settled = true; clearTimeout(timer); resolve(e.target.result); }
+                            };
+                            req.onerror = function() {
+                                if (!settled) { settled = true; clearTimeout(timer); reject(req.error || new Error('IDB open error')); }
+                            };
+                            req.onblocked = function() {
+                                if (!settled) { settled = true; clearTimeout(timer); reject(new Error('IDB blocked')); }
+                            };
+                        } catch (err) {
+                            if (!settled) { settled = true; clearTimeout(timer); reject(err); }
+                        }
+                    });
+                }
+
+                function readCachedBundle(expectedHash) {
+                    return openCacheDB().then(function(db) {
+                        return new Promise(function(resolve) {
+                            var done = false;
+                            var finish = function(val) {
+                                if (!done) {
+                                    done = true;
+                                    try { db.close(); } catch (e) {}
+                                    resolve(val);
+                                }
+                            };
+                            setTimeout(function() { finish(null); }, 1000);
+                            try {
+                                var tx = db.transaction(STORE_NAME, 'readonly');
+                                var req = tx.objectStore(STORE_NAME).get(RECORD_KEY);
+                                req.onsuccess = function() {
+                                    var rec = req.result;
+                                    if (rec && rec.hash === expectedHash && typeof rec.code === 'string' && rec.code.length > 0) {
+                                        finish(rec.code);
+                                    } else {
+                                        finish(null);
+                                    }
+                                };
+                                req.onerror = function() { finish(null); };
+                            } catch (e) {
+                                finish(null);
+                            }
+                        });
+                    }).catch(function() { return null; });
+                }
+
+                function writeCachedBundle(hash, code) {
+                    return openCacheDB().then(function(db) {
+                        return new Promise(function(resolve) {
+                            try {
+                                var tx = db.transaction(STORE_NAME, 'readwrite');
+                                tx.objectStore(STORE_NAME).put({ hash: hash, code: code, savedAt: Date.now() }, RECORD_KEY);
+                                tx.oncomplete = function() { try { db.close(); } catch (e) {} resolve(true); };
+                                tx.onerror = function() { try { db.close(); } catch (e) {} resolve(false); };
+                            } catch (e) {
+                                try { db.close(); } catch (err) {}
+                                resolve(false);
+                            }
+                        });
+                    }).catch(function() { return false; });
+                }
+
+                function clearCachedBundle() {
+                    return openCacheDB().then(function(db) {
+                        return new Promise(function(resolve) {
+                            try {
+                                var tx = db.transaction(STORE_NAME, 'readwrite');
+                                tx.objectStore(STORE_NAME).delete(RECORD_KEY);
+                                tx.oncomplete = function() { try { db.close(); } catch (e) {} resolve(true); };
+                                tx.onerror = function() { try { db.close(); } catch (e) {} resolve(false); };
+                            } catch (e) {
+                                try { db.close(); } catch (err) {}
+                                resolve(false);
+                            }
+                        });
+                    }).catch(function() { return false; });
+                }
+
+                // Expose reset helper for Diagnostics modal
+                window.__JLW_CLEAR_JSX_CACHE__ = clearCachedBundle;
+
+                function loadScript(src) {
+                    return new Promise(function(resolve, reject) {
+                        var s = document.createElement('script');
+                        s.src = src;
+                        s.crossOrigin = 'anonymous';
+                        s.async = true;
+                        s.onload = function() { resolve(); };
+                        s.onerror = function() { reject(new Error('Failed to load ' + src)); };
+                        document.head.appendChild(s);
+                    });
+                }
+
+                function ensureBabel() {
+                    if (window.Babel && typeof window.Babel.transform === 'function') {
+                        return Promise.resolve(window.Babel);
+                    }
+                    return loadScript(BABEL_PRIMARY_URL)
+                        .catch(function() { return loadScript(BABEL_FALLBACK_URL); })
+                        .then(function() {
+                            if (!window.Babel || typeof window.Babel.transform !== 'function') {
+                                throw new Error('Babel compiler failed to initialize.');
+                            }
+                            return window.Babel;
+                        });
+                }
+
+                function executeCompiledBundle(code) {
+                    window.__JLW_APP_BOOTED__ = false;
+                    var s = document.createElement('script');
+                    s.type = 'text/javascript';
+                    s.text = '(function(){\n' + code + '\nwindow.__JLW_APP_BOOTED__ = true;\n})();\n//# sourceURL=jlw-app-compiled.js';
+                    document.body.appendChild(s);
+                    return window.__JLW_APP_BOOTED__ === true;
+                }
+
+                function compileAndBoot(sourceCode, hash) {
+                    if (window.__JLW_PERF__) window.__JLW_PERF__.bootMode = 'babel-compile';
+                    setSplashStatus('Optimizing app (first load)...');
+                    return ensureBabel().then(function(Babel) {
+                        window.__JLW_PERF__ && window.__JLW_PERF__.mark('babelDownloadDone');
+                        setSplashStatus('Preparing interface...');
+                        // Compile JSX only (native ES2020+ runs directly in modern Safari/Chrome — ~3-4x faster than es2015)
+                        var result = Babel.transform(sourceCode, {
+                            presets: ['react'],
+                            comments: false,
+                            compact: true
+                        });
+                        var compiled = result && result.code ? result.code : '';
+                        if (!compiled) throw new Error('Empty Babel transform output.');
+                        window.__JLW_PERF__ && window.__JLW_PERF__.mark('compileDone');
+                        var ok = executeCompiledBundle(compiled);
+                        if (!ok) throw new Error('Compiled app failed to execute.');
+                        // Persist compiled JS in background so next launch skips Babel completely
+                        writeCachedBundle(hash, compiled);
+                    });
+                }
+
+                function boot() {
+                    var sourceEl = document.getElementById('jlw-app-source');
+                    if (!sourceEl) {
+                        setSplashStatus('App source missing. Please reload.');
+                        return;
+                    }
+                    if (!window.React || !window.ReactDOM) {
+                        setSplashStatus('Core libraries failed to load. Please refresh.');
+                        return;
+                    }
+
+                    var sourceCode = sourceEl.textContent || '';
+                    var hash = hashSource(sourceCode);
+
+                    readCachedBundle(hash).then(function(cachedCode) {
+                        window.__JLW_PERF__ && window.__JLW_PERF__.mark('cacheLookupDone');
+                        if (cachedCode) {
+                            if (window.__JLW_PERF__) window.__JLW_PERF__.bootMode = 'cache-hit';
+                            var ok = false;
+                            try {
+                                ok = executeCompiledBundle(cachedCode);
+                            } catch (e) {
+                                console.warn('Cached bundle execution error, recompiling:', e);
+                                ok = false;
+                            }
+                            if (ok) {
+                                window.__JLW_PERF__ && window.__JLW_PERF__.mark('compileDone');
+                                return;
+                            }
+                            // Self-heal if cached bundle ever becomes corrupted
+                            return clearCachedBundle().then(function() {
+                                return compileAndBoot(sourceCode, hash);
+                            });
+                        }
+                        return compileAndBoot(sourceCode, hash);
+                    }).catch(function(err) {
+                        console.error('Bootloader error:', err);
+                        setSplashStatus('Startup error. Please pull to refresh.');
+                    });
+                }
+
+                boot();
+            })();
         </script>
     
     </body>
