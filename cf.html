@@ -74,13 +74,13 @@
             })();
         </script>
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-        <title>CasFlow Mananger</title> 
-        <!-- PWA Meta Tags (iOS & Android Fullscreen Standalone) -->
+        <title>CashFlow Manager</title> 
+        <!-- Phase 4: True Same-Origin PWA Meta Tags (iOS & Android Fullscreen Standalone) -->
         <meta name="theme-color" content="#0f172a">
         <meta name="mobile-web-app-capable" content="yes">
         <meta name="apple-mobile-web-app-capable" content="yes">
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-        <meta name="apple-mobile-web-app-title" content="CashFlow Manager">
+        <meta name="apple-mobile-web-app-title" content="CashFlow">
 
         <!-- Phase 2: Early Preconnect Hints, Firebase Module Preloads & Non-Blocking Google Font -->
         <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
@@ -101,90 +101,77 @@
         <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" media="print" onload="this.media='all'">
         <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"></noscript>
         
-        <!-- --- UPDATED: Home Screen Icon & Permanent Standalone Manifest --- -->
-        <link id="apple-touch-icon" rel="apple-touch-icon" sizes="180x180" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MTIgNTEyIiBzdHlsZT0iYmFja2dyb3VuZC1jb2xvcjogIzI1NjNlYjsgYm9yZGVyLXJhZGl1czDogMjUlOyI+PHJlY3Qgd2lkdGg9IjUxMiIgaGVpZ2h0PSI1MTIiIGZpbGw9IiMyNTYzZWIiLz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg1NiwgNTYpIHNjYWxlKDE2LjY2KSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCI+PHBvbHlnb24gcG9pbnRzPSIxMiAyIDIgNyAxMiAxMiAyMiA3IDEyIDIiLz48cG9seWxpbmUgcG9pbnRzPSIyIDE3IDEyIDIyIDIyIDE3Ii8+PHBvbHlsaW5lIHBvaW50cz0iMiAxMiAxMiAxNyAyMiAxMiIvPjwvZz48L3N2Zz4=">
-        <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MTIgNTEyIiBzdHlsZT0iYmFja2dyb3VuZC1jb2xvcjogIzI1NjNlYjsgYm9yZGVyLXJhZGl1czDogMjUlOyI+PHJlY3Qgd2lkdGg9IjUxMiIgaGVpZ2h0PSI1MTIiIGZpbGw9IiMyNTYzZWIiLz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg1NiwgNTYpIHNjYWxlKDE2LjY2KSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCI+PHBvbHlnb24gcG9pbnRzPSIxMiAyIDIgNyAxMiAxMiAyMiA3IDEyIDIiLz48cG9seWxpbmUgcG9pbnRzPSIyIDE3IDEyIDIyIDIyIDE3Ii8+PHBvbHlsaW5lIHBvaW50cz0iMiAxMiAxMiAxNyAyMiAxMiIvPjwvZz48L3N2Zz4=">
+        <!-- Phase 4: Static Same-Origin Manifest & PNG Icons (Eliminates opaque data:/blob: origin rejection on iOS) -->
+        <link rel="manifest" href="/cf-manifest.webmanifest">
+        <link id="apple-touch-icon" rel="apple-touch-icon" sizes="180x180" href="/cf-icon-180.png">
+        <link id="app-favicon" rel="icon" type="image/png" sizes="180x180" href="/cf-icon-180.png">
         
-        <!-- Phase A: Permanent Data-URI Manifest (Replaces expiring blob: URL) & Native PNG Icon for iOS -->
+        <!-- Phase 4: Branded PNG Icon Generator (fallback if /cf-icon-180.png is not uploaded yet + 1-click export in Diagnostics) -->
         <script>
             (function() {
-                // 1. Render a crisp 180x180 PNG icon for iOS apple-touch-icon (iOS ignores SVG for Home Screen icons)
-                let pngIconUrl = '';
-                try {
-                    const canvas = document.createElement('canvas');
-                    canvas.width = 180;
-                    canvas.height = 180;
-                    const ctx = canvas.getContext('2d');
-                    if (ctx) {
-                        const grad = ctx.createLinearGradient(0, 0, 180, 180);
+                window.__JLW_GENERATE_ICON__ = function(size) {
+                    var dim = size || 180;
+                    try {
+                        var canvas = document.createElement('canvas');
+                        canvas.width = dim;
+                        canvas.height = dim;
+                        var ctx = canvas.getContext('2d');
+                        if (!ctx) return '';
+
+                        var grad = ctx.createLinearGradient(0, 0, dim, dim);
                         grad.addColorStop(0, '#3b82f6');
                         grad.addColorStop(1, '#4f46e5');
                         ctx.fillStyle = grad;
-                        ctx.fillRect(0, 0, 180, 180);
+                        ctx.fillRect(0, 0, dim, dim);
 
+                        var scale = dim / 180;
                         ctx.strokeStyle = '#ffffff';
-                        ctx.lineWidth = 10;
+                        ctx.lineWidth = 10 * scale;
                         ctx.lineCap = 'round';
                         ctx.lineJoin = 'round';
 
                         // Top diamond
                         ctx.beginPath();
-                        ctx.moveTo(90, 38);
-                        ctx.lineTo(142, 64);
-                        ctx.lineTo(90, 90);
-                        ctx.lineTo(38, 64);
+                        ctx.moveTo(90 * scale, 38 * scale);
+                        ctx.lineTo(142 * scale, 64 * scale);
+                        ctx.lineTo(90 * scale, 90 * scale);
+                        ctx.lineTo(38 * scale, 64 * scale);
                         ctx.closePath();
                         ctx.stroke();
 
                         // Middle chevron
                         ctx.beginPath();
-                        ctx.moveTo(38, 90);
-                        ctx.lineTo(90, 116);
-                        ctx.lineTo(142, 90);
+                        ctx.moveTo(38 * scale, 90 * scale);
+                        ctx.lineTo(90 * scale, 116 * scale);
+                        ctx.lineTo(142 * scale, 90 * scale);
                         ctx.stroke();
 
                         // Bottom chevron
                         ctx.beginPath();
-                        ctx.moveTo(38, 116);
-                        ctx.lineTo(90, 142);
-                        ctx.lineTo(142, 116);
+                        ctx.moveTo(38 * scale, 116 * scale);
+                        ctx.lineTo(90 * scale, 142 * scale);
+                        ctx.lineTo(142 * scale, 116 * scale);
                         ctx.stroke();
 
-                        pngIconUrl = canvas.toDataURL('image/png');
-                        const appleLink = document.getElementById('apple-touch-icon');
-                        if (appleLink && pngIconUrl) appleLink.href = pngIconUrl;
+                        return canvas.toDataURL('image/png');
+                    } catch (e) {
+                        return '';
                     }
-                } catch (e) {
-                    console.warn('PNG icon generation skipped:', e);
-                }
-
-                // 2. Permanent Data-URI Manifest scoped cleanly for jlwapp.us/cf
-                const currentPath = (window.location && window.location.pathname && window.location.pathname !== '/')
-                    ? window.location.pathname
-                    : '/cf';
-
-                const manifest = {
-                    id: currentPath,
-                    name: "CashFlow Manager",
-                    short_name: "CashFlow",
-                    start_url: currentPath,
-                    scope: "/",
-                    display: "standalone",
-                    background_color: "#0f172a",
-                    theme_color: "#0f172a",
-                    orientation: "portrait-primary",
-                    icons: pngIconUrl ? [{
-                        src: pngIconUrl,
-                        sizes: "180x180",
-                        type: "image/png",
-                        purpose: "any maskable"
-                    }] : []
                 };
 
-                const link = document.createElement('link');
-                link.rel = 'manifest';
-                link.href = 'data:application/manifest+json;charset=utf-8,' + encodeURIComponent(JSON.stringify(manifest));
-                document.head.appendChild(link);
+                // Keep static /cf-icon-180.png when hosted on GitHub/Cloudflare; automatically fall back to PNG data URI if missing
+                try {
+                    var probe = new Image();
+                    probe.onerror = function() {
+                        var fallbackPng = window.__JLW_GENERATE_ICON__(180);
+                        if (!fallbackPng) return;
+                        var appleLink = document.getElementById('apple-touch-icon');
+                        var favLink = document.getElementById('app-favicon');
+                        if (appleLink) appleLink.href = fallbackPng;
+                        if (favLink) favLink.href = fallbackPng;
+                    };
+                    probe.src = '/cf-icon-180.png';
+                } catch (e) {}
             })();
         </script>
         <!-- ---------------------------------------------------------------------- -->
@@ -201,21 +188,34 @@
         
         <!-- App Styles -->
         <style>
-            /* --- UPDATED: Lock Screen, Dynamic Viewport & iOS Safe Area --- */
-            html, body, #root {
+            /* --- Phase 4: True Native Fullscreen Viewport & iOS Safe Area --- */
+            html {
                 height: 100%;
-                height: 100dvh;
+                width: 100%;
                 background-color: #0f172a;
+                overscroll-behavior: none;
             }
             body { 
+                position: fixed;
+                inset: 0;
+                width: 100%;
+                height: 100%;
+                height: 100dvh;
+                margin: 0;
                 background-color: #0f172a; 
                 font-family: 'Inter', sans-serif;
                 overflow: hidden; /* Prevent body scroll */
                 overscroll-behavior: none; /* Prevent rubber-band bounce */
                 touch-action: pan-x pan-y;
-                -webkit-user-select: none; /* Optional: prevent text selection highlights on UI */
+                -webkit-user-select: none;
                 user-select: none;
                 -webkit-tap-highlight-color: transparent;
+            }
+            #root {
+                width: 100%;
+                height: 100%;
+                background-color: #0f172a;
+                overflow: hidden;
             }
             /* iOS Standalone Safe-Area Utilities */
             .safe-top {
@@ -223,6 +223,10 @@
             }
             .safe-bottom {
                 padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.75rem);
+            }
+            .safe-x {
+                padding-left: env(safe-area-inset-left, 0px);
+                padding-right: env(safe-area-inset-right, 0px);
             }
             /* Allow text selection in inputs */
             input, textarea { -webkit-user-select: text; user-select: text; }
@@ -17457,6 +17461,26 @@
 
             const BootDiagnosticsModal = ({ onClose }) => {
                 const { showNotification } = useNotification();
+                const [manifestCheck, setManifestCheck] = useState({
+                    state: 'checking',
+                    httpStatus: null,
+                    contentType: '',
+                    display: '',
+                    startUrl: '',
+                    scope: '',
+                    error: ''
+                });
+                const [swCheck, setSwCheck] = useState({
+                    state: 'checking',
+                    label: 'Checking...',
+                    version: '',
+                    totalCached: 0,
+                    caches: [],
+                    updateAvailable: Boolean(window.__JLW_SW__?.updateAvailable),
+                    reason: ''
+                });
+                const [isResettingSw, setIsResettingSw] = useState(false);
+                const [isCheckingSwUpdate, setIsCheckingSwUpdate] = useState(false);
 
                 const report = useMemo(() => {
                     const perf = window.__JLW_PERF__;
@@ -17487,7 +17511,7 @@
                     const appleIconLink = document.querySelector('link[rel="apple-touch-icon"]');
                     const appleIconHref = appleIconLink ? (appleIconLink.getAttribute('href') || '') : '';
                     const appleIconType = appleIconHref.startsWith('data:image/png') || /\.png(\?|$)/i.test(appleIconHref)
-                        ? 'PNG (OK)'
+                        ? (appleIconHref.startsWith('data:image/png') ? 'PNG Fallback (Upload /cf-icon-180.png)' : 'Static PNG (OK)')
                         : appleIconHref.startsWith('data:image/svg')
                             ? 'SVG (iOS ignores SVG)'
                             : (appleIconHref ? 'Custom URL' : 'Missing');
@@ -17543,6 +17567,7 @@
                             navigatorStandalone: window.navigator.standalone === true,
                             inIframe,
                             redirectCount: nav.redirectCount || 0,
+                            manifestHref,
                             manifestStatus,
                             manifestDetail,
                             appleIconType,
@@ -17553,11 +17578,229 @@
                     };
                 }, []);
 
+                // Phase 4: Live same-origin manifest verification against Cloudflare/GitHub
+                useEffect(() => {
+                    let active = true;
+                    const href = report.pwa.manifestHref;
+                    if (!href || href.startsWith('data:') || href.startsWith('blob:')) {
+                        setManifestCheck({
+                            state: 'fail',
+                            httpStatus: null,
+                            contentType: '',
+                            display: '',
+                            startUrl: '',
+                            scope: '',
+                            error: 'Manifest is not a same-origin URL.'
+                        });
+                        return;
+                    }
+                    fetch(href, { cache: 'no-store' })
+                        .then(async (res) => {
+                            const contentType = res.headers.get('content-type') || '';
+                            if (!res.ok) {
+                                throw new Error(`HTTP ${res.status} (${href} not uploaded yet)`);
+                            }
+                            const json = await res.json();
+                            if (!active) return;
+                            const isStandaloneManifest = json.display === 'standalone' || json.display === 'fullscreen';
+                            setManifestCheck({
+                                state: isStandaloneManifest ? 'ok' : 'warn',
+                                httpStatus: res.status,
+                                contentType,
+                                display: json.display || 'missing',
+                                startUrl: json.start_url || 'missing',
+                                scope: json.scope || 'missing',
+                                error: isStandaloneManifest ? '' : `display is "${json.display || 'missing'}"`
+                            });
+                        })
+                        .catch((err) => {
+                            if (!active) return;
+                            setManifestCheck({
+                                state: 'fail',
+                                httpStatus: null,
+                                contentType: '',
+                                display: '',
+                                startUrl: '',
+                                scope: '',
+                                error: err?.message || 'Failed to fetch manifest'
+                            });
+                        });
+                    return () => { active = false; };
+                }, [report.pwa.manifestHref]);
+
+                // Phase 5D: Live Service Worker & Cache Inspector
+                const inspectServiceWorker = useCallback(async () => {
+                    if (!('serviceWorker' in navigator)) {
+                        return {
+                            state: 'unsupported',
+                            label: 'Unsupported',
+                            version: '',
+                            totalCached: 0,
+                            caches: [],
+                            updateAvailable: false,
+                            reason: ''
+                        };
+                    }
+
+                    const swHelper = window.__JLW_SW__ || null;
+                    let reg = swHelper?.registration || null;
+                    if (!reg && swHelper?.status !== 'skipped') {
+                        try {
+                            reg = await navigator.serviceWorker.getRegistration('/') || await navigator.serviceWorker.getRegistration();
+                        } catch (e) {
+                            reg = null;
+                        }
+                    }
+
+                    let state = 'not-registered';
+                    let label = 'Not Registered';
+                    let reason = swHelper?.reason || '';
+
+                    if (swHelper?.status === 'skipped') {
+                        state = 'skipped';
+                        label = `Skipped (${reason || 'sandbox'})`;
+                    } else if (reg?.waiting || swHelper?.status === 'waiting') {
+                        state = 'waiting';
+                        label = 'Waiting (Update Ready)';
+                    } else if (reg?.installing || swHelper?.status === 'installing') {
+                        state = 'installing';
+                        label = 'Installing';
+                    } else if (navigator.serviceWorker.controller || reg?.active || swHelper?.status === 'active') {
+                        state = 'active';
+                        label = 'Active';
+                    } else if (swHelper?.status === 'unavailable') {
+                        state = 'unavailable';
+                        label = 'Unavailable (/sw.js missing)';
+                    }
+
+                    const querySwInfo = (worker) => new Promise((resolve) => {
+                        if (!worker || typeof MessageChannel === 'undefined') {
+                            resolve(null);
+                            return;
+                        }
+                        let settled = false;
+                        const timer = setTimeout(() => {
+                            if (!settled) {
+                                settled = true;
+                                resolve(null);
+                            }
+                        }, 1000);
+                        try {
+                            const channel = new MessageChannel();
+                            channel.port1.onmessage = (evt) => {
+                                if (!settled) {
+                                    settled = true;
+                                    clearTimeout(timer);
+                                    resolve(evt.data || null);
+                                }
+                            };
+                            worker.postMessage({ type: 'GET_SW_INFO' }, [channel.port2]);
+                        } catch (e) {
+                            if (!settled) {
+                                settled = true;
+                                clearTimeout(timer);
+                                resolve(null);
+                            }
+                        }
+                    });
+
+                    let version = '';
+                    let totalCached = 0;
+                    let cacheList = [];
+
+                    const activeWorker = navigator.serviceWorker.controller || reg?.active || reg?.waiting;
+                    const swInfo = await querySwInfo(activeWorker);
+                    if (swInfo && swInfo.type === 'SW_INFO') {
+                        version = swInfo.version || '';
+                        totalCached = swInfo.totalCached || 0;
+                        cacheList = Array.isArray(swInfo.caches) ? swInfo.caches : [];
+                    } else if (typeof window.caches !== 'undefined') {
+                        // Fallback: inspect Cache Storage directly if SW controller isn't active yet
+                        try {
+                            const names = await window.caches.keys();
+                            const jlwNames = names.filter((n) => n.startsWith('jlw-cf-'));
+                            for (const name of jlwNames) {
+                                const c = await window.caches.open(name);
+                                const keys = await c.keys();
+                                totalCached += keys.length;
+                                cacheList.push({ name, count: keys.length });
+                                if (!version) {
+                                    const match = name.match(/(jlw-cf-v\d+)/i);
+                                    if (match) version = match[1];
+                                }
+                            }
+                        } catch (e) {}
+                    }
+
+                    return {
+                        state,
+                        label,
+                        version,
+                        totalCached,
+                        caches: cacheList,
+                        updateAvailable: Boolean(swHelper?.updateAvailable || reg?.waiting),
+                        reason
+                    };
+                }, []);
+
+                useEffect(() => {
+                    let active = true;
+                    inspectServiceWorker().then((info) => {
+                        if (active) setSwCheck(info);
+                    });
+                    return () => { active = false; };
+                }, [inspectServiceWorker]);
+
+                const handleCheckSwUpdate = async () => {
+                    if (isCheckingSwUpdate) return;
+                    setIsCheckingSwUpdate(true);
+                    try {
+                        if (window.__JLW_SW__ && typeof window.__JLW_SW__.checkForUpdate === 'function') {
+                            await window.__JLW_SW__.checkForUpdate();
+                        }
+                        const info = await inspectServiceWorker();
+                        setSwCheck(info);
+                        if (info.updateAvailable) {
+                            showNotification('New version ready! Tap Refresh to update.', 'success');
+                        } else {
+                            showNotification('Service Worker check complete.', 'info');
+                        }
+                    } catch (e) {
+                        showNotification('Unable to check for SW updates.', 'error');
+                    } finally {
+                        setIsCheckingSwUpdate(false);
+                    }
+                };
+
                 const getMsColor = (ms) => {
                     if (ms === null || ms === undefined) return 'text-slate-500';
                     if (ms < 500) return 'text-emerald-400';
                     if (ms < 2000) return 'text-amber-400';
                     return 'text-red-400';
+                };
+
+                const handleDownloadIcons = () => {
+                    if (typeof window.__JLW_GENERATE_ICON__ !== 'function') {
+                        showNotification('Icon generator unavailable.', 'error');
+                        return;
+                    }
+                    try {
+                        [180, 512].forEach((size, idx) => {
+                            const dataUrl = window.__JLW_GENERATE_ICON__(size);
+                            if (!dataUrl) return;
+                            setTimeout(() => {
+                                const a = document.createElement('a');
+                                a.href = dataUrl;
+                                a.download = `cf-icon-${size}.png`;
+                                document.body.appendChild(a);
+                                a.click();
+                                document.body.removeChild(a);
+                            }, idx * 250);
+                        });
+                        showNotification('Downloaded cf-icon-180.png & cf-icon-512.png for GitHub.', 'success');
+                    } catch (e) {
+                        showNotification('Failed to download PNG icons.', 'error');
+                    }
                 };
 
                 const handleCopyReport = () => {
@@ -17568,6 +17811,8 @@
                         rawMarks: report.marks,
                         navigation: report.nav,
                         pwa: report.pwa,
+                        manifestLiveCheck: manifestCheck,
+                        serviceWorkerLiveCheck: swCheck,
                         slowestResources: report.resources.slice(0, 8).map(r => ({
                             name: r.name,
                             ms: r.duration,
@@ -17591,15 +17836,58 @@
                     document.body.removeChild(ta);
                 };
 
-                const handleClearJsxCache = async () => {
+                // Phase 5D: 1-Click Reset of Service Worker, SW Caches & Compiled JS Boot Cache
+                const handleResetSwAndCaches = async () => {
+                    if (isResettingSw) return;
+                    setIsResettingSw(true);
                     try {
+                        // 1. Clear IndexedDB compiled JSX boot cache
                         if (typeof window.__JLW_CLEAR_JSX_CACHE__ === 'function') {
                             await window.__JLW_CLEAR_JSX_CACHE__();
-                            showNotification('Compiled JS cache cleared. Reload to recompile.', 'success');
                         }
+
+                        // 2. Ask active SW to clear its caches + delete all jlw-cf-* caches directly
+                        if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+                            try {
+                                navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_SW_CACHE' });
+                            } catch (e) {}
+                        }
+                        if (typeof window.caches !== 'undefined') {
+                            try {
+                                const names = await window.caches.keys();
+                                await Promise.all(
+                                    names
+                                        .filter((n) => n.startsWith('jlw-cf-'))
+                                        .map((n) => window.caches.delete(n))
+                                );
+                            } catch (e) {}
+                        }
+
+                        // 3. Unregister all Service Workers for this origin
+                        if ('serviceWorker' in navigator && typeof navigator.serviceWorker.getRegistrations === 'function') {
+                            try {
+                                const regs = await navigator.serviceWorker.getRegistrations();
+                                await Promise.all(regs.map((r) => r.unregister()));
+                            } catch (e) {}
+                        }
+
+                        const updatedInfo = await inspectServiceWorker();
+                        setSwCheck(updatedInfo);
+                        showNotification('SW, caches & boot bundle reset. Reloading...', 'success');
+                        setTimeout(() => {
+                            window.location.reload();
+                        }, 700);
                     } catch (e) {
-                        showNotification('Unable to clear JS cache.', 'error');
+                        showNotification('Failed to reset caches.', 'error');
+                        setIsResettingSw(false);
                     }
+                };
+
+                const getSwBadgeColor = (st) => {
+                    if (st === 'active') return 'text-emerald-400';
+                    if (st === 'waiting' || st === 'unavailable') return 'text-amber-400';
+                    if (st === 'installing') return 'text-blue-400';
+                    return 'text-slate-400';
                 };
 
                 return (
@@ -17616,6 +17904,108 @@
                                         <span className="text-[11px] font-mono text-slate-400">
                                             Nav: {report.nav.navType || 'unknown'}
                                         </span>
+                                    </div>
+                                </div>
+                                <div className="divide-y divide-slate-800/80">
+                                    {report.steps.map((step, idx) => (
+                                        <div key={idx} className="flex items-center justify-between gap-2 py-1.5 text-xs">
+                                            <div>
+                                                <span className="font-semibold text-slate-200">{step.label}</span>
+                                                <span className="block text-[10px] text-slate-500">{step.hint}</span>
+                                            </div>
+                                            <span className={`font-mono font-bold shrink-0 ${getMsColor(step.ms)}`}>
+                                                {step.ms !== null && step.ms !== undefined ? `${step.ms} ms` : '—'}
+                                            </span>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+
+                            {/* Section 2: iOS PWA & Cloudflare Live Checks */}
+                            <div className="bg-slate-900/60 border border-slate-700 rounded-xl p-4">
+                                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                                    <h4 className="font-bold text-slate-100 uppercase text-xs tracking-wider">iOS PWA & Cloudflare Checks</h4>
+                                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${report.pwa.isStandalone ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'}`}>
+                                        {report.pwa.displayMode}
+                                    </span>
+                                </div>
+                                <div className="space-y-1.5 text-xs">
+                                    <div className="flex justify-between gap-2">
+                                        <span className="text-slate-400">Current URL</span>
+                                        <span className="font-mono text-slate-200 truncate max-w-[65%]" title={report.pwa.url}>{report.pwa.url}</span>
+                                    </div>
+                                    <div className="flex justify-between gap-2">
+                                        <span className="text-slate-400">HTTP Redirects</span>
+                                        <span className={`font-mono font-bold ${report.pwa.redirectCount === 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                                            {report.pwa.redirectCount} {report.pwa.redirectCount === 0 ? '(OK)' : '(Fix: Use 200 Rewrite)'}
+                                        </span>
+                                    </div>
+                                    <div className="flex justify-between gap-2">
+                                        <span className="text-slate-400">Inside Iframe</span>
+                                        <span className={`font-mono font-bold ${!report.pwa.inIframe ? 'text-emerald-400' : 'text-red-400'}`}>
+                                            {report.pwa.inIframe ? 'YES (Blocks Standalone)' : 'No (OK)'}
+                                        </span>
+                                    </div>
+                                    <div className="flex justify-between gap-2">
+                                        <span className="text-slate-400">Manifest Tag</span>
+                                        <span className={`font-mono font-bold ${report.pwa.manifestStatus === 'ok' ? 'text-emerald-400' : 'text-red-400'}`}>
+                                            {report.pwa.manifestDetail}
+                                        </span>
+                                    </div>
+                                    <div className="flex justify-between gap-2">
+                                        <span className="text-slate-400">Live Manifest Check</span>
+                                        <span className={`font-mono font-bold text-right ${manifestCheck.state === 'ok' ? 'text-emerald-400' : manifestCheck.state === 'checking' ? 'text-slate-400' : 'text-red-400'}`}>
+                                            {manifestCheck.state === 'checking' && 'Checking...'}
+                                            {manifestCheck.state === 'ok' && `HTTP ${manifestCheck.httpStatus} • ${manifestCheck.display} • start:${manifestCheck.startUrl}`}
+                                            {manifestCheck.state === 'warn' && `Warning: ${manifestCheck.error}`}
+                                            {manifestCheck.state === 'fail' && manifestCheck.error}
+                                        </span>
+                                    </div>
+                                    <div className="flex justify-between gap-2">
+                                        <span className="text-slate-400">Apple Touch Icon</span>
+                                        <span className={`font-mono font-bold ${report.pwa.appleIconType.startsWith('Static PNG') ? 'text-emerald-400' : 'text-amber-400'}`}>
+                                            {report.pwa.appleIconType}
+                                        </span>
+                                    </div>
+                                    <div className="flex items-start justify-between gap-2">
+                                        <span className="text-slate-400 shrink-0">Service Worker</span>
+                                        <div className="text-right">
+                                            <span className={`font-mono font-bold ${getSwBadgeColor(swCheck.state)}`}>
+                                                {swCheck.label}
+                                                {swCheck.version ? ` • ${swCheck.version}` : ''}
+                                                {swCheck.totalCached > 0 ? ` • ${swCheck.totalCached} cached` : ''}
+                                            </span>
+                                            {swCheck.caches.length > 0 && (
+                                                <div className="text-[10px] font-mono text-slate-500 mt-0.5">
+                                                    {swCheck.caches.map((c) => `${c.name.replace(/^jlw-cf-/, '')}: ${c.count}`).join(' • ')}
+                                                </div>
+                                            )}
+                                            <div className="flex justify-end gap-2 mt-1">
+                                                {swCheck.updateAvailable && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => window.__JLW_SW__?.applyUpdate?.()}
+                                                        className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-white transition-colors"
+                                                    >
+                                                        Apply Update
+                                                    </button>
+                                                )}
+                                                {(swCheck.state === 'active' || swCheck.state === 'waiting') && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={handleCheckSwUpdate}
+                                                        disabled={isCheckingSwUpdate}
+                                                        className="text-[10px] font-semibold text-blue-400 hover:text-blue-300 disabled:opacity-50"
+                                                    >
+                                                        {isCheckingSwUpdate ? 'Checking...' : 'Check Update'}
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </div>
+                                    </div>
+                                    <div className="flex justify-between gap-2">
+                                        <span className="text-slate-400">Viewport</span>
+                                        <span className="font-mono text-slate-300">{report.pwa.viewport}</span>
                                     </div>
                                 </div>
                             </div>
@@ -17639,7 +18029,10 @@
                                 </div>
                             )}
                             <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-700">
-                                <Button variant="secondary" onClick={handleClearJsxCache} icon="RefreshCcw">Clear Boot Cache</Button>
+                                <Button variant="secondary" onClick={handleDownloadIcons} icon="Download">PNG Icons</Button>
+                                <Button variant="secondary" onClick={handleResetSwAndCaches} disabled={isResettingSw} icon={isResettingSw ? 'LoaderCircle' : 'RefreshCcw'}>
+                                    {isResettingSw ? 'Resetting...' : 'Reset SW & Caches'}
+                                </Button>
                                 <Button variant="secondary" onClick={handleCopyReport} icon="Copy">Copy Report</Button>
                                 <Button onClick={onClose}>Close</Button>
                             </div>
@@ -17689,7 +18082,7 @@
                 };
     
                 return (
-                    <div className="min-h-[100dvh] w-full flex items-center justify-center bg-slate-950 relative overflow-y-auto safe-top safe-bottom font-sans">
+                    <div className="h-full w-full flex items-center justify-center bg-slate-950 relative overflow-y-auto safe-top safe-bottom safe-x font-sans">
                         {/* Background Ambience */}
                         <div className="absolute top-0 left-0 w-full h-full overflow-hidden z-0">
                             <div className="absolute top-[-10%] left-[-10%] w-[500px] h-[500px] bg-blue-600/20 rounded-full blur-[120px] opacity-40 animate-pulse"></div>
@@ -17810,7 +18203,7 @@
                                             />
                                             <span className="ml-2 text-sm text-slate-400 group-hover:text-slate-300 transition-colors">Remember me</span>
                                         </label>
-                                        <a href="#" onClick={(e) => { e.preventDefault(); showNotification("Please contact Admin to reset your password.", "info"); }} className="text-sm font-medium text-blue-400 hover:text-blue-300 transition-colors">Forgot password?</a>
+                                        <button type="button" onClick={() => showNotification("Please contact Admin to reset your password.", "info")} className="text-sm font-medium text-blue-400 hover:text-blue-300 transition-colors">Forgot password?</button>
                                     </div>
     
                                     <Button 
@@ -17894,7 +18287,7 @@
                 return (
                     <div className="flex h-full text-slate-300">
                         <div className="flex-1 flex flex-col overflow-hidden">
-                            <header className="relative z-30 flex-shrink-0 flex min-h-16 safe-top bg-slate-800/50 backdrop-blur-sm shadow-lg border-b border-slate-700">
+                            <header className="relative z-30 flex-shrink-0 flex min-h-16 safe-top safe-x bg-slate-800/80 backdrop-blur-sm shadow-lg border-b border-slate-700">
                                  <div className="flex-1 px-4 h-16 flex justify-between items-center w-full">
                                     {/* --- UPDATED HEADER LOGO & TITLE --- */}
                                     <div 
@@ -17931,7 +18324,7 @@
                                  </div>
                             </header>
                             
-                            <main className="flex-1 overflow-y-auto overflow-x-hidden bg-slate-900 p-3 md:p-6 safe-bottom overscroll-contain touch-pan-y">
+                            <main className="flex-1 overflow-y-auto overflow-x-hidden bg-slate-900 p-3 md:p-6 safe-bottom safe-x overscroll-contain touch-pan-y">
                                 <div className="max-w-7xl mx-auto">
                                     <PageContent activePage={activePage} getDefaultPage={getDefaultPage} onNavigate={setActivePage} />
                                 </div>
@@ -17964,6 +18357,76 @@
             // =================================================================================
             // #region 6. APP ENTRY POINT
             // =================================================================================
+            // Phase 5C: Non-intrusive bottom update pill (never interrupts active forms)
+            const AppUpdateBanner = React.memo(() => {
+                const [updateAvailable, setUpdateAvailable] = useState(() => Boolean(window.__JLW_SW__?.updateAvailable));
+                const [dismissed, setDismissed] = useState(false);
+                const [isRefreshing, setIsRefreshing] = useState(false);
+
+                useEffect(() => {
+                    const sw = window.__JLW_SW__;
+                    if (!sw || typeof sw.onUpdate !== 'function') return;
+                    return sw.onUpdate(() => {
+                        setUpdateAvailable(true);
+                    });
+                }, []);
+
+                const handleRefresh = useCallback(() => {
+                    if (isRefreshing) return;
+                    setIsRefreshing(true);
+                    if (window.__JLW_SW__ && typeof window.__JLW_SW__.applyUpdate === 'function') {
+                        window.__JLW_SW__.applyUpdate();
+                    } else {
+                        window.location.reload();
+                    }
+                }, [isRefreshing]);
+
+                if (!updateAvailable || dismissed) return null;
+
+                return (
+                    <div
+                        className="fixed inset-x-0 bottom-4 z-[90] flex justify-center px-4 pointer-events-none"
+                        style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+                        role="status"
+                        aria-live="polite"
+                    >
+                        <div className="pointer-events-auto modal-enter w-full max-w-sm bg-slate-800/95 backdrop-blur-md border border-blue-500/40 rounded-full shadow-2xl shadow-blue-950/60 pl-4 pr-2 py-2 flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                                <span className="relative flex h-2.5 w-2.5 shrink-0">
+                                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
+                                    <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-blue-500"></span>
+                                </span>
+                                <span className="text-xs sm:text-sm font-semibold text-slate-100 truncate">
+                                    New version ready
+                                </span>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                    type="button"
+                                    onClick={handleRefresh}
+                                    disabled={isRefreshing}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-blue-600 hover:bg-blue-500 active:scale-95 text-white text-xs font-bold transition-all disabled:opacity-60"
+                                >
+                                    <Icon name={isRefreshing ? 'LoaderCircle' : 'RefreshCcw'} size={13} />
+                                    {isRefreshing ? 'Updating...' : 'Refresh'}
+                                </button>
+                                {!isRefreshing && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setDismissed(true)}
+                                        className="p-1.5 rounded-full text-slate-400 hover:text-white hover:bg-slate-700/70 transition-colors"
+                                        aria-label="Dismiss update notification"
+                                        title="Later"
+                                    >
+                                        <Icon name="X" size={14} />
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                );
+            });
+
             const App = () => {
                 const { user, userData, isLoading } = useAuth();
                 
@@ -17983,8 +18446,13 @@
                 }
                 
                 // --- SIMPLIFIED: Show AppLayout or LoginPage ---
-                return user && userData ? <AppLayout /> : <LoginPage />;
-            }
+                return (
+                    <>
+                        {user && userData ? <AppLayout /> : <LoginPage />}
+                        <AppUpdateBanner />
+                    </>
+                );
+            };
     
             // --- UPDATED: React 18 createRoot API ---
             const rootElement = document.getElementById('root');
@@ -18243,6 +18711,177 @@
                 }
 
                 boot();
+            })();
+        </script>
+
+        <!-- Phase 5B: Non-Blocking, Sandbox-Safe Service Worker Registration -->
+        <script>
+            (function() {
+                var listeners = [];
+                var lastUpdateCheck = 0;
+                var userRequestedReload = false;
+
+                var swState = {
+                    supported: ('serviceWorker' in navigator),
+                    status: ('serviceWorker' in navigator) ? 'idle' : 'unsupported',
+                    reason: '',
+                    registration: null,
+                    updateAvailable: false,
+                    updateSource: '',
+                    onUpdate: function(cb) {
+                        if (typeof cb !== 'function') return function() {};
+                        listeners.push(cb);
+                        if (swState.updateAvailable) {
+                            try { cb(swState); } catch (e) {}
+                        }
+                        return function() {
+                            listeners = listeners.filter(function(fn) { return fn !== cb; });
+                        };
+                    },
+                    checkForUpdate: function() {
+                        if (!swState.registration || typeof swState.registration.update !== 'function') {
+                            return Promise.resolve(false);
+                        }
+                        lastUpdateCheck = Date.now();
+                        return swState.registration.update()
+                            .then(function() { return true; })
+                            .catch(function() { return false; });
+                    },
+                    applyUpdate: function() {
+                        userRequestedReload = true;
+                        try {
+                            var reg = swState.registration;
+                            if (reg && reg.waiting) {
+                                reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+                                // Fallback reload in case controllerchange does not fire promptly on iOS
+                                setTimeout(function() { window.location.reload(); }, 1200);
+                                return;
+                            }
+                        } catch (e) {}
+                        window.location.reload();
+                    }
+                };
+                window.__JLW_SW__ = swState;
+
+                function notifyUpdateListeners(source) {
+                    swState.updateAvailable = true;
+                    swState.updateSource = source || swState.updateSource || 'app-shell';
+                    for (var i = 0; i < listeners.length; i++) {
+                        try { listeners[i](swState); } catch (e) {}
+                    }
+                }
+
+                if (!swState.supported) return;
+
+                // Skip inside embedded iframes (e.g. local Preview sandboxes)
+                var inIframe = false;
+                try { inIframe = window.self !== window.top; } catch (e) { inIframe = true; }
+                if (inIframe) {
+                    swState.status = 'skipped';
+                    swState.reason = 'sandbox-iframe';
+                    return;
+                }
+
+                // Require HTTPS (or localhost for local development)
+                var isSecureOrigin = window.location.protocol === 'https:' ||
+                    window.location.hostname === 'localhost' ||
+                    window.location.hostname === '127.0.0.1';
+                if (!isSecureOrigin) {
+                    swState.status = 'skipped';
+                    swState.reason = 'non-https-origin';
+                    return;
+                }
+
+                // Respect explicit ?no-sw debug bypass flag
+                if (/[?&]no-sw(?:=|&|$)/i.test(window.location.search || '')) {
+                    swState.status = 'skipped';
+                    swState.reason = 'no-sw-flag';
+                    return;
+                }
+
+                function syncRegStatus(reg) {
+                    if (!reg) return;
+                    if (reg.waiting) {
+                        swState.status = 'waiting';
+                        if (navigator.serviceWorker.controller) {
+                            notifyUpdateListeners('sw-waiting');
+                        }
+                    } else if (reg.installing) {
+                        swState.status = 'installing';
+                    } else if (reg.active) {
+                        swState.status = 'active';
+                    }
+                }
+
+                function registerServiceWorker() {
+                    swState.status = 'registering';
+                    navigator.serviceWorker.register('/sw.js', {
+                        scope: '/',
+                        updateViaCache: 'none'
+                    }).then(function(reg) {
+                        swState.registration = reg;
+                        swState.reason = '';
+                        syncRegStatus(reg);
+                        window.__JLW_PERF__ && window.__JLW_PERF__.mark('swRegistered');
+
+                        // Detect when a new sw.js finishes installing in the background
+                        reg.addEventListener('updatefound', function() {
+                            var installing = reg.installing;
+                            if (!installing) return;
+                            swState.status = 'installing';
+                            installing.addEventListener('statechange', function() {
+                                syncRegStatus(reg);
+                                if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+                                    notifyUpdateListeners('sw-waiting');
+                                }
+                            });
+                        });
+
+                        // Check for fresh builds when returning from iOS Home Screen (throttled to 60s)
+                        document.addEventListener('visibilitychange', function() {
+                            if (document.visibilityState === 'visible') {
+                                var now = Date.now();
+                                if (now - lastUpdateCheck > 60000) {
+                                    swState.checkForUpdate();
+                                }
+                            }
+                        });
+                    }).catch(function(err) {
+                        // Silently degrade if /sw.js is not uploaded to GitHub yet (404) or blocked
+                        swState.status = 'unavailable';
+                        swState.reason = (err && err.message) ? err.message : 'Registration failed';
+                    });
+                }
+
+                // Listen for background app-shell update broadcasts from sw.js (Phase 5A)
+                navigator.serviceWorker.addEventListener('message', function(event) {
+                    var data = event && event.data;
+                    if (data && data.type === 'JLW_APP_UPDATED') {
+                        notifyUpdateListeners('app-shell');
+                    }
+                });
+
+                // Only reload on controllerchange when user explicitly triggers Refresh (never interrupt forms)
+                navigator.serviceWorker.addEventListener('controllerchange', function() {
+                    if (userRequestedReload) {
+                        window.location.reload();
+                    }
+                });
+
+                // Defer registration until after initial load so startup & Tier 1 data stay unblocked
+                function scheduleRegistration() {
+                    if (typeof window.requestIdleCallback === 'function') {
+                        window.requestIdleCallback(registerServiceWorker, { timeout: 2000 });
+                    } else {
+                        setTimeout(registerServiceWorker, 600);
+                    }
+                }
+
+                if (document.readyState === 'complete') {
+                    scheduleRegistration();
+                } else {
+                    window.addEventListener('load', scheduleRegistration, { once: true });
+                }
             })();
         </script>
     
