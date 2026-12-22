@@ -12,47 +12,108 @@
     <html lang="en" class="h-full bg-slate-900">
     <head>
         <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
         <title>CasFlow Mananger</title> 
-        <!-- PWA Meta Tags -->
-        <meta name="theme-color" content="#2563eb">
+        <!-- PWA Meta Tags (iOS & Android Fullscreen Standalone) -->
+        <meta name="theme-color" content="#0f172a">
+        <meta name="mobile-web-app-capable" content="yes">
         <meta name="apple-mobile-web-app-capable" content="yes">
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
         <meta name="apple-mobile-web-app-title" content="CashFlow Manager">
+
+        <!-- Phase B1: Early Preconnect Hints & Non-Blocking Google Font -->
+        <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
+        <link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin>
+        <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+        <link rel="preconnect" href="https://unpkg.com" crossorigin>
+        <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
+        <link rel="preconnect" href="https://fonts.googleapis.com">
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
         
-        <!-- --- UPDATED: Home Screen Icon (Professional 'Layers' Logo in Blue) --- -->
-        <link rel="apple-touch-icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MTIgNTEyIiBzdHlsZT0iYmFja2dyb3VuZC1jb2xvcjogIzI1NjNlYjsgYm9yZGVyLXJhZGl1czDogMjUlOyI+PHJlY3Qgd2lkdGg9IjUxMiIgaGVpZ2h0PSI1MTIiIGZpbGw9IiMyNTYzZWIiLz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg1NiwgNTYpIHNjYWxlKDE2LjY2KSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCI+PHBvbHlnb24gcG9pbnRzPSIxMiAyIDIgNyAxMiAxMiAyMiA3IDEyIDIiLz48cG9seWxpbmUgcG9pbnRzPSIyIDE3IDEyIDIyIDIyIDE3Ii8+PHBvbHlsaW5lIHBvaW50cz0iMiAxMiAxMiAxNyAyMiAxMiIvPjwvZz48L3N2Zz4=">
+        <!-- --- UPDATED: Home Screen Icon & Permanent Standalone Manifest --- -->
+        <link id="apple-touch-icon" rel="apple-touch-icon" sizes="180x180" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MTIgNTEyIiBzdHlsZT0iYmFja2dyb3VuZC1jb2xvcjogIzI1NjNlYjsgYm9yZGVyLXJhZGl1czDogMjUlOyI+PHJlY3Qgd2lkdGg9IjUxMiIgaGVpZ2h0PSI1MTIiIGZpbGw9IiMyNTYzZWIiLz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg1NiwgNTYpIHNjYWxlKDE2LjY2KSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCI+PHBvbHlnb24gcG9pbnRzPSIxMiAyIDIgNyAxMiAxMiAyMiA3IDEyIDIiLz48cG9seWxpbmUgcG9pbnRzPSIyIDE3IDEyIDIyIDIyIDE3Ii8+PHBvbHlsaW5lIHBvaW50cz0iMiAxMiAxMiAxNyAyMiAxMiIvPjwvZz48L3N2Zz4=">
         <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MTIgNTEyIiBzdHlsZT0iYmFja2dyb3VuZC1jb2xvcjogIzI1NjNlYjsgYm9yZGVyLXJhZGl1czDogMjUlOyI+PHJlY3Qgd2lkdGg9IjUxMiIgaGVpZ2h0PSI1MTIiIGZpbGw9IiMyNTYzZWIiLz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg1NiwgNTYpIHNjYWxlKDE2LjY2KSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCI+PHBvbHlnb24gcG9pbnRzPSIxMiAyIDIgNyAxMiAxMiAyMiA3IDEyIDIiLz48cG9seWxpbmUgcG9pbnRzPSIyIDE3IDEyIDIyIDIyIDE3Ii8+PHBvbHlsaW5lIHBvaW50cz0iMiAxMiAxMiAxNyAyMiAxMiIvPjwvZz48L3N2Zz4=">
         
-        <!-- PWA Manifest Injection (Single-File Support) -->
+        <!-- Phase A: Permanent Data-URI Manifest (Replaces expiring blob: URL) & Native PNG Icon for iOS -->
         <script>
             (function() {
-                const iconData = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA1MTIgNTEyIiBzdHlsZT0iYmFja2dyb3VuZC1jb2xvcjogIzI1NjNlYjsgYm9yZGVyLXJhZGl1czDogMjUlOyI+PHJlY3Qgd2lkdGg9IjUxMiIgaGVpZ2h0PSI1MTIiIGZpbGw9IiMyNTYzZWIiLz48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg1NiwgNTYpIHNjYWxlKDE2LjY2KSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCI+PHBvbHlnb24gcG9pbnRzPSIxMiAyIDIgNyAxMiAxMiAyMiA3IDEyIDIiLz48cG9seWxpbmUgcG9pbnRzPSIyIDE3IDEyIDIyIDIyIDE3Ii8+PHBvbHlsaW5lIHBvaW50cz0iMiAxMiAxMiAxNyAyMiAxMiIvPjwvZz48L3N2Zz4=";
-                
+                // 1. Render a crisp 180x180 PNG icon for iOS apple-touch-icon (iOS ignores SVG for Home Screen icons)
+                let pngIconUrl = '';
+                try {
+                    const canvas = document.createElement('canvas');
+                    canvas.width = 180;
+                    canvas.height = 180;
+                    const ctx = canvas.getContext('2d');
+                    if (ctx) {
+                        const grad = ctx.createLinearGradient(0, 0, 180, 180);
+                        grad.addColorStop(0, '#3b82f6');
+                        grad.addColorStop(1, '#4f46e5');
+                        ctx.fillStyle = grad;
+                        ctx.fillRect(0, 0, 180, 180);
+
+                        ctx.strokeStyle = '#ffffff';
+                        ctx.lineWidth = 10;
+                        ctx.lineCap = 'round';
+                        ctx.lineJoin = 'round';
+
+                        // Top diamond
+                        ctx.beginPath();
+                        ctx.moveTo(90, 38);
+                        ctx.lineTo(142, 64);
+                        ctx.lineTo(90, 90);
+                        ctx.lineTo(38, 64);
+                        ctx.closePath();
+                        ctx.stroke();
+
+                        // Middle chevron
+                        ctx.beginPath();
+                        ctx.moveTo(38, 90);
+                        ctx.lineTo(90, 116);
+                        ctx.lineTo(142, 90);
+                        ctx.stroke();
+
+                        // Bottom chevron
+                        ctx.beginPath();
+                        ctx.moveTo(38, 116);
+                        ctx.lineTo(90, 142);
+                        ctx.lineTo(142, 116);
+                        ctx.stroke();
+
+                        pngIconUrl = canvas.toDataURL('image/png');
+                        const appleLink = document.getElementById('apple-touch-icon');
+                        if (appleLink && pngIconUrl) appleLink.href = pngIconUrl;
+                    }
+                } catch (e) {
+                    console.warn('PNG icon generation skipped:', e);
+                }
+
+                // 2. Permanent Data-URI Manifest scoped cleanly for jlwapp.us/cf
+                const currentPath = (window.location && window.location.pathname && window.location.pathname !== '/')
+                    ? window.location.pathname
+                    : '/cf';
+
                 const manifest = {
-                    "name": "CasFlow Mananger",
-                    "short_name": "CashFlow Manager",
-                    "start_url": ".",
-                    "display": "standalone",
-                    "background_color": "#0f172a",
-                    "theme_color": "#2563eb",
-                    "orientation": "portrait-primary",
-                    "scope": ".",
-                    "icons": [{
-                        "src": iconData,
-                        "sizes": "512x512",
-                        "type": "image/svg+xml",
-                        "purpose": "any maskable"
-                    }]
+                    id: currentPath,
+                    name: "CashFlow Manager",
+                    short_name: "CashFlow",
+                    start_url: currentPath,
+                    scope: "/",
+                    display: "standalone",
+                    background_color: "#0f172a",
+                    theme_color: "#0f172a",
+                    orientation: "portrait-primary",
+                    icons: pngIconUrl ? [{
+                        src: pngIconUrl,
+                        sizes: "180x180",
+                        type: "image/png",
+                        purpose: "any maskable"
+                    }] : []
                 };
-                
-                const stringManifest = JSON.stringify(manifest);
-                const blob = new Blob([stringManifest], {type: 'application/json'});
-                const manifestURL = URL.createObjectURL(blob);
-                
+
                 const link = document.createElement('link');
                 link.rel = 'manifest';
-                link.href = manifestURL;
+                link.href = 'data:application/manifest+json;charset=utf-8,' + encodeURIComponent(JSON.stringify(manifest));
                 document.head.appendChild(link);
             })();
         </script>
@@ -64,12 +125,17 @@
         <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
         <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
         <script src="https://unpkg.com/@babel/standalone@7.24.7/babel.min.js"></script>
-        <script src="https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js"></script>
-        <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+        <!-- Phase B4: SheetJS (xlsx, ~900 KB) is now lazy-loaded on demand via ensureXlsx() -->
+        <!-- Phase B3: html2canvas (~200 KB) is now lazy-loaded on demand via ensureHtml2Canvas() -->
         
         <!-- App Styles -->
         <style>
-            /* --- UPDATED: Lock Screen & Prevent Bounce --- */
+            /* --- UPDATED: Lock Screen, Dynamic Viewport & iOS Safe Area --- */
+            html, body, #root {
+                height: 100%;
+                height: 100dvh;
+                background-color: #0f172a;
+            }
             body { 
                 background-color: #0f172a; 
                 font-family: 'Inter', sans-serif;
@@ -78,11 +144,17 @@
                 touch-action: pan-x pan-y;
                 -webkit-user-select: none; /* Optional: prevent text selection highlights on UI */
                 user-select: none;
+                -webkit-tap-highlight-color: transparent;
+            }
+            /* iOS Standalone Safe-Area Utilities */
+            .safe-top {
+                padding-top: env(safe-area-inset-top, 0px);
+            }
+            .safe-bottom {
+                padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 0.75rem);
             }
             /* Allow text selection in inputs */
             input, textarea { -webkit-user-select: text; user-select: text; }
-            
-            @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
             
             @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
             .animate-spin { animation: spin 1s linear infinite; }
@@ -104,10 +176,70 @@
             ::-webkit-scrollbar-track { background: #1e293b; }
             ::-webkit-scrollbar-thumb { background: #475569; border-radius: 4px; }
             ::-webkit-scrollbar-thumb:hover { background: #64748b; }
+
+            /* Phase B2: Zero-Dependency 0ms Boot Splash Screen */
+            .boot-splash {
+                height: 100%;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                gap: 0.875rem;
+                background-color: #0f172a;
+                color: #f8fafc;
+                font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+                padding-top: env(safe-area-inset-top, 0px);
+                padding-bottom: env(safe-area-inset-bottom, 0px);
+            }
+            .boot-logo {
+                width: 64px;
+                height: 64px;
+                border-radius: 18px;
+                background: linear-gradient(135deg, #3b82f6, #4f46e5);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                box-shadow: 0 12px 30px rgba(37, 99, 235, 0.35);
+                border: 1px solid rgba(255, 255, 255, 0.14);
+            }
+            .boot-title {
+                font-size: 1.25rem;
+                font-weight: 700;
+                letter-spacing: -0.015em;
+                color: #f8fafc;
+            }
+            .boot-subtitle {
+                font-size: 0.75rem;
+                color: #94a3b8;
+                margin-top: -0.5rem;
+            }
+            .boot-spinner {
+                width: 24px;
+                height: 24px;
+                border: 2.5px solid rgba(148, 163, 184, 0.25);
+                border-top-color: #3b82f6;
+                border-radius: 50%;
+                animation: spin 0.8s linear infinite;
+                margin-top: 0.25rem;
+            }
         </style>
     </head>
     <body class="h-full">
-        <div id="root" class="h-full"></div>
+        <div id="root" class="h-full">
+            <!-- Phase B2: Instant 0ms Branded Splash Screen (automatically replaced when React mounts) -->
+            <div class="boot-splash" aria-label="Loading CashFlow Manager">
+                <div class="boot-logo">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                        <polyline points="2 17 12 22 22 17" />
+                        <polyline points="2 12 12 17 22 12" />
+                    </svg>
+                </div>
+                <div class="boot-title">JLW <span style="color: #60a5fa;">Manager</span></div>
+                <div class="boot-subtitle">Starting up...</div>
+                <div class="boot-spinner"></div>
+            </div>
+        </div>
     
         <script type="module">
             // Firebase v9 Modular Imports
@@ -264,16 +396,55 @@
                 return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2 }).format(num);
             };
             
-            const exportToExcel = (data, filename, sheetName = 'Sheet1') => {
-                if (!window.XLSX) {
-                    console.error("Excel library not loaded yet.");
+            // Phase B3/B4: Reusable dynamic script loader for lazy-loaded heavy libraries
+            const _loadedScripts = {};
+            const loadExternalScript = (src) => {
+                if (_loadedScripts[src]) return _loadedScripts[src];
+                _loadedScripts[src] = new Promise((resolve, reject) => {
+                    const existing = document.querySelector(`script[src="${src}"]`);
+                    if (existing) {
+                        resolve();
+                        return;
+                    }
+                    const script = document.createElement('script');
+                    script.src = src;
+                    script.async = true;
+                    script.onload = () => resolve();
+                    script.onerror = () => {
+                        delete _loadedScripts[src];
+                        reject(new Error(`Failed to load script: ${src}`));
+                    };
+                    document.head.appendChild(script);
+                });
+                return _loadedScripts[src];
+            };
+
+            const ensureHtml2Canvas = async () => {
+                if (window.html2canvas) return window.html2canvas;
+                await loadExternalScript('https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js');
+                if (!window.html2canvas) throw new Error('html2canvas failed to initialize.');
+                return window.html2canvas;
+            };
+
+            const ensureXlsx = async () => {
+                if (window.XLSX) return window.XLSX;
+                await loadExternalScript('https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js');
+                if (!window.XLSX) throw new Error('SheetJS (XLSX) failed to initialize.');
+                return window.XLSX;
+            };
+
+            const exportToExcel = async (data, filename, sheetName = 'Sheet1') => {
+                try {
+                    const XLSX = await ensureXlsx();
+                    const ws = XLSX.utils.json_to_sheet(data);
+                    const wb = XLSX.utils.book_new();
+                    XLSX.utils.book_append_sheet(wb, ws, sheetName);
+                    XLSX.writeFile(wb, filename);
+                    return true;
+                } catch (err) {
+                    console.error("Excel export error:", err);
                     return false;
                 }
-                const ws = window.XLSX.utils.json_to_sheet(data);
-                const wb = window.XLSX.utils.book_new();
-                window.XLSX.utils.book_append_sheet(wb, ws, sheetName);
-                window.XLSX.writeFile(wb, filename);
-                return true;
             };
 
             // --- NEW: Dynamic Virtual Injection Engine ---
@@ -369,72 +540,301 @@
                 const [filters, setFilters] = useState(initialFilters);
                 const [currentPage, setCurrentPage] = useState(1);
                 const [rowsPerPage, setRowsPerPage] = useState(initialRowsPerPage);
-    
-                const handleFilterChange = useCallback((e) => {
-                    const { name, value } = e.target;
-                    setFilters(prev => ({ ...prev, [name]: value }));
-                    setCurrentPage(1);
-                }, []);
-                
-                const processedData = useMemo(() => {
-                    let items = Array.isArray(initialData) ? [...initialData] : [];
-                    if (filterFn) items = filterFn(items, filters);
-                    if (sortFn) items = sortFn(items);
-                    return items;
+
+                const filteredData = useMemo(() => {
+                    const list = Array.isArray(initialData) ? initialData : [];
+                    const filtered = filterFn ? list.filter(item => filterFn(item, filters)) : list;
+                    return sortFn ? [...filtered].sort(sortFn) : filtered;
                 }, [initialData, filters, filterFn, sortFn]);
-    
-                const totalPages = useMemo(() => (rowsPerPage === 'All' ? 1 : Math.ceil(processedData.length / rowsPerPage)), [processedData, rowsPerPage]);
-                
+
+                const totalPages = useMemo(() => {
+                    if (rowsPerPage === 'All') return 1;
+                    return Math.max(1, Math.ceil(filteredData.length / Number(rowsPerPage || 10)));
+                }, [filteredData.length, rowsPerPage]);
+
                 const paginatedData = useMemo(() => {
-                    if (rowsPerPage === 'All') return processedData;
-                    const startIndex = (currentPage - 1) * Number(rowsPerPage);
-                    return processedData.slice(startIndex, startIndex + Number(rowsPerPage));
-                }, [processedData, currentPage, rowsPerPage]);
-    
-                const paginationProps = { currentPage, totalPages, totalResults: processedData.length, rowsPerPage, onPageChange: setCurrentPage, onRowsPerPageChange: (newRows) => { setRowsPerPage(newRows); setCurrentPage(1); }, };
-    
-                return { filters, handleFilterChange, setFilters, paginatedData, paginationProps, processedData };
+                    if (rowsPerPage === 'All') return filteredData;
+                    const limit = Number(rowsPerPage || 10);
+                    const start = (currentPage - 1) * limit;
+                    return filteredData.slice(start, start + limit);
+                }, [filteredData, currentPage, rowsPerPage]);
+
+                return {
+                    filters,
+                    setFilters,
+                    currentPage,
+                    setCurrentPage,
+                    rowsPerPage,
+                    setRowsPerPage,
+                    filteredData,
+                    paginatedData,
+                    totalPages,
+                    paginationProps: {
+                        currentPage,
+                        totalPages,
+                        totalResults: filteredData.length,
+                        rowsPerPage,
+                        onPageChange: setCurrentPage,
+                        onRowsPerPageChange: (val) => {
+                            setRowsPerPage(val === 'All' ? 'All' : Number(val));
+                            setCurrentPage(1);
+                        }
+                    }
+                };
             };
             // #endregion
-            
+
             // =================================================================================
-            // #region 2. CONTEXT & PROVIDERS (AUTH, DATA, NOTIFICATION)
+            // #region 2. CONTEXTS & PROVIDERS
             // =================================================================================
-            const AuthContext = createContext();
-            const DataContext = createContext();
             const NotificationContext = createContext();
-    
-            const useAuth = () => useContext(AuthContext);
-            const useData = () => useContext(DataContext);
             const useNotification = () => useContext(NotificationContext);
-    
+
             const NotificationProvider = ({ children }) => {
                 const [notification, setNotification] = useState(null);
                 const timeoutRef = useRef(null);
-    
+
+                const hideNotification = useCallback(() => {
+                    if (timeoutRef.current) {
+                        clearTimeout(timeoutRef.current);
+                        timeoutRef.current = null;
+                    }
+                    setNotification(null);
+                }, []);
+
+                const showNotification = useCallback((message, type = 'info') => {
+                    if (timeoutRef.current) clearTimeout(timeoutRef.current);
+                    setNotification({ message, type });
+                    timeoutRef.current = setTimeout(() => {
+                        setNotification(null);
+                        timeoutRef.current = null;
+                    }, 3500);
+                }, []);
+
                 useEffect(() => {
-                    // Cleanup timeout on component unmount to prevent memory leaks
                     return () => {
-                        if (timeoutRef.current) {
-                            clearTimeout(timeoutRef.current);
-                        }
+                        if (timeoutRef.current) clearTimeout(timeoutRef.current);
                     };
                 }, []);
-    
-                const showNotification = useCallback((message, type = 'success', duration = 3000) => {
-                    if (timeoutRef.current) clearTimeout(timeoutRef.current);
-                    setNotification({ message, type, id: Date.now() });
-                    timeoutRef.current = setTimeout(() => setNotification(null), duration);
-                }, []);
-    
+
+                const value = useMemo(() => ({ showNotification }), [showNotification]);
+
                 return (
-                    <NotificationContext.Provider value={{ showNotification }}>
+                    <NotificationContext.Provider value={value}>
                         {children}
-                        {notification && <Notification message={notification.message} type={notification.type} onClose={() => setNotification(null)} />}
+                        {notification && (
+                            <Notification
+                                message={notification.message}
+                                type={notification.type}
+                                onClose={hideNotification}
+                            />
+                        )}
                     </NotificationContext.Provider>
                 );
             };
-            
+
+            const AuthContext = createContext();
+            const useAuth = () => useContext(AuthContext);
+
+            const DataContext = createContext();
+            const useData = () => useContext(DataContext);
+    
+            const AUTH_PROFILE_CACHE_KEY = 'jlw_auth_profile_cache_v1';
+
+            const readCachedAuthProfile = (uid) => {
+                try {
+                    const raw = localStorage.getItem(AUTH_PROFILE_CACHE_KEY);
+                    if (!raw) return null;
+                    const parsed = JSON.parse(raw);
+                    if (parsed && parsed.uid === uid && parsed.profile) {
+                        return parsed.profile;
+                    }
+                } catch (e) {
+                    console.warn('Auth cache read skipped:', e);
+                }
+                return null;
+            };
+
+            const writeCachedAuthProfile = (uid, profile) => {
+                try {
+                    localStorage.setItem(AUTH_PROFILE_CACHE_KEY, JSON.stringify({
+                        uid,
+                        profile,
+                        cachedAt: Date.now()
+                    }));
+                } catch (e) {
+                    console.warn('Auth cache write skipped:', e);
+                }
+            };
+
+            const clearCachedAuthProfile = () => {
+                try {
+                    localStorage.removeItem(AUTH_PROFILE_CACHE_KEY);
+                } catch (e) {
+                    console.warn('Auth cache clear skipped:', e);
+                }
+            };
+
+            // Phase E: 0ms Instant-Boot Local Cache helpers (per-UID, Timestamp-safe, quota-guarded)
+            const DATA_CACHE_KEY_PREFIX = 'jlw_boot_cache_v1_';
+            const DATA_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+            const DATA_CACHE_MAX_CHARS = 1800000;
+            const EMPTY_ARRAY = [];
+            const DEFAULT_APP_SETTINGS = { exchangeRate: 4000 };
+
+            // Regular function so `this[key]` accesses the raw Firestore Timestamp before toJSON() runs
+            function serializeCacheReplacer(key, value) {
+                const raw = (this && key !== '') ? this[key] : value;
+                if (raw && typeof raw.toMillis === 'function') {
+                    return { __jlwTs: raw.toMillis() };
+                }
+                if (raw instanceof Date && !isNaN(raw.getTime())) {
+                    return { __jlwTs: raw.getTime() };
+                }
+                if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.seconds === 'number' && typeof value.nanoseconds === 'number') {
+                    const keys = Object.keys(value);
+                    if (keys.length === 2 || (keys.length === 3 && value.type === 'firestore/timestamp/1.0')) {
+                        return { __jlwTs: (value.seconds * 1000) + Math.floor(value.nanoseconds / 1e6) };
+                    }
+                }
+                return value;
+            }
+
+            const createCachedTimestamp = (ms) => {
+                if (window.Firebase?.Timestamp?.fromMillis) {
+                    return window.Firebase.Timestamp.fromMillis(ms);
+                }
+                return {
+                    seconds: Math.floor(ms / 1000),
+                    nanoseconds: (ms % 1000) * 1e6,
+                    toMillis: () => ms,
+                    toDate: () => new Date(ms)
+                };
+            };
+
+            const reviveCacheValue = (key, value) => {
+                if (value && typeof value === 'object' && !Array.isArray(value) && typeof value.__jlwTs === 'number' && Object.keys(value).length === 1) {
+                    return createCachedTimestamp(value.__jlwTs);
+                }
+                return value;
+            };
+
+            const getCacheItemMs = (item) => {
+                const ts = item?.createdAt;
+                if (!ts) return 0;
+                if (typeof ts.toMillis === 'function') return ts.toMillis();
+                if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+                const parsed = new Date(ts).getTime();
+                return isNaN(parsed) ? 0 : parsed;
+            };
+
+            const sanitizeCacheData = (cacheName, data) => {
+                if (!Array.isArray(data)) return data;
+                if (cacheName === 'cashDrops') {
+                    return data.map(item => {
+                        if (!item || typeof item !== 'object') return item;
+                        const cleaned = {};
+                        const keys = Object.keys(item);
+                        for (let i = 0; i < keys.length; i++) {
+                            const k = keys[i];
+                            if (!k.startsWith('_')) cleaned[k] = item[k];
+                        }
+                        return cleaned;
+                    });
+                }
+                if (cacheName === 'employees') {
+                    return data.map(item => {
+                        if (!item || typeof item !== 'object') return item;
+                        const cleaned = { ...item };
+                        delete cleaned.password;
+                        if (typeof cleaned.photoURL === 'string' && cleaned.photoURL.startsWith('data:') && cleaned.photoURL.length > 2048) {
+                            delete cleaned.photoURL;
+                        }
+                        return cleaned;
+                    });
+                }
+                return data;
+            };
+
+            const readBootCache = (uid, cacheName) => {
+                if (!uid || !cacheName) return null;
+                try {
+                    const key = `${DATA_CACHE_KEY_PREFIX}${uid}_${cacheName}`;
+                    const raw = localStorage.getItem(key);
+                    if (!raw) return null;
+                    const parsed = JSON.parse(raw, reviveCacheValue);
+                    if (!parsed || typeof parsed.cachedAt !== 'number') return null;
+                    if (Date.now() - parsed.cachedAt > DATA_CACHE_MAX_AGE_MS) {
+                        localStorage.removeItem(key);
+                        return null;
+                    }
+                    return parsed.data;
+                } catch (e) {
+                    console.warn(`Boot cache read skipped for ${cacheName}:`, e);
+                    return null;
+                }
+            };
+
+            const writeBootCache = (uid, cacheName, data) => {
+                if (!uid || !cacheName) return;
+                // Abort if the authenticated user changed or logged out before the idle write fired
+                if (window.auth?.currentUser?.uid !== uid) return;
+                const key = `${DATA_CACHE_KEY_PREFIX}${uid}_${cacheName}`;
+                try {
+                    if (data === null || data === undefined) {
+                        localStorage.removeItem(key);
+                        return;
+                    }
+                    const cachedAt = Date.now();
+                    const compact = sanitizeCacheData(cacheName, data);
+                    let serialized = JSON.stringify({ cachedAt, data: compact }, serializeCacheReplacer);
+
+                    if (serialized.length > DATA_CACHE_MAX_CHARS && cacheName === 'cashDrops' && Array.isArray(compact)) {
+                        const sorted = [...compact].sort((a, b) => getCacheItemMs(b) - getCacheItemMs(a));
+                        const caps = [400, 200];
+                        for (let i = 0; i < caps.length; i++) {
+                            const trimmed = sorted.slice(0, caps[i]);
+                            const nextSerialized = JSON.stringify({ cachedAt, data: trimmed }, serializeCacheReplacer);
+                            if (nextSerialized.length <= DATA_CACHE_MAX_CHARS) {
+                                serialized = nextSerialized;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (serialized.length > DATA_CACHE_MAX_CHARS) return;
+                    localStorage.setItem(key, serialized);
+                } catch (e) {
+                    console.warn(`Boot cache write skipped for ${cacheName}:`, e);
+                }
+            };
+
+            const clearAllBootCaches = () => {
+                try {
+                    for (let i = localStorage.length - 1; i >= 0; i--) {
+                        const key = localStorage.key(i);
+                        if (key && key.startsWith(DATA_CACHE_KEY_PREFIX)) {
+                            localStorage.removeItem(key);
+                        }
+                    }
+                } catch (e) {
+                    console.warn('Boot cache clear skipped:', e);
+                }
+            };
+
+            const scheduleIdleWrite = (fn) => {
+                if (typeof window.requestIdleCallback === 'function') {
+                    const id = window.requestIdleCallback(() => fn(), { timeout: 1000 });
+                    return () => {
+                        if (typeof window.cancelIdleCallback === 'function') {
+                            window.cancelIdleCallback(id);
+                        }
+                    };
+                }
+                const timer = setTimeout(fn, 250);
+                return () => clearTimeout(timer);
+            };
+
             const AuthProvider = ({ children }) => {
                 const [user, setUser] = useState(null);
                 const [userData, setUserData] = useState(null);
@@ -442,52 +842,106 @@
                 const { showNotification } = useNotification();
     
                 useEffect(() => {
+                    let isActiveEffect = true;
                     const { onAuthStateChanged, signOut, doc, getDoc } = window.Firebase;
                     const unsubscribe = onAuthStateChanged(window.auth, async (firebaseUser) => {
+                        if (!isActiveEffect) return;
                         if (firebaseUser) {
+                            // Phase C: 0ms instant hydration from cached profile if available for this UID
+                            const cachedProfile = readCachedAuthProfile(firebaseUser.uid);
+                            const hydratedFromCache = !!(cachedProfile && cachedProfile.status !== 'Inactive');
+                            if (hydratedFromCache) {
+                                setUser(firebaseUser);
+                                setUserData(cachedProfile);
+                                setIsLoading(false);
+                            }
+
+                            // Silent background verification against Firestore (enforces Inactive/deleted security)
                             const userDocRef = doc(window.db, "employees", firebaseUser.uid);
                             try {
                                 const userDocSnap = await getDoc(userDocRef);
+                                if (!isActiveEffect) return;
                                 if (userDocSnap.exists()) {
                                     const userDataFromDb = userDocSnap.data();
-                                    // --- NEW: Check if user is active ---
                                     if (userDataFromDb.status === 'Inactive') {
+                                        clearCachedAuthProfile();
+                                        clearAllBootCaches();
                                         showNotification("Account is Inactive. Please contact admin.", "error");
                                         await signOut(window.auth);
                                     } else {
-                                        // User is active (or status is not set, default to active)
+                                        const freshProfile = { uid: firebaseUser.uid, ...userDataFromDb };
+                                        writeCachedAuthProfile(firebaseUser.uid, freshProfile);
                                         setUser(firebaseUser);
-                                        setUserData({ uid: firebaseUser.uid, ...userDataFromDb });
+                                        setUserData(prev => {
+                                            if (prev && JSON.stringify(prev) === JSON.stringify(freshProfile)) {
+                                                return prev;
+                                            }
+                                            return freshProfile;
+                                        });
                                     }
-                                    // --- END: Check ---
                                 } else {
+                                    clearCachedAuthProfile();
+                                    clearAllBootCaches();
                                     showNotification("Access denied. User profile not found.", "error");
                                     await signOut(window.auth);
                                 }
                             } catch (error) {
+                                if (!isActiveEffect) return;
                                 console.error("Auth state change error:", error);
-                                showNotification("Error fetching user profile.", "error");
-                                await signOut(window.auth);
+                                // Keep offline-cached users signed in; only sign out if no cached profile exists
+                                if (!hydratedFromCache) {
+                                    showNotification("Error fetching user profile.", "error");
+                                    await signOut(window.auth);
+                                }
+                            } finally {
+                                if (isActiveEffect) setIsLoading(false);
                             }
                         } else {
+                            clearCachedAuthProfile();
+                            clearAllBootCaches();
                             setUser(null);
                             setUserData(null);
+                            setIsLoading(false);
                         }
-                        setIsLoading(false);
                     });
-                    return () => unsubscribe();
+                    return () => {
+                        isActiveEffect = false;
+                        unsubscribe();
+                    };
                 }, [showNotification]);
-    
-                const value = { user, userData, isLoading };
+
+                const value = useMemo(() => ({ user, userData, isLoading }), [user, userData, isLoading]);
+
                 return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
             };
-    
+
             const DataProvider = ({ children }) => {
                 const { user, userData } = useAuth();
-                
-                // --- UPDATED: Optimized Dynamic Collection Hook ---
-                const useCollection = (collectionName, queryConstraints = []) => {
-                    const [data, setData] = useState([]);
+                const isAdminUser = userData?.role === 'Admin';
+                const [tier2Ready, setTier2Ready] = useState(false);
+
+                // Phase D: Defer Tier 2 secondary listeners by 800ms so Tier 1 startup collections finish first
+                useEffect(() => {
+                    if (!user) {
+                        setTier2Ready(false);
+                        return;
+                    }
+                    const timer = setTimeout(() => setTier2Ready(true), 800);
+                    return () => clearTimeout(timer);
+                }, [user]);
+
+                // --- UPDATED: Optimized Dynamic Collection Hook (supports tiered loading & 0ms boot cache) ---
+                const useCollection = (collectionName, queryConstraints = [], enabled = true, enableBootCache = false) => {
+                    const userUid = user?.uid || null;
+                    const [liveState, setLiveState] = useState({ uid: null, data: EMPTY_ARRAY });
+
+                    // Phase E: Synchronously hydrate cached Tier 1 data on the very first render (0ms)
+                    const cachedData = useMemo(() => {
+                        if (!userUid || !enabled || !enableBootCache) return null;
+                        return readBootCache(userUid, collectionName);
+                    }, [userUid, enabled, enableBootCache, collectionName]);
+                    const hasBootCacheRef = useRef(false);
+                    hasBootCacheRef.current = Array.isArray(cachedData) && cachedData.length > 0;
                     
                     // Deep compare constraints to avoid infinite loops
                     const constraintsKey = JSON.stringify(
@@ -500,11 +954,14 @@
                     );
     
                     useEffect(() => {
-                        if (!user) {
-                            setData([]);
+                        if (!userUid || !enabled) {
+                            if (!userUid) {
+                                setLiveState(prev => (prev.uid === null && prev.data.length === 0 ? prev : { uid: null, data: EMPTY_ARRAY }));
+                            }
                             return;
-                        };
+                        }
                         const { collection, onSnapshot, query, where, orderBy, limit } = window.Firebase;
+                        let cancelCacheWrite = null;
                         
                         let colRef = collection(window.db, collectionName);
                         let q = colRef;
@@ -521,31 +978,83 @@
     
                         const unsubscribe = onSnapshot(q, (snapshot) => {
                             const items = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-                            setData(items);
+                            // Avoid flashing empty state from an unhydrated offline snapshot when valid boot cache exists
+                            const isEmptyOfflineBoot = !!(enableBootCache && snapshot.metadata?.fromCache && items.length === 0 && hasBootCacheRef.current);
+                            if (!isEmptyOfflineBoot) {
+                                setLiveState({ uid: userUid, data: items });
+                            }
+
+                            // Persist compact snapshot during idle time (skip empty offline snapshots)
+                            if (enableBootCache && (!snapshot.metadata?.fromCache || items.length > 0)) {
+                                if (cancelCacheWrite) cancelCacheWrite();
+                                cancelCacheWrite = scheduleIdleWrite(() => {
+                                    writeBootCache(userUid, collectionName, items);
+                                    cancelCacheWrite = null;
+                                });
+                            }
                         }, (error) => console.error(`Error fetching ${collectionName}:`, error));
                         
-                        return () => unsubscribe();
-                    }, [user, collectionName, constraintsKey]); 
-                    return data;
+                        return () => {
+                            if (cancelCacheWrite) cancelCacheWrite();
+                            unsubscribe();
+                        };
+                    }, [userUid, collectionName, constraintsKey, enabled, enableBootCache]); 
+
+                    if (!userUid) return EMPTY_ARRAY;
+                    if (liveState.uid === userUid) return liveState.data;
+                    return Array.isArray(cachedData) ? cachedData : EMPTY_ARRAY;
                 };
                 // --------------------------------------------------
                 
-                const useDocument = (collectionName, docId) => {
-                    const [data, setData] = useState(null);
+                const useDocument = (collectionName, docId, enabled = true, enableBootCache = false) => {
+                    const userUid = user?.uid || null;
+                    const docCacheKey = `${collectionName}_${docId}`;
+                    const [liveState, setLiveState] = useState({ uid: null, data: null });
+
+                    // Phase E: Synchronously hydrate cached settings doc on first render (0ms)
+                    const cachedDoc = useMemo(() => {
+                        if (!userUid || !enabled || !enableBootCache) return null;
+                        return readBootCache(userUid, docCacheKey);
+                    }, [userUid, enabled, enableBootCache, docCacheKey]);
+                    const hasCachedDocRef = useRef(false);
+                    hasCachedDocRef.current = cachedDoc !== null && cachedDoc !== undefined;
+
                     useEffect(() => {
-                        if (!user) {
-                            setData(null);
+                        if (!userUid || !enabled) {
+                            if (!userUid) {
+                                setLiveState(prev => (prev.uid === null && prev.data === null ? prev : { uid: null, data: null }));
+                            }
                             return;
                         }
                         const { doc, onSnapshot } = window.Firebase;
+                        let cancelCacheWrite = null;
+
                         const unsubscribe = onSnapshot(doc(window.db, collectionName, docId), (docSnap) => {
-                            if (docSnap.exists()) setData(docSnap.data());
-                            else setData(null);
-                        });
-                        return () => unsubscribe();
-                    }, [user, collectionName, docId]);
-                    return data;
-                }
+                            const nextData = docSnap.exists() ? docSnap.data() : null;
+                            const isEmptyOfflineBoot = !!(enableBootCache && docSnap.metadata?.fromCache && !nextData && hasCachedDocRef.current);
+                            if (!isEmptyOfflineBoot) {
+                                setLiveState({ uid: userUid, data: nextData });
+                            }
+
+                            if (enableBootCache && (!docSnap.metadata?.fromCache || nextData)) {
+                                if (cancelCacheWrite) cancelCacheWrite();
+                                cancelCacheWrite = scheduleIdleWrite(() => {
+                                    writeBootCache(userUid, docCacheKey, nextData);
+                                    cancelCacheWrite = null;
+                                });
+                            }
+                        }, (error) => console.error(`Error fetching ${collectionName}/${docId}:`, error));
+
+                        return () => {
+                            if (cancelCacheWrite) cancelCacheWrite();
+                            unsubscribe();
+                        };
+                    }, [userUid, collectionName, docId, enabled, enableBootCache, docCacheKey]);
+
+                    if (!userUid) return null;
+                    if (liveState.uid === userUid) return liveState.data;
+                    return cachedDoc;
+                };
     
                 // --- NEW: Query Definitions to Prevent Database Read Bloat ---
                 // Fetches data from Jan 1st of the previous year to drastically limit read volume on scaling
@@ -642,34 +1151,37 @@
                     { type: 'limit', val: 100 }
                 ];
 
+                // Phase D: Tier 1 (Immediate) vs Tier 2 (Deferred 800ms); removed dead bankStatements & personalCashflowStatements listeners
+                // Phase E: Enable 0ms localStorage boot cache for shops, employees, and 60-day hot cashDrops
                 const collections = {
-                    shops: useCollection('shops'),
-                    employees: useCollection('employees'),
-                    vendors: useCollection('vendors'),
-                    businessExpenseCategories: useCollection('businessExpenseCategories'),
-                    familyExpenseCategories: useCollection('familyExpenseCategories'),
-                    cashDrops: useCollection('cashDrops', hotCashDropsQuery),
+                    // Tier 1: Critical startup collections (load immediately + 0ms boot cache on core sets)
+                    shops: useCollection('shops', [], true, true),
+                    employees: useCollection('employees', [], true, true),
+                    cashDrops: useCollection('cashDrops', hotCashDropsQuery, true, true),
                     purchaseOrders: useCollection('purchaseOrders', financialDateQuery),
-                    internalTransfers: useCollection('internalTransfers', financialDateQuery),
-                    businessExpenses: useCollection('businessExpenses', financialDateQuery),
-                    familyExpenses: useCollection('familyExpenses', financialDateQuery),
-                    bankStatements: useCollection('bankStatements', financialDateQuery),
-                    personalCashflowStatements: useCollection('personalCashflowStatements', financialDateQuery),
-                    saleMarginHistory: useCollection('saleMarginHistory'),
-                    shopTargetHistory: useCollection('shopTargetHistory'), 
-                    socialPosts: useCollection('socialPosts', socialFeedQuery),
-                    dailySOPs: useCollection('dailySOPs', stringDateQuery),
-                    maintenanceIssues: useCollection('maintenanceIssues'), 
-                    familyWallet: useCollection('familyWallet'), 
-                    deposits: useCollection('weeklyDeposits'), 
-                    gcaAdjustments: useCollection('gcaAdjustments'),
-                    banks: useCollection('banks'), 
-                    auditLogs: useCollection('auditLogs', auditLogQuery), // <-- ADDED
-                    capitalInvestments: useCollection('capitalInvestments'), // <-- ADDED CAPEX
-                    closedMonths: useCollection('closedMonths'), // <-- NEW: Month-End Close Snapshot
-                    lossAndRecovery: useCollection('lossAndRecovery'), // <-- ADDED Phase 1
-                    fixedExpenses: useCollection('fixedExpenses'), // <-- NEW: Fixed Expenses
-                    crossPromoProducts: useCollection('crossPromoProducts'), // <-- NEW: Cross Promo Products
+                    maintenanceIssues: useCollection('maintenanceIssues'),
+
+                    // Tier 2: Secondary collections (deferred 800ms after auth hydration)
+                    vendors: useCollection('vendors', [], tier2Ready),
+                    businessExpenseCategories: useCollection('businessExpenseCategories', [], tier2Ready),
+                    familyExpenseCategories: useCollection('familyExpenseCategories', [], tier2Ready),
+                    internalTransfers: useCollection('internalTransfers', financialDateQuery, tier2Ready),
+                    businessExpenses: useCollection('businessExpenses', financialDateQuery, tier2Ready),
+                    familyExpenses: useCollection('familyExpenses', financialDateQuery, tier2Ready),
+                    saleMarginHistory: useCollection('saleMarginHistory', [], tier2Ready),
+                    shopTargetHistory: useCollection('shopTargetHistory', [], tier2Ready),
+                    socialPosts: useCollection('socialPosts', socialFeedQuery, tier2Ready),
+                    dailySOPs: useCollection('dailySOPs', stringDateQuery, tier2Ready),
+                    familyWallet: useCollection('familyWallet', [], tier2Ready),
+                    deposits: useCollection('weeklyDeposits', [], tier2Ready),
+                    gcaAdjustments: useCollection('gcaAdjustments', [], tier2Ready),
+                    banks: useCollection('banks', [], tier2Ready),
+                    auditLogs: useCollection('auditLogs', auditLogQuery, tier2Ready && isAdminUser), // Admin-only listener
+                    capitalInvestments: useCollection('capitalInvestments', [], tier2Ready),
+                    closedMonths: useCollection('closedMonths', [], tier2Ready),
+                    lossAndRecovery: useCollection('lossAndRecovery', [], tier2Ready),
+                    fixedExpenses: useCollection('fixedExpenses', [], tier2Ready),
+                    crossPromoProducts: useCollection('crossPromoProducts', [], tier2Ready),
                 };
 
                 // --- OPTIMIZED: Split lookup maps & per-collection memoization so 1 write doesn't re-map all 17 collections ---
@@ -800,8 +1312,8 @@
                 const mappedCrossPromoProducts = useMemo(() => mapNames(collections.crossPromoProducts, [], ['shop', 'shops']), [collections.crossPromoProducts, mapNames]);
                 // -------------------------------------------------------------------------
     
-                const appSettings = useDocument("settings", "app") || { exchangeRate: 4000 };
-                const sopSettings = useDocument("settings", "sop");
+                const appSettings = useDocument("settings", "app", true, true) || DEFAULT_APP_SETTINGS;
+                const sopSettings = useDocument("settings", "sop", tier2Ready);
     
                 const checkMonthLock = useCallback((dateValue) => {
                     if (!dateValue || !collections.closedMonths) return false;
@@ -845,8 +1357,6 @@
                     vendors: collections.vendors,
                     businessExpenseCategories: collections.businessExpenseCategories,
                     familyExpenseCategories: collections.familyExpenseCategories,
-                    bankStatements: collections.bankStatements,
-                    personalCashflowStatements: collections.personalCashflowStatements,
                     closedMonths: collections.closedMonths,
                     cashDrops: mappedCashDrops,
                     purchaseOrders: mappedPurchaseOrders,
@@ -888,7 +1398,6 @@
                 }), [
                     collections.shops, collections.employees, collections.vendors,
                     collections.businessExpenseCategories, collections.familyExpenseCategories,
-                    collections.bankStatements, collections.personalCashflowStatements,
                     collections.closedMonths, collections.familyWallet, collections.banks,
                     mappedCashDrops, mappedPurchaseOrders, mappedInternalTransfers,
                     mappedBusinessExpenses, mappedFamilyExpenses, mappedDailySOPs, mappedMaintenanceIssues,
@@ -1756,16 +2265,18 @@
                 const baseClasses = "fixed top-5 right-5 z-[100] flex items-center w-full max-w-xs p-4 space-x-4 rounded-lg shadow-lg space-x border";
                 const typeClasses = { 
                     success: 'text-green-200 bg-slate-800 border-green-500', 
-                    error: 'text-red-200 bg-slate-800 border-red-500' 
+                    error: 'text-red-200 bg-slate-800 border-red-500',
+                    info: 'text-blue-200 bg-slate-800 border-blue-500'
                 };
                 const icons = { 
                     success: <Icon name="CheckCircle" className="text-green-400" />, 
-                    error: <Icon name="XCircle" className="text-red-400" /> 
+                    error: <Icon name="XCircle" className="text-red-400" />,
+                    info: <Icon name="Info" className="text-blue-400" />
                 };
     
                 return (
-                    <div className={`${baseClasses} ${typeClasses[type]} notification-enter`} role="alert">
-                        <div className="flex-shrink-0">{icons[type]}</div>
+                    <div className={`${baseClasses} ${typeClasses[type] || typeClasses.info} notification-enter`} role="alert">
+                        <div className="flex-shrink-0">{icons[type] || icons.info}</div>
                         <div className="pl-4 text-sm font-medium">{message}</div>
                         <button onClick={onClose} className="ml-auto -mx-1.5 -my-1.5 text-slate-400 hover:text-slate-100 rounded-lg focus:ring-2 focus:ring-slate-500 p-1.5 hover:bg-slate-700 inline-flex h-8 w-8">
                             <span className="sr-only">Close</span>
@@ -5507,34 +6018,35 @@
                     return shops.filter(s => userData.shopIds?.includes(s.id));
                 }, [shops, userData]);
     
-                const handleExport = useCallback(() => {
-                    if (!window.XLSX) {
-                        showNotification("Excel library not loaded yet.", "error");
-                        return;
+                const handleExport = useCallback(async () => {
+                    try {
+                        const XLSX = await ensureXlsx();
+                        const ledgerExport = promoReports.map(r => {
+                            return {
+                                "Date & Time": formatInCambodiaDateAndTime(r.createdAt),
+                                "Staff": r.staff || 'N/A',
+                                "From Shop": r.shop,
+                                "To Shop": r.promoPayToShop,
+                                "QTY": r.promoQty || 1,
+                                "Base Amount": r.promoBaseAmount || 0,
+                                "Disc": r.promoDisc || '30%',
+                                "Total Payout": r.promoAmount || 0,
+                                "Total Cost": r.promoTotalCost !== undefined ? r.promoTotalCost : 'N/A',
+                                "Net Profit": r.promoNetProfit !== undefined ? r.promoNetProfit : 'N/A',
+                                "Detail": r.promoDetail || ''
+                            };
+                        });
+        
+                        const wb = XLSX.utils.book_new();
+                        const wsLedger = XLSX.utils.json_to_sheet(ledgerExport);
+                        XLSX.utils.book_append_sheet(wb, wsLedger, "Detailed Ledger");
+        
+                        XLSX.writeFile(wb, `Cross_Shop_Promotion_Report_${filters.month}.xlsx`);
+                        showNotification("Exported successfully!", "success");
+                    } catch (err) {
+                        console.error("Cross-shop promo export error:", err);
+                        showNotification("Failed to load Excel library.", "error");
                     }
-                    
-                    const ledgerExport = promoReports.map(r => {
-                        return {
-                            "Date & Time": formatInCambodiaDateAndTime(r.createdAt),
-                            "Staff": r.staff || 'N/A',
-                            "From Shop": r.shop,
-                            "To Shop": r.promoPayToShop,
-                            "QTY": r.promoQty || 1,
-                            "Base Amount": r.promoBaseAmount || 0,
-                            "Disc": r.promoDisc || '30%',
-                            "Total Payout": r.promoAmount || 0,
-                            "Total Cost": r.promoTotalCost !== undefined ? r.promoTotalCost : 'N/A',
-                            "Net Profit": r.promoNetProfit !== undefined ? r.promoNetProfit : 'N/A',
-                            "Detail": r.promoDetail || ''
-                        };
-                    });
-    
-                    const wb = window.XLSX.utils.book_new();
-                    const wsLedger = window.XLSX.utils.json_to_sheet(ledgerExport);
-                    window.XLSX.utils.book_append_sheet(wb, wsLedger, "Detailed Ledger");
-    
-                    window.XLSX.writeFile(wb, `Cross_Shop_Promotion_Report_${filters.month}.xlsx`);
-                    showNotification("Exported successfully!", "success");
                 }, [promoReports, filters.month, showNotification]);
     
                 const globalPromoTotal = useMemo(() => {
@@ -5945,16 +6457,17 @@
                 // 3. Handlers
                 const handleFilterChange = (e) => setFilters(prev => ({ ...prev, [e.target.name]: e.target.value }));
     
-                const handleExport = () => {
-                     const dataToExport = comparisonData.map(row => ({
+                const handleExport = async () => {
+                    const dataToExport = comparisonData.map(row => ({
                         "Shop": row.shopName,
                         [`Period A (${filters.periodA})`]: row.salesA,
                         [`Period B (${filters.periodB})`]: row.salesB,
                         "Variance (Val)": row.varianceVal,
                         "Variance (%)": row.variancePct.toFixed(2) + '%'
                     }));
-                    exportToExcel(dataToExport, "Comparison_Report.xlsx", "Comparison");
-                    showNotification("Exported successfully!", "success");
+                    const success = await exportToExcel(dataToExport, "Comparison_Report.xlsx", "Comparison");
+                    if (success) showNotification("Exported successfully!", "success");
+                    else showNotification("Failed to load Excel library.", "error");
                 };
     
                 const grandTotals = useMemo(() => {
@@ -6267,11 +6780,7 @@
                 // -----------------------------------
     
                 // --- RESTORED: Missing Handlers ---
-                const handleExport = useCallback(() => {
-                    if (!window.XLSX) {
-                        showNotification("Excel library not loaded yet.", "error");
-                        return;
-                    }
+                const handleExport = useCallback(async () => {
                     const dataToExport = filteredData.map(item => ({
                         "Date": formatInCambodiaDateOnly(item.date),
                         "Shop": item.shop,
@@ -6284,8 +6793,9 @@
                         "Reported By": item.createdByName || 'Unknown',
                         "Note": item.note || ''
                     }));
-                    exportToExcel(dataToExport, `Loss_And_Breakage_Report_${new Date().toISOString().split('T')[0]}.xlsx`, "Loss & Breakage");
-                    showNotification("Exported successfully!", "success");
+                    const success = await exportToExcel(dataToExport, `Loss_And_Breakage_Report_${new Date().toISOString().split('T')[0]}.xlsx`, "Loss & Breakage");
+                    if (success) showNotification("Exported successfully!", "success");
+                    else showNotification("Failed to load Excel library.", "error");
                 }, [filteredData, showNotification]);
     
                 const handleDelete = async () => {
@@ -7987,7 +8497,7 @@
                     }, { cashUsd: 0, cashKhr: 0, bankUsd: 0, bankKhr: 0, cashExchange: 0, netSale: 0 })
                 }, [filteredAndAggregatedData]);
                 
-                const handleExport = useCallback(() => {
+                const handleExport = useCallback(async () => {
                     if (!filteredAndAggregatedData?.data) return;
                     const dataToExport = filteredAndAggregatedData.data.map(row => 
                         (filteredAndAggregatedData.type === 'detailed') ? {
@@ -7999,9 +8509,9 @@
                             'Cash USD': row.cashUsd, 'Cash KHR': row.cashKhr, 'Bank USD': row.bankUsd, 'Bank KHR': row.bankKhr
                         }
                     );
-                    const success = exportToExcel(dataToExport, `Cash_Drop_Report_${new Date().toISOString().split('T')[0]}.xlsx`);
-                    if(success) showNotification("Exported successfully!", "success");
-    
+                    const success = await exportToExcel(dataToExport, `Cash_Drop_Report_${new Date().toISOString().split('T')[0]}.xlsx`);
+                    if (success) showNotification("Exported successfully!", "success");
+                    else showNotification("Failed to load Excel library.", "error");
                 }, [filteredAndAggregatedData, filters.dueTime, showNotification]);
     
                 return (
@@ -8375,11 +8885,12 @@
                     return iitPaymentData.reduce((sum, item) => sum + item.totalAmount, 0);
                 }, [iitPaymentData]);
                 
-                const handleExport = useCallback(() => {
+                const handleExport = useCallback(async () => {
                     const dataToExport = iitPaymentData.map((item, index) => ({ "No.": index + 1, "Source Shop": item.receiver, "Des. Shop": item.payee, "Total Amount (៛)": item.totalAmount }));
                     dataToExport.push({ "No.": "", "Source Shop": "Sub-Total", "Des. Shop": "", "Total Amount (៛)": subtotal });
-                    exportToExcel(dataToExport, "IIT_Payment_Report.xlsx", "IIT Payments");
-                    showNotification("IIT Payment Report exported!", "success");
+                    const success = await exportToExcel(dataToExport, "IIT_Payment_Report.xlsx", "IIT Payments");
+                    if (success) showNotification("IIT Payment Report exported!", "success");
+                    else showNotification("Failed to load Excel library.", "error");
                 }, [iitPaymentData, subtotal, showNotification]);
     
                 const dateRangeText = { 'this_month': 'This Month', 'last_month': 'Last Month', 'this_year': 'This Year', 'by_month': `Month: ${filters.month}` }[filters.dateRangeType];
@@ -8511,7 +9022,8 @@
                     setIsCapturing(true);
                     setTimeout(async () => {
                         try {
-                            const canvas = await html2canvas(printRef.current, { useCORS: true, scale: 2, backgroundColor: '#0f172a' });
+                            const h2c = await ensureHtml2Canvas();
+                            const canvas = await h2c(printRef.current, { useCORS: true, scale: 2, backgroundColor: '#0f172a' });
                             const image = canvas.toDataURL("image/png", 1.0);
                             const link = document.createElement('a');
                             link.href = image;
@@ -9324,24 +9836,28 @@
                 };
                 // ---------------------------------
     
-                const handleExport = useCallback(() => {
-                   // ... existing export logic ...
-                   if (!window.XLSX) { showNotification("Excel library not loaded yet.", "error"); return; }
-                    const exchangeRate = appSettings.exchangeRate || 4100;
-                    const dataToExport = filteredPOs.map(po => {
-                        const subTotal = (po.amountKhr || 0) + ((po.amountUsd || 0) * exchangeRate);
-                        const vendorDetails = vendors.find(v => v.name === po.vendor);
-                        const bankInfo = vendorDetails ? `${vendorDetails.bankName || ''} KHR:${vendorDetails.accNoKhr || '-'} USD:${vendorDetails.accNoUsd || '-'}` : '';
-                        return {
-                            "PO Date": formatInCambodiaDateAndTime(po.date), "PO N": po.poNumber || '', "Shop": po.shop, "Vendor": po.vendor, "Vendor Bank": bankInfo, "Order By": po.orderBy,
-                            "Amount KHR": po.amountKhr || 0, "Amount USD": po.amountUsd || 0, "Sub-Total (៛)": subTotal,
-                            "Status": po.status, "Paid At": po.paidAt ? formatInCambodiaTime(po.paidAt) : 'N/A', "Note": po.note || ''
-                        }
-                    });
-                    const ws = window.XLSX.utils.json_to_sheet(dataToExport);
-                    const wb = window.XLSX.utils.book_new();
-                    window.XLSX.utils.book_append_sheet(wb, ws, "PurchaseOrders");
-                    window.XLSX.writeFile(wb, "PurchaseOrder_History.xlsx");
+                const handleExport = useCallback(async () => {
+                    try {
+                        const XLSX = await ensureXlsx();
+                        const exchangeRate = appSettings.exchangeRate || 4100;
+                        const dataToExport = filteredPOs.map(po => {
+                            const subTotal = (po.amountKhr || 0) + ((po.amountUsd || 0) * exchangeRate);
+                            const vendorDetails = vendors.find(v => v.name === po.vendor);
+                            const bankInfo = vendorDetails ? `${vendorDetails.bankName || ''} KHR:${vendorDetails.accNoKhr || '-'} USD:${vendorDetails.accNoUsd || '-'}` : '';
+                            return {
+                                "PO Date": formatInCambodiaDateAndTime(po.date), "PO N": po.poNumber || '', "Shop": po.shop, "Vendor": po.vendor, "Vendor Bank": bankInfo, "Order By": po.orderBy,
+                                "Amount KHR": po.amountKhr || 0, "Amount USD": po.amountUsd || 0, "Sub-Total (៛)": subTotal,
+                                "Status": po.status, "Paid At": po.paidAt ? formatInCambodiaTime(po.paidAt) : 'N/A', "Note": po.note || ''
+                            };
+                        });
+                        const ws = XLSX.utils.json_to_sheet(dataToExport);
+                        const wb = XLSX.utils.book_new();
+                        XLSX.utils.book_append_sheet(wb, ws, "PurchaseOrders");
+                        XLSX.writeFile(wb, "PurchaseOrder_History.xlsx");
+                    } catch (err) {
+                        console.error("PO export error:", err);
+                        showNotification("Failed to load Excel library.", "error");
+                    }
                 }, [showNotification, filteredPOs, appSettings.exchangeRate, vendors]);
                 
                 return (
@@ -10171,8 +10687,8 @@
                     }, { khr: 0, usd: 0, subTotal: 0 });
                 }, [filteredTransfers, appSettings.exchangeRate]);
                 
-                const handleExport = useCallback(() => {
-                     const exchangeRate = appSettings.exchangeRate || 4100;
+                const handleExport = useCallback(async () => {
+                    const exchangeRate = appSettings.exchangeRate || 4100;
                     const dataToExport = filteredTransfers.map(t => {
                         const subTotal = (t.amountKhr || 0) + ((t.amountUsd || 0) * exchangeRate);
                         return { 
@@ -10188,8 +10704,9 @@
                             "Note": t.note || '' 
                         };
                     });
-                    exportToExcel(dataToExport, "Internal_Transfers.xlsx", "Transfers");
-                    showNotification("Exported successfully!", "success");
+                    const success = await exportToExcel(dataToExport, "Internal_Transfers.xlsx", "Transfers");
+                    if (success) showNotification("Exported successfully!", "success");
+                    else showNotification("Failed to load Excel library.", "error");
                 }, [filteredTransfers, appSettings.exchangeRate, showNotification]);
     
                 const canEditDelete = isAdmin || isShopManager;
@@ -10525,15 +11042,16 @@
                     return activeVendorsData.slice(startIndex, startIndex + vendorPageSize);
                 }, [activeVendorsData, vendorPage, vendorPageSize]);
                 
-                const handleExport = useCallback(() => {
+                const handleExport = useCallback(async () => {
                     const dataToExport = activeVendorsData.map(vendor => ({
                         "Vendor": vendor.name,
                         "POs": vendor.poCount,
                         "Total Amount (៛)": vendor.totalAmountKhr,
                         "Balance Due (៛)": vendor.balanceDueKhr
                     }));
-                    exportToExcel(dataToExport, "Vendor_Activity.xlsx", "Active Vendors");
-                    showNotification("Vendor activity exported!", "success");
+                    const success = await exportToExcel(dataToExport, "Vendor_Activity.xlsx", "Active Vendors");
+                    if (success) showNotification("Vendor activity exported!", "success");
+                    else showNotification("Failed to load Excel library.", "error");
                 }, [activeVendorsData, showNotification]);
     
                 return (
@@ -10774,7 +11292,7 @@
                     );
                 }, [vendors, searchTerm]);
                 
-                const handleExport = useCallback(() => {
+                const handleExport = useCallback(async () => {
                     const dataToExport = filteredVendors.map(vendor => ({
                         "Name": vendor.name,
                         "Contact Person": vendor.contactPerson || '',
@@ -10784,8 +11302,9 @@
                         "Account No (KHR)": vendor.accNoKhr || '',
                         "Account No (USD)": vendor.accNoUsd || ''
                     }));
-                    exportToExcel(dataToExport, "Vendors_List.xlsx", "Vendors");
-                    showNotification("Vendors list exported!", "success");
+                    const success = await exportToExcel(dataToExport, "Vendors_List.xlsx", "Vendors");
+                    if (success) showNotification("Vendors list exported!", "success");
+                    else showNotification("Failed to load Excel library.", "error");
                 }, [filteredVendors, showNotification]);
     
                 return (
@@ -11268,20 +11787,25 @@
                     finally { if (isMounted.current) { setDeletingExpense(null); setIsDeleting(false); } }
                 };
                 
-                const handleExport = useCallback(() => {
-                    if (!window.XLSX) { showNotification("Excel library not loaded yet.", "error"); return; }
-                    const dataToExport = displayedExpenses.map(exp => {
-                        if (isAggregated) {
-                             return { "Shop/Paid By": exp.shop, "Type": exp.type, "Category": exp.category, "Transactions Count": exp.count, "Total KHR": exp.amountKhr, "Total USD": exp.amountUsd, "Grand Total (KHR)": exp.totalAmountKhr };
-                        } else {
-                            return { "Date": formatInCambodiaDateOnly(exp.date), "Type": exp.type, "Shop/Paid By": exp.shop || exp.paidBy || 'N/A', "Category": exp.category, "Recorded By": exp.recordedBy || 'N/A', "Amount KHR": exp.amountKhr || 0, "Amount USD": exp.amountUsd || 0, "Total Amount (KHR)": exp.totalAmountKhr, "Note": exp.note || '' };
-                        }
-                    });
-                    const ws = window.XLSX.utils.json_to_sheet(dataToExport);
-                    const wb = window.XLSX.utils.book_new();
-                    window.XLSX.utils.book_append_sheet(wb, ws, isAggregated ? "Expense Summary" : "Expense Details");
-                    window.XLSX.writeFile(wb, isAggregated ? "Expense_Summary_Report.xlsx" : "Expense_Detailed_Report.xlsx");
-                    showNotification("Exported successfully!", "success");
+                const handleExport = useCallback(async () => {
+                    try {
+                        const XLSX = await ensureXlsx();
+                        const dataToExport = displayedExpenses.map(exp => {
+                            if (isAggregated) {
+                                return { "Shop/Paid By": exp.shop, "Type": exp.type, "Category": exp.category, "Transactions Count": exp.count, "Total KHR": exp.amountKhr, "Total USD": exp.amountUsd, "Grand Total (KHR)": exp.totalAmountKhr };
+                            } else {
+                                return { "Date": formatInCambodiaDateOnly(exp.date), "Type": exp.type, "Shop/Paid By": exp.shop || exp.paidBy || 'N/A', "Category": exp.category, "Recorded By": exp.recordedBy || 'N/A', "Amount KHR": exp.amountKhr || 0, "Amount USD": exp.amountUsd || 0, "Total Amount (KHR)": exp.totalAmountKhr, "Note": exp.note || '' };
+                            }
+                        });
+                        const ws = XLSX.utils.json_to_sheet(dataToExport);
+                        const wb = XLSX.utils.book_new();
+                        XLSX.utils.book_append_sheet(wb, ws, isAggregated ? "Expense Summary" : "Expense Details");
+                        XLSX.writeFile(wb, isAggregated ? "Expense_Summary_Report.xlsx" : "Expense_Detailed_Report.xlsx");
+                        showNotification("Exported successfully!", "success");
+                    } catch (err) {
+                        console.error("Expense export error:", err);
+                        showNotification("Failed to load Excel library.", "error");
+                    }
                 }, [displayedExpenses, isAggregated, showNotification]);
     
                 const ExpenseViewModal = ({ expense, onClose, onEdit, userData }) => {
@@ -13869,23 +14393,29 @@
                     return () => { isMounted.current = false; };
                 }, []);
     
-                const handleDownloadTemplate = () => {
-                    const templateData = [{
-                        name: "John Doe",
-                        nickName: "Johnny",
-                        email: "john.doe@example.com",
-                        password: "password123",
-                        position: "Cashier",
-                        role: "Staff", // Must be Admin, Shop Manager, or Staff
-                        status: "Active", // Must be Active or Inactive
-                        shopNames: "JLW KTL,JLW BKK", // Comma-separated list of shop names
-                        accessiblePages: "cashDrop,purchaseOrder", // Comma-separated list of page IDs
-                        "Instructions / Notes (DELETE THIS ROW)": "role: Must be 'Admin', 'Shop Manager', or 'Staff'. | status: Must be 'Active' or 'Inactive'. | shopNames: Comma-separated list of exact shop names (e.g., JLW KTL,JLW BKK). | accessiblePages: Comma-separated list of page IDs (e.g., cashDrop, purchaseOrder, cashflowReport, settings)."
-                    }];
-                    const ws = window.XLSX.utils.json_to_sheet(templateData);
-                    const wb = window.XLSX.utils.book_new();
-                    window.XLSX.utils.book_append_sheet(wb, ws, "Employees");
-                    window.XLSX.writeFile(wb, "Employee_Import_Template.xlsx");
+                const handleDownloadTemplate = async () => {
+                    try {
+                        const XLSX = await ensureXlsx();
+                        const templateData = [{
+                            name: "John Doe",
+                            nickName: "Johnny",
+                            email: "john.doe@example.com",
+                            password: "password123",
+                            position: "Cashier",
+                            role: "Staff", // Must be Admin, Shop Manager, or Staff
+                            status: "Active", // Must be Active or Inactive
+                            shopNames: "JLW KTL,JLW BKK", // Comma-separated list of shop names
+                            accessiblePages: "cashDrop,purchaseOrder", // Comma-separated list of page IDs
+                            "Instructions / Notes (DELETE THIS ROW)": "role: Must be 'Admin', 'Shop Manager', or 'Staff'. | status: Must be 'Active' or 'Inactive'. | shopNames: Comma-separated list of exact shop names (e.g., JLW KTL,JLW BKK). | accessiblePages: Comma-separated list of page IDs (e.g., cashDrop, purchaseOrder, cashflowReport, settings)."
+                        }];
+                        const ws = XLSX.utils.json_to_sheet(templateData);
+                        const wb = XLSX.utils.book_new();
+                        XLSX.utils.book_append_sheet(wb, ws, "Employees");
+                        XLSX.writeFile(wb, "Employee_Import_Template.xlsx");
+                    } catch (err) {
+                        console.error("Template download error:", err);
+                        showNotification("Failed to load Excel library.", "error");
+                    }
                 };
     
                 const handleFileChange = (e) => {
@@ -13893,15 +14423,21 @@
                     if (!file) return;
     
                     const reader = new FileReader();
-                    reader.onload = (evt) => {
-                        const bstr = evt.target.result;
-                        const wb = window.XLSX.read(bstr, { type: 'binary' });
-                        const wsname = wb.SheetNames[0];
-                        const ws = wb.Sheets[wsname];
-                        const data = window.XLSX.utils.sheet_to_json(ws);
-                        setParsedData(data);
-                        setImportLog([]);
-                        showNotification(`File parsed. Found ${data.length} records.`, "success");
+                    reader.onload = async (evt) => {
+                        try {
+                            const XLSX = await ensureXlsx();
+                            const bstr = evt.target.result;
+                            const wb = XLSX.read(bstr, { type: 'binary' });
+                            const wsname = wb.SheetNames[0];
+                            const ws = wb.Sheets[wsname];
+                            const data = XLSX.utils.sheet_to_json(ws);
+                            setParsedData(data);
+                            setImportLog([]);
+                            showNotification(`File parsed. Found ${data.length} records.`, "success");
+                        } catch (err) {
+                            console.error("Excel parse error:", err);
+                            showNotification("Failed to read Excel file.", "error");
+                        }
                     };
                     reader.readAsBinaryString(file);
                 };
@@ -15179,12 +15715,7 @@
                 }, [ledgerData, startMonth, endMonth, filterType]);
                 // --------------------------------------------------------------------
     
-                const handleExport = useCallback(() => {
-                    if (!window.XLSX) {
-                        showNotification("Excel library not loaded yet.", "error");
-                        return;
-                    }
-    
+                const handleExport = useCallback(async () => {
                     const dataToExport = [];
     
                     // 1. Opening Balance Row
@@ -15224,10 +15755,12 @@
                     });
     
                     const filename = `GCA_Tracer_Ledger_${selectedShop.replace(/[^a-z0-9]/gi, '_')}_${periodDisplay.replace(' ', '_')}.xlsx`;
-                    const success = exportToExcel(dataToExport, filename, "GCA Tracer");
+                    const success = await exportToExcel(dataToExport, filename, "GCA Tracer");
                     
                     if (success) {
                         showNotification("Exported successfully!", "success");
+                    } else {
+                        showNotification("Failed to load Excel library.", "error");
                     }
                 }, [periodEvents, periodOpening, periodClosing, totalIn, totalOut, selectedShop, periodDisplay, showNotification]);
     
@@ -16199,11 +16732,7 @@
                 }, [familyWallet]);
     
                 // --- NEW: Export Handler ---
-                const handleExport = useCallback(() => {
-                    if (!window.XLSX) {
-                        showNotification("Excel library not loaded yet.", "error");
-                        return;
-                    }
+                const handleExport = useCallback(async () => {
                     const dataToExport = filteredData.transactions.map(tx => ({
                         "Date": tx.date,
                         "Type": tx.type,
@@ -16213,8 +16742,9 @@
                         "Amount (USD)": tx.amountUsd || 0,
                         "Note": tx.note || ''
                     }));
-                    exportToExcel(dataToExport, `Family_Wallet_${currentPeriodLabel.replace(' ', '_')}.xlsx`, "Wallet Transactions");
-                    showNotification("Exported successfully!", "success");
+                    const success = await exportToExcel(dataToExport, `Family_Wallet_${currentPeriodLabel.replace(' ', '_')}.xlsx`, "Wallet Transactions");
+                    if (success) showNotification("Exported successfully!", "success");
+                    else showNotification("Failed to load Excel library.", "error");
                 }, [filteredData.transactions, currentPeriodLabel, showNotification]);
                 // ---------------------------
     
@@ -16704,7 +17234,8 @@
                     // Allow time for state to update before capturing
                     setTimeout(async () => {
                         try {
-                            const canvas = await html2canvas(printRef.current, { useCORS: true, scale: 2, backgroundColor: '#0f172a' });
+                            const h2c = await ensureHtml2Canvas();
+                            const canvas = await h2c(printRef.current, { useCORS: true, scale: 2, backgroundColor: '#0f172a' });
                             const image = canvas.toDataURL("image/png", 1.0);
                             const link = document.createElement('a');
                             link.href = image;
@@ -16817,7 +17348,14 @@
                 const [password, setPassword] = useState('');
                 const [isLoading, setIsLoading] = useState(false);
                 const [showPassword, setShowPassword] = useState(false);
-                const [rememberMe, setRememberMe] = useState(false);
+                // Phase A: Default "Remember me" to true in standalone Home Screen PWA mode
+                const [rememberMe, setRememberMe] = useState(() => {
+                    try {
+                        return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+                    } catch (e) {
+                        return false;
+                    }
+                });
     
                 const handleLogin = async (e) => {
                     e.preventDefault();
@@ -16841,7 +17379,7 @@
                 };
     
                 return (
-                    <div className="min-h-screen w-full flex items-center justify-center bg-slate-950 relative overflow-hidden font-sans">
+                    <div className="min-h-[100dvh] w-full flex items-center justify-center bg-slate-950 relative overflow-y-auto safe-top safe-bottom font-sans">
                         {/* Background Ambience */}
                         <div className="absolute top-0 left-0 w-full h-full overflow-hidden z-0">
                             <div className="absolute top-[-10%] left-[-10%] w-[500px] h-[500px] bg-blue-600/20 rounded-full blur-[120px] opacity-40 animate-pulse"></div>
@@ -16962,7 +17500,7 @@
                                             />
                                             <span className="ml-2 text-sm text-slate-400 group-hover:text-slate-300 transition-colors">Remember me</span>
                                         </label>
-                                        <a href="#" className="text-sm font-medium text-blue-400 hover:text-blue-300 transition-colors">Forgot password?</a>
+                                        <a href="#" onClick={(e) => { e.preventDefault(); showNotification("Please contact Admin to reset your password.", "info"); }} className="text-sm font-medium text-blue-400 hover:text-blue-300 transition-colors">Forgot password?</a>
                                     </div>
     
                                     <Button 
@@ -17043,8 +17581,8 @@
                 return (
                     <div className="flex h-full text-slate-300">
                         <div className="flex-1 flex flex-col overflow-hidden">
-                            <header className="relative z-30 flex-shrink-0 flex h-16 bg-slate-800/50 backdrop-blur-sm shadow-lg border-b border-slate-700">
-                                 <div className="flex-1 px-4 flex justify-between items-center w-full">
+                            <header className="relative z-30 flex-shrink-0 flex min-h-16 safe-top bg-slate-800/50 backdrop-blur-sm shadow-lg border-b border-slate-700">
+                                 <div className="flex-1 px-4 h-16 flex justify-between items-center w-full">
                                     {/* --- UPDATED HEADER LOGO & TITLE --- */}
                                     <div 
                                         className="flex items-center gap-3 cursor-pointer hover:opacity-80 transition-opacity"
@@ -17077,7 +17615,7 @@
                                  </div>
                             </header>
                             
-                            <main className="flex-1 overflow-y-auto overflow-x-hidden bg-slate-900 p-3 md:p-6 overscroll-contain touch-pan-y">
+                            <main className="flex-1 overflow-y-auto overflow-x-hidden bg-slate-900 p-3 md:p-6 safe-bottom overscroll-contain touch-pan-y">
                                 <div className="max-w-7xl mx-auto">
                                     <PageContent activePage={activePage} getDefaultPage={getDefaultPage} onNavigate={setActivePage} />
                                 </div>
@@ -17115,7 +17653,16 @@
                 // --- REMOVED: Check for invitation link ---
                 
                 if (isLoading) {
-                    return <div className="flex items-center justify-center h-screen bg-slate-900"><Icon name="LoaderCircle" size={48} className="text-blue-500" /></div>;
+                    return (
+                        <div className="boot-splash" aria-label="Restoring session">
+                            <div className="boot-logo">
+                                <Icon name="AppLogo" size={34} className="text-white" />
+                            </div>
+                            <div className="boot-title">JLW <span className="text-blue-400">Manager</span></div>
+                            <div className="boot-subtitle">Restoring session...</div>
+                            <div className="boot-spinner"></div>
+                        </div>
+                    );
                 }
                 
                 // --- SIMPLIFIED: Show AppLayout or LoginPage ---
