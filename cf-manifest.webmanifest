@@ -1,0 +1,26 @@
+{
+  "id": "/cf",
+  "name": "CashFlow Manager",
+  "short_name": "CashFlow",
+  "description": "JLW Business Operations & Financial Management",
+  "start_url": "/cf",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/cf-icon-180.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/cf-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
