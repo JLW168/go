@@ -25343,8 +25343,9 @@
         const [barcodeHeight, setBarcodeHeight] = useState(40);
         const [showShopBadge, setShowShopBadge] = useState(false);
 
+        // Use the selected Shop Name for the label badge (falling back to mappedShop only if name is blank)
         const shopBadgeLabel = selectedShopObj
-            ? String(selectedShopObj.mappedShop || selectedShopObj.name || '').trim()
+            ? String(selectedShopObj.name || selectedShopObj.mappedShop || '').trim()
             : '';
 
         // Preset Management State
@@ -25354,10 +25355,445 @@
         const [showDeletePresetModal, setShowDeletePresetModal] = useState(false);
         const [newPresetName, setNewPresetName] = useState('');
 
-        // Refs for barcode/QR generation
-        const labelRef = useRef(null);
-        const barcodeRef = useRef(null);
-        const qrCodeRef = useRef(null);
+        // Single-source-of-truth High-DPI canvas ref (shared by Live Preview & PDF export)
+        const labelCanvasRef = useRef(null);
+
+        // Phase 1 & 4: High-DPI Canvas Core Helpers (Maps physical mm -> crisp 406 DPI pixel grid)
+        const getSafeLabelDimensions = useCallback(() => ({
+            safeW: Math.min(200, Math.max(10, Number(paperWidth) || 30)),
+            safeH: Math.min(200, Math.max(10, Number(paperHeight) || 20))
+        }), [paperWidth, paperHeight]);
+
+        const drawRoundedRectPath = useCallback((ctx, x, y, w, h, r) => {
+            const radius = Math.min(r, w / 2, h / 2);
+            ctx.beginPath();
+            ctx.moveTo(x + radius, y);
+            ctx.arcTo(x + w, y, x + w, y + h, radius);
+            ctx.arcTo(x + w, y + h, x, y + h, radius);
+            ctx.arcTo(x, y + h, x, y, radius);
+            ctx.arcTo(x, y, x + w, y, radius);
+            ctx.closePath();
+        }, []);
+
+        const renderBarcodeLabelToCanvas = useCallback(async (canvas) => {
+            if (!canvas) return;
+            const { safeW, safeH } = getSafeLabelDimensions();
+            const PX_PER_MM = 16; // ~406 DPI for sharp thermal label text & barcode bars
+            const canvasW = Math.round(safeW * PX_PER_MM);
+            const canvasH = Math.round(safeH * PX_PER_MM);
+
+            canvas.width = canvasW;
+            canvas.height = canvasH;
+
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return;
+
+            // Ensure Noto Sans Khmer (៛) is loaded before measuring/drawing
+            try {
+                if (document.fonts && document.fonts.ready) {
+                    await document.fonts.ready;
+                }
+            } catch (e) {}
+
+            // Pure white background (immune to Day/Night mode CSS overrides)
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvasW, canvasH);
+
+            // Scale factor anchored to the 150px preview baseline so all existing presets match proportions
+            const uiScale = canvasW / 150;
+            const padX = Math.max(8, Math.round(canvasW * 0.035));
+            const padY = Math.max(6, Math.round(canvasH * 0.035));
+            const usableW = canvasW - padX * 2;
+            const fontFamily = "'Noto Sans Khmer', Arial, Helvetica, sans-serif";
+
+            // 1. Top Row: Selling Price + Optional Shop Name Badge on the exact same horizontal line
+            const priceText = `៛${khrFormatter.format(effectivePrice)}`;
+            const hasBadge = Boolean(showShopBadge && shopBadgeLabel);
+            const rawUpperBadge = hasBadge ? shopBadgeLabel.toUpperCase() : '';
+            const badgeText = rawUpperBadge.length > 18 ? `${rawUpperBadge.slice(0, 17)}…` : rawUpperBadge;
+
+            let priceFontPx = Math.max(8, Number(priceTextSize) || 20) * uiScale;
+            let badgeFontPx = Math.max(7, (Number(vendorTextSize) || 14) * 0.65) * uiScale;
+            let gapPx = hasBadge ? Math.round(5 * uiScale) : 0;
+
+            const measureHeaderRow = (pPx, bPx, gPx) => {
+                ctx.font = `700 ${pPx}px ${fontFamily}`;
+                const pW = ctx.measureText(priceText).width;
+                if (!hasBadge) {
+                    return { pW, bW: 0, bH: 0, totalW: pW, rowH: pPx * 1.1 };
+                }
+                ctx.font = `700 ${bPx}px ${fontFamily}`;
+                const bTextW = ctx.measureText(badgeText).width;
+                const bPadX = Math.max(4, bPx * 0.45);
+                const bW = Math.ceil(bTextW + bPadX * 2);
+                const bH = Math.ceil(bPx * 1.48);
+                return { pW, bW, bH, totalW: pW + gPx + bW, rowH: Math.max(pPx * 1.05, bH) };
+            };
+
+            let rowMetrics = measureHeaderRow(priceFontPx, badgeFontPx, gapPx);
+
+            // Stage 1 Auto-Fit: Shrink Shop Name badge first so Selling Price stays bold & prominent
+            if (hasBadge && rowMetrics.totalW > usableW) {
+                const maxBadgeW = Math.max(usableW * 0.32, usableW - rowMetrics.pW - gapPx);
+                if (rowMetrics.bW > maxBadgeW) {
+                    const badgeRatio = Math.max(0.68, (maxBadgeW / rowMetrics.bW) * 0.98);
+                    badgeFontPx = Math.max(5.5 * uiScale, badgeFontPx * badgeRatio);
+                    rowMetrics = measureHeaderRow(priceFontPx, badgeFontPx, gapPx);
+                }
+            }
+
+            // Stage 2 Auto-Fit: Proportionally shrink both if combined width still exceeds label width
+            if (rowMetrics.totalW > usableW) {
+                const shrinkRatio = (usableW / rowMetrics.totalW) * 0.98;
+                priceFontPx = Math.max(6 * uiScale, priceFontPx * shrinkRatio);
+                badgeFontPx = Math.max(5 * uiScale, badgeFontPx * shrinkRatio);
+                gapPx = Math.max(3, Math.round(gapPx * shrinkRatio));
+                rowMetrics = measureHeaderRow(priceFontPx, badgeFontPx, gapPx);
+            }
+
+            const headerTopY = padY;
+            const rowCenterY = headerTopY + rowMetrics.rowH / 2;
+            const startX = (canvasW - rowMetrics.totalW) / 2;
+
+            // Draw Selling Price
+            ctx.fillStyle = '#000000';
+            ctx.font = `700 ${priceFontPx}px ${fontFamily}`;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(priceText, startX, rowCenterY);
+
+            // Draw Shop Name Badge directly beside Selling Price on the same horizontal centerline
+            if (hasBadge) {
+                const badgeX = startX + rowMetrics.pW + gapPx;
+                const badgeY = rowCenterY - rowMetrics.bH / 2;
+                const borderW = Math.max(1.5, 1.15 * uiScale);
+                const cornerR = Math.max(3, 2.5 * uiScale);
+
+                drawRoundedRectPath(ctx, badgeX, badgeY, rowMetrics.bW, rowMetrics.bH, cornerR);
+                ctx.fillStyle = '#ffffff';
+                ctx.fill();
+                ctx.lineWidth = borderW;
+                ctx.strokeStyle = '#000000';
+                ctx.stroke();
+
+                ctx.fillStyle = '#000000';
+                ctx.font = `700 ${badgeFontPx}px ${fontFamily}`;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(badgeText, badgeX + rowMetrics.bW / 2, rowCenterY + borderW * 0.15);
+            }
+
+            // 2. Vendor Name Row (Centered below Price + Shop Name)
+            const vendorText = String(liveProduct?.vendorName || 'No Vendor').trim();
+            let vendorFontPx = Math.max(6, Number(vendorTextSize) || 14) * uiScale;
+            ctx.font = `400 ${vendorFontPx}px ${fontFamily}`;
+            const vendorMeasuredW = ctx.measureText(vendorText).width;
+            if (vendorMeasuredW > usableW) {
+                vendorFontPx = Math.max(5.5 * uiScale, vendorFontPx * (usableW / vendorMeasuredW) * 0.98);
+                ctx.font = `400 ${vendorFontPx}px ${fontFamily}`;
+            }
+
+            const vendorGapTop = Math.max(2, Math.round(2 * uiScale));
+            const vendorCenterY = headerTopY + rowMetrics.rowH + vendorGapTop + vendorFontPx * 0.55;
+            ctx.fillStyle = '#000000';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(vendorText, canvasW / 2, vendorCenterY);
+
+            // 3. Crisp JsBarcode Area (Rendered onto offscreen canvas, aspect-fit into remaining height)
+            const barcodeTopY = vendorCenterY + vendorFontPx * 0.6 + Math.max(4, Math.round(3 * uiScale));
+            const availBarcodeH = Math.max(16, canvasH - padY - barcodeTopY);
+            const codeToEncode = liveProduct?.barcode || liveProduct?.code || '';
+
+            if (!codeToEncode) {
+                ctx.fillStyle = '#64748b';
+                ctx.font = `400 ${Math.round(10 * uiScale)}px ${fontFamily}`;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText('(No Code)', canvasW / 2, barcodeTopY + availBarcodeH / 2);
+                return;
+            }
+
+            try {
+                await window.SolarisBackgroundLibs.ensure('jsbarcode');
+                const offscreen = document.createElement('canvas');
+                const bcScale = Math.max(1.5, uiScale * 0.75);
+                window.JsBarcode(offscreen, codeToEncode, {
+                    format: 'CODE128',
+                    displayValue: true,
+                    font: 'monospace',
+                    fontSize: Math.max(10, Math.round((Number(barcodeFontSize) || 14) * bcScale)),
+                    width: Math.max(1, (Number(barcodeWidth) || 1.5) * bcScale),
+                    height: Math.max(20, Math.round((Number(barcodeHeight) || 40) * bcScale)),
+                    margin: 0,
+                    textMargin: Math.max(2, Math.round(1.5 * bcScale)),
+                    background: '#ffffff',
+                    lineColor: '#000000'
+                });
+
+                if (offscreen.width > 0 && offscreen.height > 0) {
+                    const fitScale = Math.min(usableW / offscreen.width, availBarcodeH / offscreen.height);
+                    const drawW = Math.round(offscreen.width * fitScale);
+                    const drawH = Math.round(offscreen.height * fitScale);
+                    const drawX = Math.round((canvasW - drawW) / 2);
+                    const drawY = Math.round(barcodeTopY + (availBarcodeH - drawH) / 2);
+
+                    ctx.imageSmoothingEnabled = false;
+                    ctx.drawImage(offscreen, drawX, drawY, drawW, drawH);
+                    ctx.imageSmoothingEnabled = true;
+                }
+            } catch (e) {
+                console.error('JsBarcode canvas render error:', e);
+            }
+        }, [
+            getSafeLabelDimensions,
+            effectivePrice,
+            showShopBadge,
+            shopBadgeLabel,
+            priceTextSize,
+            vendorTextSize,
+            barcodeFontSize,
+            barcodeWidth,
+            barcodeHeight,
+            liveProduct,
+            drawRoundedRectPath
+        ]);
+
+        // Phase 2 & 4: High-DPI Canvas Renderer for 2-Sided QR Code Label Layout
+        const renderQrLabelToCanvas = useCallback(async (canvas) => {
+            if (!canvas) return;
+            const { safeW, safeH } = getSafeLabelDimensions();
+            const PX_PER_MM = 16; // ~406 DPI for crisp rotated text & sharp QR modules
+            const canvasW = Math.round(safeW * PX_PER_MM);
+            const canvasH = Math.round(safeH * PX_PER_MM);
+
+            canvas.width = canvasW;
+            canvas.height = canvasH;
+
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return;
+
+            try {
+                if (document.fonts && document.fonts.ready) {
+                    await document.fonts.ready;
+                }
+            } catch (e) {}
+
+            // Pure white background
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvasW, canvasH);
+
+            const uiScale = canvasW / 150;
+            const halfW = canvasW / 2;
+            const padX = Math.max(6, Math.round(canvasW * 0.025));
+            const padY = Math.max(6, Math.round(canvasH * 0.04));
+            const fontFamily = "'Noto Sans Khmer', Arial, Helvetica, sans-serif";
+
+            // Center dashed vertical divider
+            ctx.save();
+            ctx.strokeStyle = '#64748b';
+            ctx.lineWidth = Math.max(1.5, 1 * uiScale);
+            ctx.setLineDash([Math.round(3.5 * uiScale), Math.round(2.5 * uiScale)]);
+            ctx.beginPath();
+            ctx.moveTo(Math.round(halfW) + 0.5, padY);
+            ctx.lineTo(Math.round(halfW) + 0.5, canvasH - padY);
+            ctx.stroke();
+            ctx.restore();
+
+            // 1. Left Side (Rotated -90deg): Price + Shop Name Badge (same line), Code, Vendor
+            const availTextW = Math.max(20, canvasH - padY * 2);
+            const availTextH = Math.max(20, halfW - padX * 2);
+
+            const priceText = `៛${khrFormatter.format(effectivePrice)}`;
+            const hasBadge = Boolean(showShopBadge && shopBadgeLabel);
+            const rawUpperBadge = hasBadge ? shopBadgeLabel.toUpperCase() : '';
+            const badgeText = rawUpperBadge.length > 14 ? `${rawUpperBadge.slice(0, 13)}…` : rawUpperBadge;
+
+            let priceFontPx = Math.max(7, (Number(priceTextSize) || 20) * 0.72) * uiScale;
+            let badgeFontPx = Math.max(6, (Number(vendorTextSize) || 14) * 0.48) * uiScale;
+            let badgeGapPx = hasBadge ? Math.round(3.5 * uiScale) : 0;
+
+            const measureRow1 = (pPx, bPx, gPx) => {
+                ctx.font = `700 ${pPx}px ${fontFamily}`;
+                const pW = ctx.measureText(priceText).width;
+                if (!hasBadge) {
+                    return { pW, bW: 0, bH: 0, totalW: pW, rowH: pPx * 1.1 };
+                }
+                ctx.font = `700 ${bPx}px ${fontFamily}`;
+                const bTextW = ctx.measureText(badgeText).width;
+                const bPadX = Math.max(3, bPx * 0.42);
+                const bW = Math.ceil(bTextW + bPadX * 2);
+                const bH = Math.ceil(bPx * 1.48);
+                return { pW, bW, bH, totalW: pW + gPx + bW, rowH: Math.max(pPx * 1.05, bH) };
+            };
+
+            let row1 = measureRow1(priceFontPx, badgeFontPx, badgeGapPx);
+
+            // Stage 1 Auto-Fit: Shrink Shop Name badge first so Selling Price stays readable
+            if (hasBadge && row1.totalW > availTextW) {
+                const maxBadgeW = Math.max(availTextW * 0.30, availTextW - row1.pW - badgeGapPx);
+                if (row1.bW > maxBadgeW) {
+                    const badgeRatio = Math.max(0.68, (maxBadgeW / row1.bW) * 0.97);
+                    badgeFontPx = Math.max(5 * uiScale, badgeFontPx * badgeRatio);
+                    row1 = measureRow1(priceFontPx, badgeFontPx, badgeGapPx);
+                }
+            }
+
+            // Stage 2 Auto-Fit: Proportionally shrink both if combined width still exceeds rotated height
+            if (row1.totalW > availTextW) {
+                const shrink = (availTextW / row1.totalW) * 0.97;
+                priceFontPx = Math.max(5.5 * uiScale, priceFontPx * shrink);
+                badgeFontPx = Math.max(4.5 * uiScale, badgeFontPx * shrink);
+                badgeGapPx = Math.max(2, Math.round(badgeGapPx * shrink));
+                row1 = measureRow1(priceFontPx, badgeFontPx, badgeGapPx);
+            }
+
+            const rawCode = liveProduct?.barcode || liveProduct?.code || 'N/A';
+            const displayCode = rawCode.length > 9 ? rawCode.substring(0, 6) : rawCode;
+            let codeFontPx = Math.max(6, 9.5 * uiScale);
+            ctx.font = `600 ${codeFontPx}px monospace`;
+            const codeMeasuredW = ctx.measureText(displayCode).width;
+            if (codeMeasuredW > availTextW) {
+                codeFontPx = Math.max(5 * uiScale, codeFontPx * (availTextW / codeMeasuredW) * 0.97);
+            }
+
+            const vendorText = String(liveProduct?.vendorName || 'No Vendor').trim();
+            let vendorFontPx = Math.max(6, Math.min(10.5, (Number(vendorTextSize) || 14) * 0.72) * uiScale);
+            ctx.font = `400 ${vendorFontPx}px ${fontFamily}`;
+            const vendorMeasuredW = ctx.measureText(vendorText).width;
+            if (vendorMeasuredW > availTextW) {
+                vendorFontPx = Math.max(5 * uiScale, vendorFontPx * (availTextW / vendorMeasuredW) * 0.97);
+            }
+
+            let lineGap = Math.max(3, Math.round(3.5 * uiScale));
+            let totalStackH = row1.rowH + lineGap + codeFontPx * 1.05 + lineGap + vendorFontPx * 1.1;
+
+            // Ensure all 3 rotated lines fit inside the left half's width without clipping
+            if (totalStackH > availTextH) {
+                const vScale = (availTextH / totalStackH) * 0.96;
+                priceFontPx *= vScale;
+                badgeFontPx *= vScale;
+                badgeGapPx = Math.max(2, Math.round(badgeGapPx * vScale));
+                codeFontPx *= vScale;
+                vendorFontPx *= vScale;
+                lineGap = Math.max(2, Math.round(lineGap * vScale));
+                row1 = measureRow1(priceFontPx, badgeFontPx, badgeGapPx);
+                totalStackH = row1.rowH + lineGap + codeFontPx * 1.05 + lineGap + vendorFontPx * 1.1;
+            }
+
+            ctx.save();
+            ctx.translate(halfW / 2, canvasH / 2);
+            ctx.rotate(-Math.PI / 2);
+
+            const topY = -totalStackH / 2;
+
+            // Row 1: Selling Price + Optional Shop Name Badge on exact same horizontal centerline
+            const row1CenterY = topY + row1.rowH / 2;
+            const row1StartX = -row1.totalW / 2;
+
+            ctx.fillStyle = '#000000';
+            ctx.font = `700 ${priceFontPx}px ${fontFamily}`;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(priceText, row1StartX, row1CenterY);
+
+            if (hasBadge) {
+                const badgeX = row1StartX + row1.pW + badgeGapPx;
+                const badgeY = row1CenterY - row1.bH / 2;
+                const borderW = Math.max(1.2, 1.05 * uiScale);
+                const cornerR = Math.max(2.5, 2.2 * uiScale);
+
+                drawRoundedRectPath(ctx, badgeX, badgeY, row1.bW, row1.bH, cornerR);
+                ctx.fillStyle = '#ffffff';
+                ctx.fill();
+                ctx.lineWidth = borderW;
+                ctx.strokeStyle = '#000000';
+                ctx.stroke();
+
+                ctx.fillStyle = '#000000';
+                ctx.font = `700 ${badgeFontPx}px ${fontFamily}`;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(badgeText, badgeX + row1.bW / 2, row1CenterY + borderW * 0.15);
+            }
+
+            // Row 2: Product Code
+            const row2CenterY = topY + row1.rowH + lineGap + (codeFontPx * 1.05) / 2;
+            ctx.fillStyle = '#000000';
+            ctx.font = `600 ${codeFontPx}px monospace`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(displayCode, 0, row2CenterY);
+
+            // Row 3: Vendor Name
+            const row3CenterY = topY + row1.rowH + lineGap + codeFontPx * 1.05 + lineGap + (vendorFontPx * 1.1) / 2;
+            ctx.fillStyle = '#000000';
+            ctx.font = `400 ${vendorFontPx}px ${fontFamily}`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(vendorText, 0, row3CenterY);
+
+            ctx.restore();
+
+            // 2. Right Side: Pixel-Aligned Crisp QR Code Modules
+            const codeToEncode = liveProduct?.barcode || liveProduct?.code || '';
+            const qrPad = Math.max(8, Math.round(Math.min(halfW, canvasH) * 0.08));
+            const maxQrBox = Math.max(24, Math.min(halfW - qrPad * 2, canvasH - qrPad * 2));
+
+            if (!codeToEncode || typeof window.qrcode !== 'function') {
+                ctx.fillStyle = '#64748b';
+                ctx.font = `400 ${Math.round(9 * uiScale)}px ${fontFamily}`;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText('(No Code)', halfW + halfW / 2, canvasH / 2);
+                return;
+            }
+
+            try {
+                const qr = window.qrcode(0, 'L');
+                qr.addData(codeToEncode);
+                qr.make();
+
+                const moduleCount = qr.getModuleCount();
+                const quietModules = 2;
+                const totalModules = moduleCount + quietModules * 2;
+                const modulePx = Math.max(2, Math.floor(maxQrBox / totalModules));
+                const qrDrawSize = totalModules * modulePx;
+
+                const qrOriginX = Math.round(halfW + (halfW - qrDrawSize) / 2);
+                const qrOriginY = Math.round((canvasH - qrDrawSize) / 2);
+
+                ctx.imageSmoothingEnabled = false;
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(qrOriginX, qrOriginY, qrDrawSize, qrDrawSize);
+
+                ctx.fillStyle = '#000000';
+                for (let row = 0; row < moduleCount; row++) {
+                    for (let col = 0; col < moduleCount; col++) {
+                        if (qr.isDark(row, col)) {
+                            ctx.fillRect(
+                                qrOriginX + (col + quietModules) * modulePx,
+                                qrOriginY + (row + quietModules) * modulePx,
+                                modulePx,
+                                modulePx
+                            );
+                        }
+                    }
+                }
+                ctx.imageSmoothingEnabled = true;
+            } catch (e) {
+                console.error('QR canvas render error:', e);
+            }
+        }, [
+            getSafeLabelDimensions,
+            effectivePrice,
+            showShopBadge,
+            shopBadgeLabel,
+            priceTextSize,
+            vendorTextSize,
+            liveProduct,
+            drawRoundedRectPath
+        ]);
 
         // --- Preset Logic ---
         const PRESET_STORAGE_KEY = 'productLabelPresets_v1';
@@ -25409,7 +25845,17 @@
 
         const handleSavePreset = () => {
             if (!newPresetName.trim()) return;
-            const currentSettings = { paperWidth, paperHeight, priceTextSize, vendorTextSize, barcodeFontSize, barcodeWidth, barcodeHeight, showShopBadge };
+            const { safeW, safeH } = getSafeLabelDimensions();
+            const currentSettings = {
+                paperWidth: safeW,
+                paperHeight: safeH,
+                priceTextSize: Math.max(6, Number(priceTextSize) || 20),
+                vendorTextSize: Math.max(6, Number(vendorTextSize) || 14),
+                barcodeFontSize: Math.max(6, Number(barcodeFontSize) || 14),
+                barcodeWidth: Math.max(0.5, Number(barcodeWidth) || 1.5),
+                barcodeHeight: Math.max(10, Number(barcodeHeight) || 40),
+                showShopBadge: Boolean(showShopBadge)
+            };
             const newPreset = { name: newPresetName.trim(), settings: currentSettings };
 
             setPresets(prev => {
@@ -25439,71 +25885,53 @@
 
         // This useEffect handles the generation of the barcode or QR code image
         useEffect(() => {
-            const codeToEncode = liveProduct?.barcode || liveProduct?.code || '';
-            if (!codeToEncode) return;
-
             let cancelled = false;
-            if (labelType === 'barcode' && barcodeRef.current) {
-                window.SolarisBackgroundLibs.ensure('jsbarcode')
-                    .then(() => {
-                        if (cancelled || !barcodeRef.current) return;
-                        try {
-                            window.JsBarcode(barcodeRef.current, codeToEncode, {
-                                format: "CODE128", displayValue: true, fontSize: barcodeFontSize,
-                                width: barcodeWidth, height: barcodeHeight, margin: 0, textMargin: 0
-                            });
-                        } catch (e) { console.error("JsBarcode error:", e); }
-                    })
-                    .catch((e) => console.error("JsBarcode load error:", e));
-            }
-            if (labelType === 'qrcode' && qrCodeRef.current) {
-                try {
-                    const qr = qrcode(0, 'L');
-                    qr.addData(codeToEncode);
-                    qr.make();
-                    qrCodeRef.current.innerHTML = qr.createImgTag(3, 4);
-                } catch (e) { console.error("QRCode error:", e); }
+
+            if (labelType === 'barcode' && labelCanvasRef.current) {
+                renderBarcodeLabelToCanvas(labelCanvasRef.current).catch((e) => {
+                    if (!cancelled) console.error("Barcode label canvas error:", e);
+                });
+            } else if (labelType === 'qrcode' && labelCanvasRef.current) {
+                renderQrLabelToCanvas(labelCanvasRef.current).catch((e) => {
+                    if (!cancelled) console.error("QR label canvas error:", e);
+                });
             }
             return () => { cancelled = true; };
-        }, [liveProduct, labelType, barcodeFontSize, barcodeWidth, barcodeHeight]);
+        }, [liveProduct, labelType, renderBarcodeLabelToCanvas, renderQrLabelToCanvas]);
 
-        const handlePrint = () => {
-            const labelContent = labelRef.current;
-            if (!labelContent || isPrinting) return;
+        // Phase 3: Direct High-DPI Canvas -> jsPDF Export (100% Preview === PDF parity, zero html2canvas overhead)
+        const handlePrint = async () => {
+            const canvas = labelCanvasRef.current;
+            if (!canvas || isPrinting) return;
 
             setIsPrinting(true);
 
-            // Temporarily force all text within the label to black for high-quality PDF output
-            const elementsToBlacken = labelContent.querySelectorAll('p, h3, span');
-            const originalColors = [];
-            elementsToBlacken.forEach(el => {
-                originalColors.push({ el, color: el.style.color });
-                // Force pure black color for capture
-                el.style.color = '#000000';
-            });
+            try {
+                // Ensure the active layout is freshly rendered onto the high-DPI canvas before export
+                if (labelType === 'barcode') {
+                    await renderBarcodeLabelToCanvas(canvas);
+                } else {
+                    await renderQrLabelToCanvas(canvas);
+                }
 
-            window.SolarisBackgroundLibs.ensureMany(['html2canvas', 'jspdf'])
-            .then(() => window.html2canvas(labelContent, {
-                scale: 6, // Increased scale for better resolution in the PDF
-                backgroundColor: '#ffffff',
-                useCORS: true
-            }))
-            .then(canvas => {
+                await window.SolarisBackgroundLibs.ensure('jspdf');
                 const { jsPDF } = window.jspdf;
-                
-                // Create a PDF with the exact dimensions from the state
+
+                const { safeW, safeH } = getSafeLabelDimensions();
+
+                // Create a PDF with exact numeric millimeter dimensions matching the canvas aspect ratio
                 const pdf = new jsPDF({
-                    orientation: paperWidth > paperHeight ? 'landscape' : 'portrait',
+                    orientation: safeW > safeH ? 'landscape' : 'portrait',
                     unit: 'mm',
-                    format: [paperWidth, paperHeight]
+                    format: [safeW, safeH]
                 });
 
                 const imgData = canvas.toDataURL('image/png');
-                
-                // Add the captured image to the PDF, stretching it to fill the page
-                pdf.addImage(imgData, 'PNG', 0, 0, paperWidth, paperHeight);
-                
-                // Phase 2: Include selected shop code/name in PDF filename to prevent multi-branch mix-ups
+
+                // Draw the exact same high-DPI canvas image edge-to-edge into the PDF page
+                pdf.addImage(imgData, 'PNG', 0, 0, safeW, safeH);
+
+                // Include selected shop code/name in PDF filename to prevent multi-branch mix-ups
                 const rawShopTag = selectedShopObj
                     ? String(selectedShopObj.mappedShop || selectedShopObj.name || '').trim().replace(/[^a-zA-Z0-9_-]+/g, '')
                     : '';
@@ -25513,23 +25941,19 @@
                     ? `Barcode${shopSegment}-${productCodeTag}.pdf`
                     : `QRcode${shopSegment}-${productCodeTag}.pdf`;
                 pdf.save(fileName);
-            }).catch(err => {
+            } catch (err) {
                 console.error("Failed to generate PDF:", err);
-                // In a real app, you would show an error message to the user here.
-            }).finally(() => {
-                // Restore original text colors after capture
-                originalColors.forEach(item => {
-                    item.el.style.color = item.color;
-                });
+            } finally {
                 setIsPrinting(false);
-            });
+            }
         };
 
         if (!product) return null;
         
-        const aspectRatio = (paperWidth > 0 && paperHeight > 0) ? paperHeight / paperWidth : 2/3;
-        const previewWidth = 150;
-        const previewHeight = previewWidth * aspectRatio;
+        const { safeW: safePreviewW, safeH: safePreviewH } = getSafeLabelDimensions();
+        const aspectRatio = safePreviewH / safePreviewW;
+        const previewWidth = Math.min(220, Math.max(150, Math.round(safePreviewW * 4.5)));
+        const previewHeight = Math.round(previewWidth * aspectRatio);
         const isCustomPresetSelected = selectedPreset && !presets.find(p => p.name === selectedPreset)?.isDefault;
 
         return (
@@ -25601,8 +26025,8 @@
                                 <span className="font-semibold text-slate-200 block">Show Shop Badge on Label</span>
                                 <span className="text-[11px] text-slate-400">
                                     {selectedShopObj
-                                        ? `Prints "${shopBadgeLabel}" on Barcode & QR layouts`
-                                        : 'Select a specific shop above to print its badge'}
+                                        ? `Prints "${shopBadgeLabel}" next to Selling Price on Barcode & QR layouts`
+                                        : 'Select a specific shop above to print its Shop Name badge'}
                                 </span>
                             </div>
                             <input
@@ -25734,91 +26158,11 @@
                     </div>
 
                     <div className="flex items-center justify-center p-2 bg-slate-900/50 rounded-lg">
-                        <div ref={labelRef} className="p-1 bg-white text-black rounded-sm flex flex-col items-center justify-between transition-all" style={{ width: `${previewWidth}px`, height: `${previewHeight}px` }}>
-                            {labelType === 'barcode' ? (
-                                <>
-                                    <div className="flex items-center justify-center gap-1.5 w-full">
-                                        <p className="price font-bold m-0" style={{ fontSize: `${priceTextSize * 0.75}pt`, lineHeight: 1 }}>៛{khrFormatter.format(effectivePrice)}</p>
-                                        {showShopBadge && shopBadgeLabel && (() => {
-                                            const badgeText = shopBadgeLabel.toUpperCase().slice(0, 10);
-                                            const badgeFontPx = Math.max(8, Math.round((Number(vendorTextSize) || 14) * 0.65));
-                                            const badgeHeight = Math.round(badgeFontPx * 1.55);
-                                            const rawBadgeWidth = Math.max(Math.round(badgeHeight * 1.5), Math.round(badgeText.length * badgeFontPx * 0.7 + 10));
-                                            const badgeWidth = Math.min(54, rawBadgeWidth);
-                                            const needsSqueeze = rawBadgeWidth > 54;
-                                            return (
-                                                <svg
-                                                    className="shop-badge"
-                                                    width={badgeWidth}
-                                                    height={badgeHeight}
-                                                    viewBox={`0 0 ${badgeWidth} ${badgeHeight}`}
-                                                    style={{ display: 'block', flexShrink: 0 }}
-                                                >
-                                                    <rect
-                                                        x="0.75"
-                                                        y="0.75"
-                                                        width={badgeWidth - 1.5}
-                                                        height={badgeHeight - 1.5}
-                                                        rx="2.5"
-                                                        ry="2.5"
-                                                        fill="#ffffff"
-                                                        stroke="#000000"
-                                                        strokeWidth="1.2"
-                                                    />
-                                                    <text
-                                                        x={badgeWidth / 2}
-                                                        y={badgeHeight / 2 + 0.5}
-                                                        fill="#000000"
-                                                        fontFamily="'Noto Sans Khmer', Arial, Helvetica, sans-serif"
-                                                        fontSize={badgeFontPx}
-                                                        fontWeight="700"
-                                                        textAnchor="middle"
-                                                        dominantBaseline="central"
-                                                        {...(needsSqueeze ? { textLength: badgeWidth - 6, lengthAdjust: 'spacingAndGlyphs' } : {})}
-                                                    >
-                                                        {badgeText}
-                                                    </text>
-                                                </svg>
-                                            );
-                                        })()}
-                                    </div>
-                                    <h3 className="product-name font-normal" style={{ fontSize: `${vendorTextSize * 0.75}pt`, lineHeight: 1.1, marginBottom: '4px' }}>{liveProduct.vendorName || 'No Vendor'}</h3>
-                                    <div className="code-container w-full flex-grow flex flex-col justify-center items-center">
-                                        {liveProduct.code ? <svg ref={barcodeRef} className="max-w-full"></svg> : <p className="text-xs text-slate-500">(No Code)</p>}
-                                    </div>
-                                </>
-                            ) : (
-                                <div className="two-sided-label flex w-full h-full items-stretch">
-                                    {/* Left Side: Price, Barcode Number, and Vendor Name (Rotated) */}
-                                    <div className="left-side w-1/2 flex flex-col justify-center items-center text-center p-1 border-r border-dashed border-slate-500" style={{ overflow: 'hidden' }}>
-                                        <div style={{ transform: 'rotate(-90deg)', whiteSpace: 'nowrap' }}>
-                                            <p className="price-text font-bold" style={{ fontSize: `${priceTextSize * 0.75}pt`, lineHeight: 1.1, marginBottom: '4px' }}>
-                                                ៛{khrFormatter.format(effectivePrice)}
-                                            </p>
-                                            <p className="code-text font-mono" style={{ fontSize: '10pt', lineHeight: 1 }}>
-                                                {
-                                                    (() => {
-                                                        const code = liveProduct.barcode || liveProduct.code || 'N/A';
-                                                        return code.length > 9 ? code.substring(0, 6) : code;
-                                                    })()
-                                                }
-                                            </p>
-                                            <p className="vendor-name-text text-slate-600" style={{ fontSize: '10pt', lineHeight: 1, marginTop: '4px' }}>
-                                                {liveProduct.vendorName || 'No Vendor'}
-                                            </p>
-                                            {showShopBadge && shopBadgeLabel && (
-                                                <p className="shop-badge-qr font-bold uppercase m-0" style={{ fontSize: '7.5pt', lineHeight: 1.15, marginTop: '3px', color: '#000000' }}>
-                                                    [{shopBadgeLabel.toUpperCase().slice(0, 10)}]
-                                                </p>
-                                            )}
-                                        </div>
-                                    </div>
-                                    {/* Right Side: QR Code */}
-                                    <div className="right-side w-1/2 flex flex-col justify-center items-center p-1">
-                                        <div ref={qrCodeRef} className="flex-grow flex items-center justify-center"></div>
-                                    </div>
-                                </div>
-                            )}
+                        <div className="p-0 overflow-hidden rounded-sm shadow-sm ring-1 ring-slate-300/60 flex items-center justify-center transition-all" style={{ width: `${previewWidth}px`, height: `${previewHeight}px`, backgroundColor: '#ffffff' }}>
+                            <canvas
+                                ref={labelCanvasRef}
+                                style={{ width: '100%', height: '100%', display: 'block', backgroundColor: '#ffffff' }}
+                            />
                         </div>
                     </div>
 
