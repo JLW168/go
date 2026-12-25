@@ -2767,13 +2767,34 @@
         },
 
         _secretsCache: new Map(),
+        _secretsLiveSynced: false,
 
         // Clears all in-memory Settings caches (called on sign-out)
         clearRamSettings() {
             this._secretsCache.clear();
+            this._secretsLiveSynced = false;
             this._allowedChatIdsSet.clear();
             this._bypassDbByChatIdMap.clear();
             this._bypassDbByShopIdMap.clear();
+        },
+
+        // Syncs RAM-only secrets cache directly from DataProvider's live `payway_secrets` snapshot (0 extra Firestore reads)
+        syncRamSecretsFromSnapshot(secretDocs = []) {
+            const now = Date.now();
+            const activeIds = new Set();
+            (Array.isArray(secretDocs) ? secretDocs : []).forEach(sec => {
+                if (!sec || !sec.id) return;
+                const key = String(sec.id);
+                activeIds.add(key);
+                this._secretsCache.set(key, { data: sec, fetchedAt: now });
+            });
+            // Evict deleted secret docs from RAM cache
+            for (const existingKey of Array.from(this._secretsCache.keys())) {
+                if (existingKey !== '__global__' && !activeIds.has(existingKey)) {
+                    this._secretsCache.delete(existingKey);
+                }
+            }
+            this._secretsLiveSynced = true;
         },
 
         // Reads staff-only Telegram/MTProto credentials from `payway_secrets/{shopId}` (RAM-only cache, never saved to localStorage)
@@ -2781,10 +2802,15 @@
             const cacheKey = shopId && shopId !== 'All' ? String(shopId) : '__global__';
             const now = Date.now();
 
-            if (!forceRefresh && this._secretsCache.has(cacheKey)) {
-                const cached = this._secretsCache.get(cacheKey);
-                if (now - cached.fetchedAt < 5 * 60 * 1000) {
-                    return cached.data;
+            // Phase 2: 0ms RAM hit whenever DataProvider's live `payway_secrets` stream is active
+            if (!forceRefresh) {
+                if (this._secretsCache.has(cacheKey)) {
+                    const cached = this._secretsCache.get(cacheKey);
+                    if (this._secretsLiveSynced || (now - cached.fetchedAt < 5 * 60 * 1000)) {
+                        return cached.data;
+                    }
+                } else if (this._secretsLiveSynced && cacheKey !== '__global__') {
+                    return null;
                 }
             }
 
@@ -3565,13 +3591,9 @@
                 this.notifyListeners();
 
                 this.attachLiveAbaMessageHandler(client, NewMessage);
-                await this.scanRecentDialogsForAbaMessages();
+                const scanRes = await this.scanRecentDialogsForAbaMessages();
 
-                return {
-                    ok: true,
-                    sessionString: savedSessionString,
-                    user: this.connectedUser
-                };
+                return { ok: true, user: this.connectedUser, dialogs: scanRes?.dialogs || [] };
             } catch (err) {
                 this.isConnecting = false;
                 this.isConnected = false;
@@ -6372,6 +6394,7 @@
         // --- Fetch System Config (RAM-only; Includes Global Render Bridge URL & Remote Cache Purge Listener) ---
         const activeShopIdRef = useRef('');
         const paywaySecretsDocsRef = useRef([]);
+        const [paywaySecretsByShop, setPaywaySecretsByShop] = useState({});
         useEffect(() => {
             const devObj = (devices || []).find(d => d.id === currentDeviceId);
             const nextShopId = devObj?.shopId || shops?.[0]?.id || '';
@@ -6412,6 +6435,15 @@
             const unsubscribe = db.collection('payway_secrets').onSnapshot(snapshot => {
                 const secretDocs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
                 paywaySecretsDocsRef.current = secretDocs;
+                const nextSecretsMap = {};
+                secretDocs.forEach(sec => {
+                    if (!sec || !sec.id) return;
+                    nextSecretsMap[sec.id] = sec;
+                });
+                if (window.SolarisKHQREngine?.syncRamSecretsFromSnapshot) {
+                    window.SolarisKHQREngine.syncRamSecretsFromSnapshot(secretDocs);
+                }
+                setPaywaySecretsByShop(nextSecretsMap);
                 if (window.SolarisRenderBridge?.syncFromPaywaySecretsDocs) {
                     window.SolarisRenderBridge.syncFromPaywaySecretsDocs(secretDocs, activeShopIdRef.current);
                 }
@@ -6527,6 +6559,7 @@
             posLoading, transfersLoading, usersLoading, customersLoading,
             backgroundFetchInitiated, backgroundLoadComplete,
             systemConfig, // <-- Expose config
+            paywaySecretsByShop, // <-- RAM-only live payway_secrets map for 0ms KHQR Settings hydration
             activateHeavyCollections, // <-- Lazy-load trigger for Inventory / Admin tabs
             productSyncStatus, // <-- Smart Delta Sync Telemetry
             syncProductDeltasNow, // <-- Fast Delta Cloud Sync Trigger
@@ -34085,6 +34118,7 @@
 
     // --- PHASE 2: SOLARIS KHQR & ABA PAYWAY CONFIGURATION VIEW (100% Feature Parity) ---
     function KHQRPaymentSettingsView({ shops = [], currentAdminRecord }) {
+        const { systemConfig, paywaySecretsByShop } = useData();
         // Phase 3 Security Hardening: Fail-closed Admin check (never default missing role to 'Admin')
         const isSuper = currentAdminRecord?.role === 'Admin';
         const allowedShopIds = currentAdminRecord?.assignedShops || currentAdminRecord?.shopIds || (currentAdminRecord?.shopId ? [currentAdminRecord.shopId] : []);
@@ -34106,15 +34140,94 @@
             }
         }, [shops, filterShop, isSuper]);
 
-        const [formData, setFormData] = useState(null);
-        const [secretFormData, setSecretFormData] = useState({
-            tgApiId: '',
-            tgApiHash: '',
-            tgPhone: '',
-            tgSessionString: '',
-            paywayBotToken: ''
-        });
-        const [isLoadingConfig, setIsLoadingConfig] = useState(false);
+        // Phase 1: Pure synchronous RAM-first state builder (0ms instant hydration, Zero-Settings Local Cache compliant)
+        const buildInitialKhqrState = useCallback((shopId, shopOverride = null, secOverride = null, sysOverride = null) => {
+            if (!shopId || shopId === 'All') {
+                return {
+                    formData: null,
+                    secretFormData: { tgApiId: '', tgApiHash: '', tgPhone: '', tgSessionString: '', paywayBotToken: '' }
+                };
+            }
+
+            const shopData = shopOverride || (shops || []).find(s => s.id === shopId) || {};
+            const ramSecret = secOverride ||
+                paywaySecretsByShop?.[shopId] ||
+                window.SolarisKHQREngine?._secretsCache?.get(String(shopId))?.data ||
+                null;
+            const sysCfgData = sysOverride || systemConfig || {};
+
+            const cfg = {
+                ...(ramSecret?.khqrConfigBackup || {}),
+                ...(shopData?.khqrConfig || {})
+            };
+
+            const savedPaywayChatId = String(cfg.paywayChatId || ramSecret?.paywayChatId || '').trim();
+            const resolvedGlobalRenderUrl = String(
+                sysCfgData?.renderListenerUrl ||
+                cfg.renderListenerUrl ||
+                ramSecret?.renderListenerUrl ||
+                window.SolarisRenderBridge?.baseUrl ||
+                'https://pos-bh4o.onrender.com'
+            ).trim().replace(/\/+$/, '');
+            const emvInfo = cfg.baseEmvPayload
+                ? window.SolarisKHQREngine.extractMerchantInfoFromEMV(cfg.baseEmvPayload)
+                : { merchantName: null };
+
+            const nextFormData = {
+                enabled: cfg.enabled !== undefined ? !!cfg.enabled : false,
+                requireRemoteKhqr: cfg.requireRemoteKhqr !== undefined ? !!cfg.requireRemoteKhqr : false,
+                remoteThresholdMeters: cfg.remoteThresholdMeters !== undefined ? Number(cfg.remoteThresholdMeters) : 100,
+                paywayVerifyEnabled: cfg.paywayVerifyEnabled !== undefined ? !!cfg.paywayVerifyEnabled : true,
+                bypassFirebaseDb: cfg.bypassFirebaseDb !== undefined
+                    ? cfg.bypassFirebaseDb !== false
+                    : (ramSecret?.bypassFirebaseDb !== undefined ? ramSecret.bypassFirebaseDb !== false : true),
+                renderListenerUrl: resolvedGlobalRenderUrl,
+                bankStateFeedMode: cfg.bankStateFeedMode || 'on-demand',
+                qrValidMinutes: cfg.qrValidMinutes !== undefined ? Number(cfg.qrValidMinutes) : 2,
+                autoVerifyWindowMinutes: cfg.autoVerifyWindowMinutes !== undefined ? Number(cfg.autoVerifyWindowMinutes) : 5,
+                paywayChatId: savedPaywayChatId,
+                accountName: cfg.accountName || emvInfo.merchantName || shopData?.brandingName || shopData?.name || '',
+                khrAccount: cfg.khrAccount || '',
+                usdAccount: cfg.usdAccount || '',
+                exchangeRate: cfg.exchangeRate || 4000,
+                baseEmvPayload: cfg.baseEmvPayload || '',
+                staticQrImage: cfg.staticQrImage || ''
+            };
+
+            const nextSecretFormData = ramSecret
+                ? {
+                    tgApiId: ramSecret.tgApiId || '',
+                    tgApiHash: ramSecret.tgApiHash || '',
+                    tgPhone: ramSecret.tgPhone || '',
+                    tgSessionString: window.SolarisKHQREngine.isValidGramJsSessionString(ramSecret.tgSessionString || '') ? ramSecret.tgSessionString : '',
+                    paywayBotToken: ramSecret.paywayBotToken || ''
+                }
+                : {
+                    tgApiId: cfg.mtprotoApiId || '',
+                    tgApiHash: cfg.mtprotoApiHash || '',
+                    tgPhone: cfg.mtprotoPhone || '',
+                    tgSessionString: window.SolarisKHQREngine.isValidGramJsSessionString(cfg.mtprotoSessionString || '') ? cfg.mtprotoSessionString : '',
+                    paywayBotToken: cfg.paywayBotToken || ''
+                };
+
+            return { formData: nextFormData, secretFormData: nextSecretFormData };
+        }, [shops, paywaySecretsByShop, systemConfig]);
+
+        const isDirtyRef = useRef(false);
+        const lastHydratedShopRef = useRef(filterShop);
+        const [formData, _setFormData] = useState(() => buildInitialKhqrState(filterShop).formData);
+        const [secretFormData, _setSecretFormData] = useState(() => buildInitialKhqrState(filterShop).secretFormData);
+
+        const setFormData = useCallback((updater) => {
+            isDirtyRef.current = true;
+            _setFormData(updater);
+        }, []);
+
+        const setSecretFormData = useCallback((updater) => {
+            isDirtyRef.current = true;
+            _setSecretFormData(updater);
+        }, []);
+
         const [showApiHash, setShowApiHash] = useState(false);
         const [showTgSession, setShowTgSession] = useState(false);
         const [showPaywayBotToken, setShowPaywayBotToken] = useState(false);
@@ -34281,45 +34394,75 @@
         window.opener.postMessage({ type: 'SOLARIS_TG_SESSION', sessionString: sess }, '*');
       }
     } catch (err) {
-      statusEl.innerText = 'Blocked by browser sandbox: ' + err.message + '. Please run node login.mjs in your terminal.';
+      statusEl.innerText = 'Error: ' + (err?.message || String(err));
     }
   <\/script>
 </body>
 </html>`;
-            const blob = new Blob([popupHtml], { type: 'text/html' });
-            const url = URL.createObjectURL(blob);
-            window.open(url, '_blank', 'width=520,height=560');
+            const popup = window.open('', 'SolarisTgSessionPopup', 'width=520,height=640');
+            if (!popup) {
+                showToast("Popup blocked by browser! Please allow popups for this site and try again.", "error");
+                return;
+            }
+            popup.document.open();
+            popup.document.write(popupHtml);
+            popup.document.close();
         };
 
+        // Listen for TG_SESSION sent back from the Standalone Session Generator Popup
         useEffect(() => {
-            const handleMsg = (ev) => {
-                if (ev.data?.type === 'SOLARIS_TG_SESSION' && ev.data?.sessionString) {
-                    setSecretFormData(prev => ({ ...prev, tgSessionString: ev.data.sessionString }));
-                    showToast("TG_SESSION received from popup! Click Save KHQR Settings below.", "success");
+            const handlePopupMessage = (ev) => {
+                if (ev?.data?.type === 'SOLARIS_TG_SESSION' && ev.data.sessionString) {
+                    setSecretFormData(prev => ({
+                        ...prev,
+                        tgSessionString: String(ev.data.sessionString).trim()
+                    }));
+                    showToast("Received valid TG_SESSION from Popup Generator! Click Save KHQR Settings.", "success");
                 }
             };
-            window.addEventListener('message', handleMsg);
-            return () => window.removeEventListener('message', handleMsg);
-        }, []);
+            window.addEventListener('message', handlePopupMessage);
+            return () => window.removeEventListener('message', handlePopupMessage);
+        }, [setSecretFormData]);
 
-        // Auto-connect Browser MTProto when NOT running inside restricted iframe AND session string is valid
+        // Phase 3: Defer Browser MTProto auto-connect until UI is idle (cancellable on unmount/switch, zero duplicate dialog scans)
         useEffect(() => {
             const isCanvasIframe = window.location.hostname.includes('usercontent.goog') || window.self !== window.top;
             const hasValidSession = window.SolarisKHQREngine.isValidGramJsSessionString(secretFormData.tgSessionString);
-            if (!isCanvasIframe && secretFormData.tgApiId && secretFormData.tgApiHash && hasValidSession && !window.SolarisBrowserMTProto?.isConnected && !window.SolarisBrowserMTProto?.isConnecting) {
+            if (isCanvasIframe || !secretFormData.tgApiId || !secretFormData.tgApiHash || !hasValidSession) return;
+            if (window.SolarisBrowserMTProto?.isConnected || window.SolarisBrowserMTProto?.isConnecting) return;
+
+            let cancelled = false;
+            let idleId = null;
+
+            const runDeferredConnect = () => {
+                if (cancelled || window.SolarisBrowserMTProto?.isConnected || window.SolarisBrowserMTProto?.isConnecting) return;
                 window.SolarisBrowserMTProto.connectWithSession(
                     secretFormData.tgApiId,
                     secretFormData.tgApiHash,
-                    secretFormData.tgSessionString,
-                    filterShop
+                    secretFormData.tgSessionString
                 ).then(res => {
-                    if (res.ok) {
-                        window.SolarisBrowserMTProto.scanRecentDialogsForAbaMessages().then(scan => {
-                            if (scan.dialogs) setDiscoveredDialogs(scan.dialogs);
-                        });
+                    if (!cancelled && res?.ok && Array.isArray(res.dialogs) && res.dialogs.length > 0) {
+                        setDiscoveredDialogs(res.dialogs);
                     }
                 });
-            }
+            };
+
+            const timerId = setTimeout(() => {
+                if (cancelled) return;
+                if (typeof window.requestIdleCallback === 'function') {
+                    idleId = window.requestIdleCallback(runDeferredConnect, { timeout: 2500 });
+                } else {
+                    runDeferredConnect();
+                }
+            }, 1500);
+
+            return () => {
+                cancelled = true;
+                clearTimeout(timerId);
+                if (idleId !== null && typeof window.cancelIdleCallback === 'function') {
+                    window.cancelIdleCallback(idleId);
+                }
+            };
         }, [secretFormData.tgApiId, secretFormData.tgApiHash, secretFormData.tgSessionString, filterShop]);
 
         // Detect if any shop document in Firestore still holds legacy MTProto or Bot Token secrets
@@ -34331,103 +34474,38 @@
             });
         }, [shops]);
 
-        // Fetch both `shops/{filterShop}` and `payway_secrets/{filterShop}` from Firestore (Compat SDK)
+        // Phase 2: 0ms Reactive RAM-Only Hydration (Zero redundant Firestore .get() calls on mount or branch switch)
+        const selectedShopDoc = useMemo(
+            () => (shops || []).find(s => s.id === filterShop) || null,
+            [shops, filterShop]
+        );
+        const selectedSecretDoc = filterShop && filterShop !== 'All'
+            ? (paywaySecretsByShop?.[filterShop] || null)
+            : null;
+
         useEffect(() => {
             if (!filterShop || filterShop === 'All') {
-                setFormData(null);
+                lastHydratedShopRef.current = filterShop;
+                isDirtyRef.current = false;
+                _setFormData(null);
                 setPaywayScanSummary(null);
                 return;
             }
 
-            let isMounted = true;
-            setIsLoadingConfig(true);
+            const shopChanged = lastHydratedShopRef.current !== filterShop;
+            if (shopChanged) {
+                lastHydratedShopRef.current = filterShop;
+                isDirtyRef.current = false;
+                setPaywayScanSummary(null);
+            }
 
-            const loadBranchAndSecretsFromCloud = async () => {
-                try {
-                    const [shopSnap, secSnap, sysCfgSnap] = await Promise.all([
-                        db.collection('shops').doc(filterShop).get().catch(() => null),
-                        db.collection('payway_secrets').doc(filterShop).get().catch(() => null),
-                        db.collection('system').doc('config').get().catch(() => null)
-                    ]);
-
-                    if (!isMounted) return;
-
-                    const shopData = shopSnap && shopSnap.exists
-                        ? shopSnap.data()
-                        : (shops.find(s => s.id === filterShop) || {});
-
-                    const secData = secSnap && secSnap.exists ? secSnap.data() : null;
-                    const sysCfgData = sysCfgSnap && sysCfgSnap.exists ? sysCfgSnap.data() : null;
-
-                    const cfg = {
-                        ...(secData?.khqrConfigBackup || {}),
-                        ...(shopData?.khqrConfig || {})
-                    };
-
-                    const savedPaywayChatId = String(cfg.paywayChatId || secData?.paywayChatId || '').trim();
-                    const resolvedGlobalRenderUrl = String(
-                        sysCfgData?.renderListenerUrl ||
-                        cfg.renderListenerUrl ||
-                        secData?.renderListenerUrl ||
-                        window.SolarisRenderBridge?.baseUrl ||
-                        'https://pos-bh4o.onrender.com'
-                    ).trim().replace(/\/+$/, '');
-                    const emvInfo = cfg.baseEmvPayload
-                        ? window.SolarisKHQREngine.extractMerchantInfoFromEMV(cfg.baseEmvPayload)
-                        : { merchantName: null };
-
-                    setFormData({
-                        enabled: cfg.enabled !== undefined ? !!cfg.enabled : false,
-                        requireRemoteKhqr: cfg.requireRemoteKhqr !== undefined ? !!cfg.requireRemoteKhqr : false,
-                        remoteThresholdMeters: cfg.remoteThresholdMeters !== undefined ? Number(cfg.remoteThresholdMeters) : 100,
-                        paywayVerifyEnabled: cfg.paywayVerifyEnabled !== undefined ? !!cfg.paywayVerifyEnabled : true,
-                        bypassFirebaseDb: cfg.bypassFirebaseDb !== undefined
-                            ? cfg.bypassFirebaseDb !== false
-                            : (secData?.bypassFirebaseDb !== undefined ? secData.bypassFirebaseDb !== false : true),
-                        renderListenerUrl: resolvedGlobalRenderUrl,
-                        bankStateFeedMode: cfg.bankStateFeedMode || 'on-demand',
-                        qrValidMinutes: cfg.qrValidMinutes !== undefined ? Number(cfg.qrValidMinutes) : 2,
-                        autoVerifyWindowMinutes: cfg.autoVerifyWindowMinutes !== undefined ? Number(cfg.autoVerifyWindowMinutes) : 5,
-                        paywayChatId: savedPaywayChatId,
-                        accountName: cfg.accountName || emvInfo.merchantName || shopData?.brandingName || shopData?.name || '',
-                        khrAccount: cfg.khrAccount || '',
-                        usdAccount: cfg.usdAccount || '',
-                        exchangeRate: cfg.exchangeRate || 4000,
-                        baseEmvPayload: cfg.baseEmvPayload || '',
-                        staticQrImage: cfg.staticQrImage || ''
-                    });
-
-                    const resolvedSecrets = secData || null;
-
-                    if (resolvedSecrets) {
-                        const savedSession = resolvedSecrets.tgSessionString || '';
-                        setSecretFormData({
-                            tgApiId: resolvedSecrets.tgApiId || '',
-                            tgApiHash: resolvedSecrets.tgApiHash || '',
-                            tgPhone: resolvedSecrets.tgPhone || '',
-                            tgSessionString: window.SolarisKHQREngine.isValidGramJsSessionString(savedSession) ? savedSession : '',
-                            paywayBotToken: resolvedSecrets.paywayBotToken || ''
-                        });
-                    } else {
-                        const legacySession = cfg.mtprotoSessionString || '';
-                        setSecretFormData({
-                            tgApiId: cfg.mtprotoApiId || '',
-                            tgApiHash: cfg.mtprotoApiHash || '',
-                            tgPhone: cfg.mtprotoPhone || '',
-                            tgSessionString: window.SolarisKHQREngine.isValidGramJsSessionString(legacySession) ? legacySession : '',
-                            paywayBotToken: cfg.paywayBotToken || ''
-                        });
-                    }
-                } catch (err) {
-                    console.warn("Error loading KHQR config from Firestore:", err);
-                } finally {
-                    if (isMounted) setIsLoadingConfig(false);
-                }
-            };
-
-            loadBranchAndSecretsFromCloud();
-            return () => { isMounted = false; };
-        }, [filterShop]);
+            // Re-hydrate in 0ms on branch switch or when live RAM snapshots arrive (never overwrites active user edits)
+            if (shopChanged || !isDirtyRef.current) {
+                const ramHydrated = buildInitialKhqrState(filterShop, selectedShopDoc, selectedSecretDoc, systemConfig);
+                _setFormData(ramHydrated.formData);
+                _setSecretFormData(ramHydrated.secretFormData);
+            }
+        }, [filterShop, selectedShopDoc, selectedSecretDoc, systemConfig, buildInitialKhqrState]);
 
         // Moves any legacy secrets from public `shops` into staff-only `payway_secrets` (never saved to localStorage)
         const handlePurgeLeakedSecretsFromFirestore = async () => {
@@ -34675,6 +34753,7 @@
                     }).catch(() => {});
                 }
 
+                isDirtyRef.current = false;
                 showToast("KHQR settings, Global Render Bridge URL (all shops) & Telegram credentials saved!", "success");
             } catch (err) {
                 console.error("Save KHQR settings error:", err);
@@ -34687,6 +34766,11 @@
         const simExchangeRate = useMemo(() => {
             return Math.max(100, Number(formData?.exchangeRate) || 4000);
         }, [formData?.exchangeRate]);
+
+        // Phase 3: Debounce simulator inputs so rapid typing never stalls the main thread with repeated 520x520 QR renders
+        const debouncedSimAmountKHR = useDebounce(simAmountKHR, 150);
+        const debouncedSimAmountUSD = useDebounce(simAmountUSD, 150);
+        const debouncedSimInvoiceNo = useDebounce(simInvoiceNo, 150);
 
         const simulatedUsd = useMemo(() => {
             if (simCurrency === 'USD') {
@@ -34702,12 +34786,36 @@
             return Math.round(Number(simAmountKHR) || 0);
         }, [simCurrency, simAmountKHR, simAmountUSD, simExchangeRate]);
 
+        const extractedEmvMeta = useMemo(() => {
+            if (!formData?.baseEmvPayload) return { merchantName: null, mid: null };
+            return window.SolarisKHQREngine.extractMerchantInfoFromEMV(formData.baseEmvPayload);
+        }, [formData?.baseEmvPayload]);
+
+        const simDisplayMerchantName = useMemo(() => {
+            return (
+                formData?.accountName ||
+                extractedEmvMeta.merchantName ||
+                selectedShopDoc?.brandingName ||
+                selectedShopDoc?.name ||
+                'MERCHANT NAME'
+            ).toUpperCase();
+        }, [formData?.accountName, extractedEmvMeta.merchantName, selectedShopDoc]);
+
+        const simDisplayMid = extractedEmvMeta.mid || 'N/A';
+
         const simulatedDynamicPayload = useMemo(() => {
             if (!formData?.baseEmvPayload) return null;
-            const targetAmt = simCurrency === 'USD' ? Number(simulatedUsd) : Number(simulatedKhr);
+            const targetAmt = simCurrency === 'USD'
+                ? Number((simCurrency === 'USD' ? (Number(debouncedSimAmountUSD) || 0) : (Number(debouncedSimAmountKHR || 0) / simExchangeRate)).toFixed(2))
+                : Math.round(simCurrency === 'USD' ? ((Number(debouncedSimAmountUSD) || 0) * simExchangeRate) : (Number(debouncedSimAmountKHR) || 0));
             const expMins = Math.max(5, Number(formData?.qrValidMinutes) || 15);
-            return window.SolarisKHQREngine.generateDynamicKHQR(formData.baseEmvPayload, targetAmt, simInvoiceNo, simCurrency, expMins);
-        }, [formData?.baseEmvPayload, formData?.qrValidMinutes, simCurrency, simulatedUsd, simulatedKhr, simInvoiceNo]);
+            return window.SolarisKHQREngine.generateDynamicKHQR(formData.baseEmvPayload, targetAmt, debouncedSimInvoiceNo, simCurrency, expMins);
+        }, [formData?.baseEmvPayload, formData?.qrValidMinutes, simCurrency, debouncedSimAmountUSD, debouncedSimAmountKHR, simExchangeRate, debouncedSimInvoiceNo]);
+
+        const simulatedQrDataUrl = useMemo(() => {
+            if (!simulatedDynamicPayload) return '';
+            return window.SolarisKHQREngine.renderInstantQRDataURL(simulatedDynamicPayload, 520, 4, 'M');
+        }, [simulatedDynamicPayload]);
 
         return (
             <div className="animate-fade-in-up max-w-6xl relative text-stone-900">
@@ -34751,11 +34859,6 @@
                         </div>
                         <p className="text-stone-700 font-bold text-lg">Select a Branch to Configure KHQR</p>
                         <p className="text-stone-400 text-sm mt-1">Please select a specific branch from the dropdown above.</p>
-                    </div>
-                ) : isLoadingConfig && !formData ? (
-                    <div className="bg-white p-12 rounded-2xl shadow-sm border border-stone-200 text-center flex flex-col items-center">
-                        <div className="loader mb-3"></div>
-                        <p className="text-stone-600 font-bold text-sm">Loading KHQR & PayWay Configuration from Cloud...</p>
                     </div>
                 ) : formData ? (
                     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -35448,13 +35551,14 @@
                                                             const res = await window.SolarisBrowserMTProto.connectWithSession(
                                                                 secretFormData.tgApiId,
                                                                 secretFormData.tgApiHash,
-                                                                secretFormData.tgSessionString,
-                                                                filterShop
+                                                                secretFormData.tgSessionString
                                                             );
                                                             if (res.ok) {
-                                                                const scan = await window.SolarisBrowserMTProto.scanRecentDialogsForAbaMessages();
-                                                                if (scan.dialogs) setDiscoveredDialogs(scan.dialogs);
-                                                                showToast(`Connected as ${res.user?.firstName}! Scanned ${scan.found || 0} ABA payment(s) from your groups.`, "success");
+                                                                const dialogsList = Array.isArray(res.dialogs) && res.dialogs.length > 0
+                                                                    ? res.dialogs
+                                                                    : (await window.SolarisBrowserMTProto.scanRecentDialogsForAbaMessages()).dialogs;
+                                                                if (dialogsList) setDiscoveredDialogs(dialogsList);
+                                                                showToast(`Connected as ${res.user?.firstName}! Synced recent ABA payments from your groups.`, "success");
                                                                 handleTestPaywayGroupConnection();
                                                             } else if (res.needsInteractiveLogin) {
                                                                 await handleStartBrowserLogin();
@@ -35619,149 +35723,133 @@
                             </div>
 
                             {/* Official ABA PAY "Scan. Pay. Done." Standee Card Preview */}
-                            {(() => {
-                                const extractedMeta = formData.baseEmvPayload
-                                    ? window.SolarisKHQREngine.extractMerchantInfoFromEMV(formData.baseEmvPayload)
-                                    : { merchantName: null, mid: null };
-                                const displayMerchantName = (
-                                    formData.accountName ||
-                                    extractedMeta.merchantName ||
-                                    shops.find(s => s.id === filterShop)?.brandingName ||
-                                    shops.find(s => s.id === filterShop)?.name ||
-                                    'MERCHANT NAME'
-                                ).toUpperCase();
-                                const displayMid = extractedMeta.mid || 'N/A';
+                            <div className="w-full max-w-[310px] rounded-[22px] overflow-hidden shadow-2xl bg-[#004459] p-[7px] relative select-none border border-[#003647]">
+                                <div
+                                    className="bg-white w-full h-full relative pt-6 pb-4 px-5 flex flex-col items-center overflow-hidden rounded-[16px]"
+                                    style={{
+                                        clipPath: 'polygon(18px 0, 100% 0, 100% 100%, 0 100%, 0 18px)'
+                                    }}
+                                >
+                                    <div className="flex items-center justify-center tracking-tight leading-none mt-1">
+                                        <span className="text-[31px] font-black text-[#004861] tracking-[0.04em]">
+                                            ABA
+                                        </span>
+                                        <span className="inline-block w-[5px] h-[13px] bg-[#D9232E] -mt-4 mx-[3px] rounded-[1px]"></span>
+                                        <span className="text-[31px] font-black text-[#26A9C8] tracking-[0.06em] ml-1">
+                                            PAY
+                                        </span>
+                                    </div>
 
-                                return (
-                                    <div className="w-full max-w-[310px] rounded-[22px] overflow-hidden shadow-2xl bg-[#004459] p-[7px] relative select-none border border-[#003647]">
-                                        <div
-                                            className="bg-white w-full h-full relative pt-6 pb-4 px-5 flex flex-col items-center overflow-hidden rounded-[16px]"
-                                            style={{
-                                                clipPath: 'polygon(18px 0, 100% 0, 100% 100%, 0 100%, 0 18px)'
-                                            }}
-                                        >
-                                            <div className="flex items-center justify-center tracking-tight leading-none mt-1">
-                                                <span className="text-[31px] font-black text-[#004861] tracking-[0.04em]">
-                                                    ABA
+                                    <div className="text-[13.5px] italic font-medium text-stone-800 mt-2 mb-3 tracking-wide">
+                                        Scan. Pay. Done.
+                                    </div>
+
+                                    <div className="mb-3 px-3.5 py-1 rounded-full bg-stone-100/95 border border-stone-200/90 flex items-center gap-2 shadow-inner">
+                                        {simCurrency === 'KHR' ? (
+                                            <>
+                                                <span className="text-sm font-black text-[#004861]">
+                                                    {simulatedKhr.toLocaleString()} ៛
                                                 </span>
-                                                <span className="inline-block w-[5px] h-[13px] bg-[#D9232E] -mt-4 mx-[3px] rounded-[1px]"></span>
-                                                <span className="text-[31px] font-black text-[#26A9C8] tracking-[0.06em] ml-1">
-                                                    PAY
+                                                <span className="text-stone-300">•</span>
+                                                <span className="text-[11px] font-bold text-[#26A9C8]">
+                                                    ≈ ${simulatedUsd}
                                                 </span>
-                                            </div>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <span className="text-sm font-black text-[#26A9C8]">
+                                                    ${simulatedUsd} USD
+                                                </span>
+                                                <span className="text-stone-300">•</span>
+                                                <span className="text-[11px] font-bold text-[#004861]">
+                                                    ≈ {simulatedKhr.toLocaleString()} ៛
+                                                </span>
+                                            </>
+                                        )}
+                                        {simInvoiceNo && (
+                                            <>
+                                                <span className="text-stone-300">•</span>
+                                                <span className="text-[9px] font-mono font-bold text-stone-500">
+                                                    {simInvoiceNo}
+                                                </span>
+                                            </>
+                                        )}
+                                    </div>
 
-                                            <div className="text-[13.5px] italic font-medium text-stone-800 mt-2 mb-3 tracking-wide">
-                                                Scan. Pay. Done.
-                                            </div>
-
-                                            <div className="mb-3 px-3.5 py-1 rounded-full bg-stone-100/95 border border-stone-200/90 flex items-center gap-2 shadow-inner">
-                                                {simCurrency === 'KHR' ? (
-                                                    <>
-                                                        <span className="text-sm font-black text-[#004861]">
-                                                            {simulatedKhr.toLocaleString()} ៛
-                                                        </span>
-                                                        <span className="text-stone-300">•</span>
-                                                        <span className="text-[11px] font-bold text-[#26A9C8]">
-                                                            ≈ ${simulatedUsd}
-                                                        </span>
-                                                    </>
-                                                ) : (
-                                                    <>
-                                                        <span className="text-sm font-black text-[#26A9C8]">
-                                                            ${simulatedUsd} USD
-                                                        </span>
-                                                        <span className="text-stone-300">•</span>
-                                                        <span className="text-[11px] font-bold text-[#004861]">
-                                                            ≈ {simulatedKhr.toLocaleString()} ៛
-                                                        </span>
-                                                    </>
-                                                )}
-                                                {simInvoiceNo && (
-                                                    <>
-                                                        <span className="text-stone-300">•</span>
-                                                        <span className="text-[9px] font-mono font-bold text-stone-500">
-                                                            {simInvoiceNo}
-                                                        </span>
-                                                    </>
-                                                )}
-                                            </div>
-
-                                            <div className="relative p-3.5 my-0.5 flex items-center justify-center">
-                                                <div className="w-7 h-7 border-t-[2.5px] border-l-[2.5px] border-stone-300 rounded-tl-2xl absolute top-0 left-0 pointer-events-none"></div>
-                                                <div className="w-7 h-7 border-t-[2.5px] border-r-[2.5px] border-stone-300 rounded-tr-2xl absolute top-0 right-0 pointer-events-none"></div>
-                                                <div className="w-7 h-7 border-b-[2.5px] border-l-[2.5px] border-stone-300 rounded-bl-2xl absolute bottom-0 left-0 pointer-events-none"></div>
-                                                <div className="w-7 h-7 border-b-[2.5px] border-r-[2.5px] border-stone-300 rounded-br-2xl absolute bottom-0 right-0 pointer-events-none"></div>
-                                                <div className="relative w-48 h-48 flex items-center justify-center bg-white rounded-xl">
-                                                    {simulatedDynamicPayload ? (
-                                                        <>
-                                                            <img
-                                                                src={window.SolarisKHQREngine.renderInstantQRDataURL(simulatedDynamicPayload, 520, 4, 'M')}
-                                                                alt="Simulated Dynamic KHQR"
-                                                                style={{ imageRendering: 'pixelated' }}
-                                                                className="w-48 h-48 object-contain"
-                                                            />
-                                                            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                                                                <div className="w-7 h-7 rounded-full bg-white p-[2px] shadow-md flex items-center justify-center">
-                                                                    <div className="w-full h-full rounded-full bg-[#E1232E] flex items-center justify-center">
-                                                                        <svg viewBox="0 0 36 36" className="w-4 h-4 text-white">
-                                                                            <rect x="9.5" y="9.5" width="17" height="17" rx="1.5" fill="none" stroke="currentColor" strokeWidth="2.2" />
-                                                                            <rect x="9.5" y="9.5" width="17" height="17" rx="1.5" fill="none" stroke="currentColor" strokeWidth="2.2" transform="rotate(45 18 18)" />
-                                                                            <path d="M20.5 14.8 A 4.2 4.2 0 1 0 20.5 21.2" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" />
-                                                                        </svg>
-                                                                    </div>
-                                                                </div>
+                                    <div className="relative p-3.5 my-0.5 flex items-center justify-center">
+                                        <div className="w-7 h-7 border-t-[2.5px] border-l-[2.5px] border-stone-300 rounded-tl-2xl absolute top-0 left-0 pointer-events-none"></div>
+                                        <div className="w-7 h-7 border-t-[2.5px] border-r-[2.5px] border-stone-300 rounded-tr-2xl absolute top-0 right-0 pointer-events-none"></div>
+                                        <div className="w-7 h-7 border-b-[2.5px] border-l-[2.5px] border-stone-300 rounded-bl-2xl absolute bottom-0 left-0 pointer-events-none"></div>
+                                        <div className="w-7 h-7 border-b-[2.5px] border-r-[2.5px] border-stone-300 rounded-br-2xl absolute bottom-0 right-0 pointer-events-none"></div>
+                                        <div className="relative w-48 h-48 flex items-center justify-center bg-white rounded-xl">
+                                            {simulatedQrDataUrl ? (
+                                                <>
+                                                    <img
+                                                        src={simulatedQrDataUrl}
+                                                        alt="Simulated Dynamic KHQR"
+                                                        style={{ imageRendering: 'pixelated' }}
+                                                        className="w-48 h-48 object-contain"
+                                                    />
+                                                    <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                                                        <div className="w-7 h-7 rounded-full bg-white p-[2px] shadow-md flex items-center justify-center">
+                                                            <div className="w-full h-full rounded-full bg-[#E1232E] flex items-center justify-center">
+                                                                <svg viewBox="0 0 36 36" className="w-4 h-4 text-white">
+                                                                    <rect x="9.5" y="9.5" width="17" height="17" rx="1.5" fill="none" stroke="currentColor" strokeWidth="2.2" />
+                                                                    <rect x="9.5" y="9.5" width="17" height="17" rx="1.5" fill="none" stroke="currentColor" strokeWidth="2.2" transform="rotate(45 18 18)" />
+                                                                    <path d="M20.5 14.8 A 4.2 4.2 0 1 0 20.5 21.2" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" />
+                                                                </svg>
                                                             </div>
-                                                        </>
-                                                    ) : formData.staticQrImage ? (
-                                                        <img src={formData.staticQrImage} alt="Static KHQR" className="w-44 h-44 object-contain" />
-                                                    ) : (
-                                                        <div className="w-44 h-44 rounded-xl border-2 border-dashed border-stone-200 flex flex-col items-center justify-center text-stone-400 p-4 text-center text-xs">
-                                                            <i className="fa-solid fa-qrcode text-3xl mb-2 opacity-40"></i>
-                                                            <span>Upload your ABA KHQR image on the left to preview</span>
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            </div>
-
-                                            <div className="mt-2 text-center z-10">
-                                                <div className="text-[15px] font-extrabold text-stone-700 tracking-wide uppercase leading-snug">
-                                                    {displayMerchantName}
-                                                </div>
-                                                <div className="text-[10.5px] font-bold text-stone-500 mt-0.5 tracking-wider">
-                                                    MID: {displayMid}
-                                                </div>
-                                                <div className="text-[10px] font-mono font-bold text-stone-400 mt-0.5">
-                                                    {simCurrency === 'USD' ? `USD: ${formData.usdAccount || 'N/A'}` : `KHR: ${formData.khrAccount || 'N/A'}`}
-                                                </div>
-                                            </div>
-
-                                            <div className="w-full mt-4 pt-2 flex items-end justify-start gap-3 z-10 pr-10 border-t border-stone-100">
-                                                <div className="flex flex-col items-start pr-3 border-r border-stone-300">
-                                                    <span className="text-[7.5px] italic text-stone-500 leading-none mb-1">Member of</span>
-                                                    <span className="text-[13px] font-black tracking-wider text-[#E1232E] leading-none">KHQR</span>
-                                                </div>
-                                                <div className="flex flex-col items-start">
-                                                    <span className="text-[7.5px] italic text-stone-500 leading-none mb-1">Accepted here</span>
-                                                    <div className="flex items-center gap-1">
-                                                        <div className="h-[17px] px-1.5 rounded-[3px] bg-[#26A9C8] text-white flex items-center justify-center text-[6px] font-black tracking-wider">
-                                                            ABA PAY
-                                                        </div>
-                                                        <div className="h-[17px] px-1.5 rounded-[3px] bg-white border border-stone-200 flex items-center justify-center text-[6px] font-black italic text-[#1A1F71]">
-                                                            VISA
                                                         </div>
                                                     </div>
+                                                </>
+                                            ) : formData.staticQrImage ? (
+                                                <img src={formData.staticQrImage} alt="Static KHQR" className="w-44 h-44 object-contain" />
+                                            ) : (
+                                                <div className="w-44 h-44 rounded-xl border-2 border-dashed border-stone-200 flex flex-col items-center justify-center text-stone-400 p-4 text-center text-xs">
+                                                    <i className="fa-solid fa-qrcode text-3xl mb-2 opacity-40"></i>
+                                                    <span>Upload your ABA KHQR image on the left to preview</span>
                                                 </div>
-                                            </div>
+                                            )}
+                                        </div>
+                                    </div>
 
-                                            <div className="absolute -bottom-8 -right-8 w-24 h-24 pointer-events-none z-0">
-                                                <div className="w-full h-full rounded-[22px] border-[12px] border-[#D9232E] transform rotate-[18deg] flex items-center justify-center">
-                                                    <div className="w-10 h-10 rounded-[10px] bg-[#D9232E]"></div>
+                                    <div className="mt-2 text-center z-10">
+                                        <div className="text-[15px] font-extrabold text-stone-700 tracking-wide uppercase leading-snug">
+                                            {simDisplayMerchantName}
+                                        </div>
+                                        <div className="text-[10.5px] font-bold text-stone-500 mt-0.5 tracking-wider">
+                                            MID: {simDisplayMid}
+                                        </div>
+                                        <div className="text-[10px] font-mono font-bold text-stone-400 mt-0.5">
+                                            {simCurrency === 'USD' ? `USD: ${formData.usdAccount || 'N/A'}` : `KHR: ${formData.khrAccount || 'N/A'}`}
+                                        </div>
+                                    </div>
+
+                                    <div className="w-full mt-4 pt-2 flex items-end justify-start gap-3 z-10 pr-10 border-t border-stone-100">
+                                        <div className="flex flex-col items-start pr-3 border-r border-stone-300">
+                                            <span className="text-[7.5px] italic text-stone-500 leading-none mb-1">Member of</span>
+                                            <span className="text-[13px] font-black tracking-wider text-[#E1232E] leading-none">KHQR</span>
+                                        </div>
+                                        <div className="flex flex-col items-start">
+                                            <span className="text-[7.5px] italic text-stone-500 leading-none mb-1">Accepted here</span>
+                                            <div className="flex items-center gap-1">
+                                                <div className="h-[17px] px-1.5 rounded-[3px] bg-[#26A9C8] text-white flex items-center justify-center text-[6px] font-black tracking-wider">
+                                                    ABA PAY
+                                                </div>
+                                                <div className="h-[17px] px-1.5 rounded-[3px] bg-white border border-stone-200 flex items-center justify-center text-[6px] font-black italic text-[#1A1F71]">
+                                                    VISA
                                                 </div>
                                             </div>
                                         </div>
                                     </div>
-                                );
-                            })()}
+
+                                    <div className="absolute -bottom-8 -right-8 w-24 h-24 pointer-events-none z-0">
+                                        <div className="w-full h-full rounded-[22px] border-[12px] border-[#D9232E] transform rotate-[18deg] flex items-center justify-center">
+                                            <div className="w-10 h-10 rounded-[10px] bg-[#D9232E]"></div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
 
                             {/* Simulator Test Inputs */}
                             <div className="w-full max-w-[310px] mt-4 space-y-2.5 bg-stone-50 p-3.5 rounded-2xl border border-stone-200">
