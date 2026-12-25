@@ -26934,6 +26934,7 @@
         const [isSubmitting, setIsSubmitting] = useState(false);
         const [progressText, setProgressText] = useState('');
         const [modalInfo, setModalInfo] = useState({ show: false, title: '', message: '', isError: false });
+        const [lastSuccessBanner, setLastSuccessBanner] = useState(null);
         const [showMobileConfig, setShowMobileConfig] = useState(false);
         const [showMobileFilters, setShowMobileFilters] = useState(false);
         const excelInputRef = useRef(null);
@@ -27197,6 +27198,7 @@
             }
 
             setIsSubmitting(true);
+            setLastSuccessBanner(null);
             setProgressText('Verifying live Cloud catalog...');
             const batchRefNo = `ADJ-BATCH-${getLocalCompactDateString()}-${Math.floor(100 + Math.random() * 900)}`;
 
@@ -27317,16 +27319,25 @@
 
                 setProgressText('');
                 setIsSubmitting(false);
+                // Clear committed inputs while keeping the modal open until the user closes or cancels manually
+                setQtyInputs({});
+                setItemNotes({});
+                setUnmatchedRows([]);
                 const skippedNote = skippedDeletedChanges.length > 0
                     ? ` (${skippedDeletedChanges.length} deleted catalog item(s) safely skipped without creating ghosts.)`
                     : '';
+                setLastSuccessBanner({
+                    count: verifiedChanges.length,
+                    shopName: selectedShop.name,
+                    refNo: batchRefNo,
+                    skippedCount: skippedDeletedChanges.length
+                });
                 setModalInfo({
                     show: true,
                     title: 'Batch Stock Updated',
                     message: `Successfully updated ${verifiedChanges.length} product(s) for ${selectedShop.name} (Ref: ${batchRefNo}) and logged all entries in Adjust Stock Log.${skippedNote}`,
                     isError: false
                 });
-                setTimeout(() => onClose(), 1400);
             } catch (err) {
                 console.error('Batch stock update error:', err);
                 const isNotFound = err?.code === 'not-found' || /no document to update/i.test(err?.message || '');
@@ -27353,12 +27364,32 @@
         const GRID_DISPLAY_CAP = 100;
 
         return (
-            <Modal show={true} onClose={isSubmitting ? null : onClose} maxWidth="max-w-5xl">
+            <Modal show={true} onClose={null} maxWidth="max-w-5xl">
                 <MessageModal {...modalInfo} show={modalInfo.show} onClose={() => setModalInfo({ show: false, title: '', message: '', isError: false })} />
                 <ModalHeader title="Batch Stock Update (Stock Take)" onClose={isSubmitting ? null : onClose} />
 
                 <ModalBody>
                     <div className="space-y-2.5 sm:space-y-3.5">
+                        {lastSuccessBanner && (
+                            <div className="bg-emerald-950/50 border border-emerald-500/50 rounded-xl px-3 py-2.5 flex items-center justify-between gap-2 text-xs text-emerald-200 animate-fade-in-up">
+                                <div className="flex items-center gap-2 min-w-0">
+                                    <i className="fas fa-check-circle text-emerald-400 text-sm shrink-0"></i>
+                                    <span className="truncate">
+                                        Updated <strong className="text-white">{lastSuccessBanner.count}</strong> product(s) for <strong className="text-white">{lastSuccessBanner.shopName}</strong>
+                                        <span className="text-emerald-300/80 font-mono ml-1.5">({lastSuccessBanner.refNo})</span>
+                                        {lastSuccessBanner.skippedCount > 0 && ` • ${lastSuccessBanner.skippedCount} deleted skipped`}
+                                    </span>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setLastSuccessBanner(null)}
+                                    className="text-emerald-300/80 hover:text-white px-1 shrink-0"
+                                    title="Dismiss notice"
+                                >
+                                    <i className="fas fa-times text-xs"></i>
+                                </button>
+                            </div>
+                        )}
                         {/* COMPACT MOBILE-FIRST OPERATION HEADER */}
                         <div className="bg-slate-900/80 p-2 sm:p-3.5 rounded-xl border border-slate-700/90 space-y-2">
                             {/* Mobile Single-Row Top Bar: Shop Selector + Mode/Reason Pill + Expand Toggle */}
@@ -28099,7 +28130,7 @@
                                 onClick={onClose}
                                 className="col-span-1 bg-slate-600 hover:bg-slate-500 text-white font-bold py-2.5 px-4 sm:px-5 rounded-xl text-xs sm:text-sm transition disabled:opacity-50"
                             >
-                                Cancel
+                                {lastSuccessBanner ? 'Close' : 'Cancel'}
                             </button>
                             <button
                                 type="button"
