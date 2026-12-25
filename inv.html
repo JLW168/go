@@ -7982,9 +7982,145 @@
     // ============================================================================
     // SOLARIS PRODUCT ACTIVITIES LOG ENGINE
     // Records manual product modifications (Price, QTY, Cost, Details, Availability)
-    // into Firestore `productActivitiesLog` for full auditability.
+    // into local cache (0ms UI sync) AND Firestore `productActivitiesLog` with
+    // concrete Timestamps, retryable sync queue, and permission diagnostics.
     // ============================================================================
     window.SolarisProductActivityLogger = {
+        STORAGE_KEY: 'solaris_product_activities_log_v1',
+        MAX_LOCAL_LOGS: 500,
+        _logsCache: null,
+        _listeners: new Set(),
+        _bc: null,
+        _persistScheduled: false,
+        lastCloudError: null, // { code, message, atMs }
+
+        _initBroadcast() {
+            if (this._bc || typeof BroadcastChannel === 'undefined') return;
+            try {
+                this._bc = new BroadcastChannel('solaris_product_activities_bus');
+                this._bc.onmessage = () => {
+                    this._logsCache = null;
+                    this._notify(false);
+                };
+            } catch (e) {}
+        },
+
+        subscribe(fn) {
+            if (typeof fn !== 'function') return () => {};
+            this._initBroadcast();
+            this._listeners.add(fn);
+            return () => this._listeners.delete(fn);
+        },
+
+        _notify(broadcast = true) {
+            this._listeners.forEach(fn => {
+                try { fn(); } catch (e) {}
+            });
+            if (broadcast) {
+                this._initBroadcast();
+                try { this._bc?.postMessage({ type: 'UPDATED', ts: Date.now() }); } catch (e) {}
+            }
+        },
+
+        _schedulePersist() {
+            if (this._persistScheduled) return;
+            this._persistScheduled = true;
+            const flush = () => {
+                this._persistScheduled = false;
+                if (!Array.isArray(this._logsCache)) return;
+                try {
+                    localStorage.setItem(this.STORAGE_KEY, JSON.stringify(this._logsCache.slice(0, this.MAX_LOCAL_LOGS)));
+                } catch (e) {}
+            };
+            if (typeof window.requestIdleCallback === 'function') {
+                window.requestIdleCallback(flush, { timeout: 800 });
+            } else {
+                setTimeout(flush, 0);
+            }
+        },
+
+        getLocalLogs() {
+            if (Array.isArray(this._logsCache)) return this._logsCache;
+            try {
+                const raw = localStorage.getItem(this.STORAGE_KEY);
+                const parsed = raw ? JSON.parse(raw) : [];
+                this._logsCache = Array.isArray(parsed) ? parsed : [];
+            } catch (e) {
+                this._logsCache = [];
+            }
+            return this._logsCache;
+        },
+
+        _upsertLocalEntries(entries = []) {
+            if (!Array.isArray(entries) || entries.length === 0) return;
+            const existing = this.getLocalLogs();
+            const map = new Map();
+            existing.forEach(item => {
+                if (item && item.id) map.set(item.id, item);
+            });
+            entries.forEach(item => {
+                if (!item || !item.id) return;
+                const prev = map.get(item.id) || {};
+                const tsDate = safeToDate(item.timestamp || item.createdAtMs || prev.timestamp || prev.createdAtMs) || new Date();
+                map.set(item.id, {
+                    ...prev,
+                    ...item,
+                    timestamp: tsDate.toISOString(),
+                    createdAtMs: Number(item.createdAtMs) || tsDate.getTime()
+                });
+            });
+            this._logsCache = Array.from(map.values())
+                .sort((a, b) => (Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0))
+                .slice(0, this.MAX_LOCAL_LOGS);
+            this._schedulePersist();
+            this._notify(true);
+        },
+
+        recordCloudBatch(cloudDocs = []) {
+            if (!Array.isArray(cloudDocs) || cloudDocs.length === 0) return;
+            this.lastCloudError = null;
+            const normalized = cloudDocs
+                .filter(d => d && d.id)
+                .map(d => {
+                    const tsDate = safeToDate(d.timestamp || d.createdAtMs) || new Date();
+                    return {
+                        ...d,
+                        timestamp: tsDate.toISOString(),
+                        createdAtMs: Number(d.createdAtMs) || tsDate.getTime(),
+                        syncStatus: 'synced'
+                    };
+                });
+            this._upsertLocalEntries(normalized);
+        },
+
+        _markEntriesSyncStatus(ids = [], status = 'synced', err = null) {
+            if (!Array.isArray(ids) || ids.length === 0) return;
+            if (err) {
+                this.lastCloudError = {
+                    code: err?.code || 'unknown',
+                    message: err?.message || 'Cloud sync failed',
+                    atMs: Date.now()
+                };
+            } else if (status === 'synced') {
+                this.lastCloudError = null;
+            }
+            const idSet = new Set(ids);
+            const list = this.getLocalLogs();
+            let changed = false;
+            const next = list.map(item => {
+                if (item && idSet.has(item.id)) {
+                    changed = true;
+                    return { ...item, syncStatus: status };
+                }
+                return item;
+            });
+            if (changed) {
+                this._logsCache = next;
+                this._schedulePersist();
+                this._notify(true);
+            }
+        },
+
         formatCurrency(val) {
             const num = Number(val);
             if (isNaN(num) || num === 0) return '៛0';
@@ -8129,8 +8265,7 @@
             return 'EDIT';
         },
 
-        // Persists an activity record into Firestore `productActivitiesLog` (non-blocking)
-        logActivity({
+        _buildEntryPayload({
             productId = '',
             productCode = '',
             productName = '',
@@ -8143,27 +8278,133 @@
             shopName = '',
             userProfile = null
         } = {}) {
+            const nowDate = new Date();
+            const docRef = db.collection('productActivitiesLog').doc();
+            const baseFields = {
+                productId: String(productId || ''),
+                productCode: String(productCode || ''),
+                productName: String(productName || 'Unnamed Product'),
+                actionType: String(actionType || 'EDIT'),
+                source: String(source || 'Product Modal'),
+                changes: Array.isArray(changes) ? changes.slice(0, 40) : [],
+                summary: String(summary || ''),
+                note: String(note || ''),
+                shopId: String(shopId || ''),
+                shopName: String(shopName || ''),
+                performedBy: userProfile?.name || userProfile?.email || 'System',
+                performedByUid: userProfile?.uid || '',
+                performedByRole: userProfile?.role || 'Staff',
+                createdAtMs: nowDate.getTime()
+            };
+            return {
+                docRef,
+                docId: docRef.id,
+                localEntry: {
+                    id: docRef.id,
+                    ...baseFields,
+                    timestamp: nowDate.toISOString(),
+                    syncStatus: 'pending'
+                },
+                cloudPayload: {
+                    ...baseFields,
+                    // Concrete Date -> Firestore Timestamp guarantees 0ms range-query visibility (never null like pending serverTimestamp)
+                    timestamp: nowDate
+                }
+            };
+        },
+
+        // Persists an activity record to local ledger (0ms) AND Firestore `productActivitiesLog`
+        logActivity(params = {}) {
             try {
-                const payload = {
-                    productId: String(productId || ''),
-                    productCode: String(productCode || ''),
-                    productName: String(productName || 'Unnamed Product'),
-                    actionType: String(actionType || 'EDIT'),
-                    source: String(source || 'Product Modal'),
-                    changes: Array.isArray(changes) ? changes.slice(0, 40) : [],
-                    summary: String(summary || ''),
-                    note: String(note || ''),
-                    shopId: String(shopId || ''),
-                    shopName: String(shopName || ''),
-                    performedBy: userProfile?.name || userProfile?.email || 'System',
-                    performedByUid: userProfile?.uid || '',
-                    performedByRole: userProfile?.role || 'Staff',
-                    timestamp: firebase.firestore.FieldValue.serverTimestamp()
-                };
-                db.collection('productActivitiesLog').add(payload).catch((err) => {
-                    console.warn('Product activity log write warning:', err?.code || err?.message);
+                const { docRef, docId, localEntry, cloudPayload } = this._buildEntryPayload(params);
+                this._upsertLocalEntries([localEntry]);
+
+                docRef.set(cloudPayload)
+                    .then(() => {
+                        this._markEntriesSyncStatus([docId], 'synced');
+                    })
+                    .catch((err) => {
+                        console.warn('Product activity log write warning:', err?.code || err?.message);
+                        const failState = err?.code === 'permission-denied' ? 'permission-denied' : 'local-only';
+                        this._markEntriesSyncStatus([docId], failState, err);
+                    });
+                return docId;
+            } catch (e) {
+                console.warn('Product activity log error:', e);
+                return '';
+            }
+        },
+
+        // Batch-persists multiple activity records (e.g. Batch Stock Take) to local ledger + chunked Firestore batches
+        logBatchActivities(entriesParams = []) {
+            if (!Array.isArray(entriesParams) || entriesParams.length === 0) return;
+            try {
+                const built = entriesParams.map(p => this._buildEntryPayload(p));
+                this._upsertLocalEntries(built.map(b => b.localEntry));
+
+                const CHUNK_SIZE = 400;
+                for (let i = 0; i < built.length; i += CHUNK_SIZE) {
+                    const chunk = built.slice(i, i + CHUNK_SIZE);
+                    const batch = db.batch();
+                    chunk.forEach(item => batch.set(item.docRef, item.cloudPayload));
+                    const chunkIds = chunk.map(item => item.docId);
+                    batch.commit()
+                        .then(() => {
+                            this._markEntriesSyncStatus(chunkIds, 'synced');
+                        })
+                        .catch((err) => {
+                            console.warn('Batch product activity log write warning:', err?.code || err?.message);
+                            const failState = err?.code === 'permission-denied' ? 'permission-denied' : 'local-only';
+                            this._markEntriesSyncStatus(chunkIds, failState, err);
+                        });
+                }
+            } catch (e) {
+                console.warn('Batch product activity log error:', e);
+            }
+        },
+
+        // Retries uploading any locally-cached logs that haven't synced to Firestore yet
+        async retryPendingLogs() {
+            const pending = this.getLocalLogs().filter(l => l && l.id && l.syncStatus !== 'synced');
+            if (pending.length === 0) return { ok: true, synced: 0, remaining: 0 };
+
+            let syncedCount = 0;
+            let lastErr = null;
+            const CHUNK_SIZE = 400;
+
+            for (let i = 0; i < pending.length; i += CHUNK_SIZE) {
+                const chunk = pending.slice(i, i + CHUNK_SIZE);
+                const batch = db.batch();
+                chunk.forEach(item => {
+                    const { id, syncStatus, ...rest } = item;
+                    const tsDate = safeToDate(item.timestamp || item.createdAtMs) || new Date();
+                    batch.set(db.collection('productActivitiesLog').doc(id), {
+                        ...rest,
+                        timestamp: tsDate,
+                        createdAtMs: Number(item.createdAtMs) || tsDate.getTime()
+                    }, { merge: true });
                 });
-            } catch (e) {}
+
+                const chunkIds = chunk.map(c => c.id);
+                try {
+                    await batch.commit();
+                    this._markEntriesSyncStatus(chunkIds, 'synced');
+                    syncedCount += chunk.length;
+                } catch (err) {
+                    lastErr = err;
+                    const failState = err?.code === 'permission-denied' ? 'permission-denied' : 'local-only';
+                    this._markEntriesSyncStatus(chunkIds, failState, err);
+                }
+            }
+
+            const remaining = this.getLocalLogs().filter(l => l && l.syncStatus !== 'synced').length;
+            return {
+                ok: !lastErr,
+                synced: syncedCount,
+                remaining,
+                error: lastErr?.message || '',
+                code: lastErr?.code || ''
+            };
         }
     };
 
@@ -15796,9 +16037,13 @@
     const ProductActivitiesLogPage = ({ userProfile }) => {
         const { shops, users } = useData();
         const localTodayKey = useLocalTodayKey();
-        const [logs, setLogs] = useState([]);
+        const [rawCloudLogs, setRawCloudLogs] = useState([]);
+        const [localVersion, setLocalVersion] = useState(0);
         const [loading, setLoading] = useState(true);
+        const [cloudSyncError, setCloudSyncError] = useState(null);
+        const [isRetryingSync, setIsRetryingSync] = useState(false);
         const [searchTerm, setSearchTerm] = useState('');
+        const debouncedSearchTerm = useDebounce(searchTerm, 200);
         const [actionFilter, setActionFilter] = useState('ALL'); // 'ALL' | 'PRICE_UPDATE' | 'QTY_ADJUST' | 'EDIT' | 'CREATE' | 'DELETE' | 'BULK_IMPORT'
         const [userFilter, setUserFilter] = useState('ALL');
         const [shopFilter, setShopFilter] = useState('');
@@ -15827,30 +16072,112 @@
             setEndDate(prev => (prev === range.endDate ? prev : range.endDate));
         }, [localTodayKey, dateRangePreset]);
 
+        // Subscribe to 0ms local Product Activity Logger updates (same-tab & cross-tab)
         useEffect(() => {
-            setLoading(true);
+            if (!window.SolarisProductActivityLogger) return;
+            setCloudSyncError(window.SolarisProductActivityLogger.lastCloudError || null);
+            return window.SolarisProductActivityLogger.subscribe(() => {
+                setLocalVersion(v => v + 1);
+                setCloudSyncError(window.SolarisProductActivityLogger.lastCloudError || null);
+            });
+        }, []);
+
+        useEffect(() => {
             const { start, end } = normalizeLocalDateRange(startDate, endDate);
+            const hasLocalInRange = (window.SolarisProductActivityLogger?.getLocalLogs() || []).some(l => {
+                const dt = safeToDate(l.timestamp || l.createdAtMs);
+                return dt && dt >= start && dt <= end;
+            });
+            setLoading(!hasLocalInRange);
 
             const unsubscribe = db.collection('productActivitiesLog')
                 .where('timestamp', '>=', start)
                 .where('timestamp', '<=', end)
                 .onSnapshot({ includeMetadataChanges: true }, snap => {
-                    const fetched = snap.docs
-                        .map(doc => ({ id: doc.id, ...doc.data() }))
-                        .sort((a, b) => (safeToDate(b.timestamp) || 0) - (safeToDate(a.timestamp) || 0));
-                    setLogs(fetched);
+                    const fetched = snap.docs.map(doc => ({
+                        id: doc.id,
+                        ...doc.data(),
+                        syncStatus: 'synced'
+                    }));
+                    setRawCloudLogs(fetched);
+                    setCloudSyncError(null);
+                    if (fetched.length > 0 && window.SolarisProductActivityLogger) {
+                        window.SolarisProductActivityLogger.recordCloudBatch(fetched);
+                    }
                     setLoading(false);
                 }, err => {
                     console.warn("Product activities log sync paused:", err?.code || err?.message);
+                    setCloudSyncError({
+                        code: err?.code || 'error',
+                        message: err?.message || 'Unable to read productActivitiesLog from Cloud Firestore.'
+                    });
                     setLoading(false);
                 });
 
             return () => unsubscribe();
         }, [startDate, endDate]);
 
+        // Merge 0ms Local Ledger + Live Cloud Firestore Logs seamlessly by ID within selected date range
+        const logs = useMemo(() => {
+            const { start, end } = normalizeLocalDateRange(startDate, endDate);
+            const merged = new Map();
+
+            (window.SolarisProductActivityLogger?.getLocalLogs() || []).forEach(item => {
+                if (!item || !item.id) return;
+                const dt = safeToDate(item.timestamp || item.createdAtMs);
+                if (dt && dt >= start && dt <= end) {
+                    merged.set(item.id, item);
+                }
+            });
+
+            (rawCloudLogs || []).forEach(item => {
+                if (!item || !item.id) return;
+                const dt = safeToDate(item.timestamp || item.createdAtMs);
+                if (!dt || (dt >= start && dt <= end)) {
+                    const prev = merged.get(item.id) || {};
+                    merged.set(item.id, { ...prev, ...item, syncStatus: 'synced' });
+                }
+            });
+
+            return Array.from(merged.values()).sort((a, b) => {
+                const ta = safeToDate(a.timestamp || a.createdAtMs)?.getTime() || Number(a.createdAtMs) || 0;
+                const tb = safeToDate(b.timestamp || b.createdAtMs)?.getTime() || Number(b.createdAtMs) || 0;
+                return tb - ta;
+            });
+        }, [rawCloudLogs, localVersion, startDate, endDate]);
+
+        const pendingSyncCount = useMemo(() => {
+            return (window.SolarisProductActivityLogger?.getLocalLogs() || []).filter(
+                l => l && l.syncStatus && l.syncStatus !== 'synced'
+            ).length;
+        }, [localVersion, rawCloudLogs]);
+
+        const handleRetryCloudSync = async () => {
+            if (isRetryingSync || !window.SolarisProductActivityLogger?.retryPendingLogs) return;
+            setIsRetryingSync(true);
+            try {
+                const res = await window.SolarisProductActivityLogger.retryPendingLogs();
+                if (res.ok) {
+                    setCloudSyncError(null);
+                    setModalInfo({
+                        show: true,
+                        title: 'Cloud Sync Complete',
+                        message: res.synced > 0
+                            ? `Successfully synced ${res.synced} local activity log(s) to Cloud Firestore.`
+                            : 'All activity logs are already synced with Cloud Firestore.',
+                        isError: false
+                    });
+                } else {
+                    setCloudSyncError({ code: res.code || 'error', message: res.error || 'Cloud sync failed.' });
+                }
+            } finally {
+                setIsRetryingSync(false);
+            }
+        };
+
         useEffect(() => {
             setCurrentPage(1);
-        }, [searchTerm, actionFilter, userFilter, shopFilter, startDate, endDate]);
+        }, [debouncedSearchTerm, actionFilter, userFilter, shopFilter, startDate, endDate]);
 
         const managedShops = useMemo(() => (shops || []).filter(s => s.manageStock !== false), [shops]);
 
@@ -15866,7 +16193,7 @@
         }, [logs, users]);
 
         const filteredLogs = useMemo(() => {
-            const q = searchTerm.trim().toLowerCase();
+            const q = debouncedSearchTerm.trim().toLowerCase();
             return (logs || []).filter(log => {
                 if (actionFilter !== 'ALL') {
                     if (actionFilter === 'PRICE_UPDATE') {
@@ -15900,18 +16227,18 @@
 
                 return true;
             });
-        }, [logs, actionFilter, userFilter, shopFilter, searchTerm]);
+        }, [logs, actionFilter, userFilter, shopFilter, debouncedSearchTerm]);
 
         const kpiCounts = useMemo(() => {
             let priceEdits = 0;
             let qtyEdits = 0;
             let otherEdits = 0;
-            filteredLogs.forEach(l => {
-                const hasPrice = l.actionType === 'PRICE_UPDATE' || (Array.isArray(l.changes) && l.changes.some(c => c.category === 'price'));
-                const hasQty = l.actionType === 'QTY_ADJUST' || (Array.isArray(l.changes) && l.changes.some(c => c.category === 'qty'));
-                if (hasPrice) priceEdits++;
-                if (hasQty) qtyEdits++;
-                if (!hasPrice && !hasQty) otherEdits++;
+            filteredLogs.forEach(log => {
+                const hasPrice = log.actionType === 'PRICE_UPDATE' || (Array.isArray(log.changes) && log.changes.some(c => c.category === 'price'));
+                const hasQty = log.actionType === 'QTY_ADJUST' || (Array.isArray(log.changes) && log.changes.some(c => c.category === 'qty'));
+                if (hasPrice) priceEdits += 1;
+                if (hasQty) qtyEdits += 1;
+                if (!hasPrice && !hasQty) otherEdits += 1;
             });
             return { total: filteredLogs.length, priceEdits, qtyEdits, otherEdits };
         }, [filteredLogs]);
@@ -15922,12 +16249,12 @@
             return filteredLogs.slice(startIdx, startIdx + itemsPerPage);
         }, [filteredLogs, currentPage, itemsPerPage]);
 
-        const getActionBadge = (actionType) => {
+        const getActionBadge = useCallback((actionType) => {
             switch (actionType) {
                 case 'PRICE_UPDATE':
                     return { label: 'Price Update', icon: 'fa-tag', cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35' };
                 case 'QTY_ADJUST':
-                    return { label: 'QTY Update', icon: 'fa-boxes-stacked', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' };
+                    return { label: 'QTY Adjust', icon: 'fa-boxes-stacked', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/35' };
                 case 'CREATE':
                     return { label: 'Created', icon: 'fa-plus-circle', cls: 'bg-blue-500/15 text-blue-300 border-blue-500/35' };
                 case 'DELETE':
@@ -15935,9 +16262,9 @@
                 case 'BULK_IMPORT':
                     return { label: 'Bulk Import', icon: 'fa-file-import', cls: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/35' };
                 default:
-                    return { label: 'Edited', icon: 'fa-pen', cls: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/35' };
+                    return { label: 'Edited', icon: 'fa-pen-to-square', cls: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/35' };
             }
-        };
+        }, []);
 
         const handleExportExcel = async () => {
             if (isExporting || filteredLogs.length === 0) return;
@@ -15950,26 +16277,25 @@
                         ? log.changes.map(c => `${c.label}: ${c.oldValue} -> ${c.newValue}`).join(' | ')
                         : (log.summary || '-');
                     return {
-                        'Date & Time': safeFormatDateTime(log.timestamp, '-'),
+                        'Date & Time': safeFormatDateTime(log.timestamp || log.createdAtMs, '-'),
                         'Action': getActionBadge(log.actionType).label,
                         'Product Code': log.productCode || '-',
                         'Product Name': log.productName || '-',
-                        'Shop': log.shopName || 'All / Product Master',
-                        'Modified Fields (Before -> After)': changesStr,
-                        'Source': log.source || '-',
+                        'Shop': log.shopName || 'All / Master',
+                        'Changes': changesStr,
+                        'Source': log.source || 'Product Modal',
                         'Note': log.note || '',
                         'Modified By': log.performedBy || 'System',
                         'Role': log.performedByRole || ''
                     };
                 });
                 const ws = XLSX.utils.json_to_sheet(rows);
-                ws['!cols'] = [{ wch: 22 }, { wch: 15 }, { wch: 16 }, { wch: 28 }, { wch: 18 }, { wch: 52 }, { wch: 18 }, { wch: 24 }, { wch: 18 }, { wch: 14 }];
+                ws['!cols'] = [{ wch: 22 }, { wch: 15 }, { wch: 16 }, { wch: 30 }, { wch: 18 }, { wch: 48 }, { wch: 20 }, { wch: 24 }, { wch: 18 }, { wch: 14 }];
                 const wb = XLSX.utils.book_new();
                 XLSX.utils.book_append_sheet(wb, ws, 'Activities_Log');
                 XLSX.writeFile(wb, `Product_Activities_Log_${startDate}_to_${endDate}.xlsx`);
             } catch (err) {
-                console.error('Activities Log export failed:', err);
-                setModalInfo({ show: true, title: 'Export Error', message: 'Failed to export Activities Log to Excel.', isError: true });
+                setModalInfo({ show: true, title: 'Export Error', message: err?.message || 'Failed to export activities log.', isError: true });
             } finally {
                 setIsExporting(false);
             }
@@ -15979,12 +16305,68 @@
             <div className="space-y-4">
                 <MessageModal {...modalInfo} show={modalInfo.show} onClose={() => setModalInfo({ show: false, title: '', message: '', isError: false })} />
 
+                {/* Cloud Sync Diagnostic Banner (Only shown when Firestore rules block or pending local logs exist) */}
+                {(cloudSyncError || pendingSyncCount > 0) && (
+                    <div className={`p-3.5 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                        cloudSyncError?.code === 'permission-denied'
+                            ? 'bg-amber-950/35 border-amber-500/50 text-amber-200'
+                            : 'bg-blue-950/35 border-blue-500/40 text-blue-200'
+                    }`}>
+                        <div className="flex items-start gap-2.5 text-xs">
+                            <i className={`fas ${cloudSyncError?.code === 'permission-denied' ? 'fa-shield-alt text-amber-400' : 'fa-cloud-upload-alt text-blue-400'} mt-0.5 text-sm shrink-0`}></i>
+                            <div className="space-y-1">
+                                <div className="font-bold">
+                                    {cloudSyncError?.code === 'permission-denied'
+                                        ? 'Cloud Sync Restricted (Firestore Security Rule Missing for productActivitiesLog)'
+                                        : `${pendingSyncCount} Activity Log(s) Saved Locally — Pending Cloud Sync`}
+                                </div>
+                                <p className="text-[11px] opacity-90">
+                                    {cloudSyncError?.code === 'permission-denied'
+                                        ? 'Your product activities are safely recorded in this browser’s local ledger. To sync across all devices, add read/write access for /productActivitiesLog/{docId} in Firebase Console → Firestore Rules.'
+                                        : 'Logs are recorded immediately in local storage and will sync to Cloud Firestore once online.'}
+                                </p>
+                            </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                            {cloudSyncError?.code === 'permission-denied' && userProfile?.role === 'Admin' && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const ruleSnippet = 'match /productActivitiesLog/{docId} { allow read, write: if request.auth != null; }';
+                                        const ta = document.createElement('textarea');
+                                        ta.value = ruleSnippet;
+                                        document.body.appendChild(ta);
+                                        ta.select();
+                                        document.execCommand('copy');
+                                        document.body.removeChild(ta);
+                                        setModalInfo({ show: true, title: 'Firestore Rule Copied', message: `Copied rule snippet:\n${ruleSnippet}`, isError: false });
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500 text-amber-200 hover:text-slate-950 border border-amber-500/40 text-xs font-bold transition"
+                                >
+                                    <i className="fas fa-copy mr-1"></i>Copy Rule
+                                </button>
+                            )}
+                            {pendingSyncCount > 0 && (
+                                <button
+                                    type="button"
+                                    disabled={isRetryingSync}
+                                    onClick={handleRetryCloudSync}
+                                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-50"
+                                >
+                                    <i className={`fas ${isRetryingSync ? 'fa-spinner fa-spin' : 'fa-sync-alt'}`}></i>
+                                    <span>Retry Sync ({pendingSyncCount})</span>
+                                </button>
+                            )}
+                        </div>
+                    </div>
+                )}
+
                 {/* KPI Summary Cards */}
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                     <div className="bg-slate-800 p-3.5 rounded-xl border border-slate-700 flex items-center justify-between">
                         <div>
                             <div className="text-[11px] font-bold uppercase text-slate-400">Total Activities</div>
-                            <div className="text-2xl font-black text-white font-mono mt-0.5">{khrFormatter.format(kpiCounts.total)}</div>
+                            <div className="text-2xl font-black text-blue-400 font-mono mt-0.5">{khrFormatter.format(kpiCounts.total)}</div>
                         </div>
                         <div className="w-10 h-10 rounded-xl bg-blue-500/15 border border-blue-500/30 text-blue-400 flex items-center justify-center shrink-0">
                             <i className="fas fa-history"></i>
@@ -16207,7 +16589,15 @@
                                             return (
                                                 <tr key={log.id} className="hover:bg-slate-700/40 transition-colors align-top">
                                                     <td className="px-4 py-3 text-xs sm:text-sm text-slate-300 font-mono whitespace-nowrap">
-                                                        {safeFormatDateTime(log.timestamp, '-')}
+                                                        <div>{safeFormatDateTime(log.timestamp || log.createdAtMs, '-')}</div>
+                                                        {log.syncStatus && log.syncStatus !== 'synced' && (
+                                                            <span
+                                                                className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-sans font-bold"
+                                                                title="Saved locally; waiting for Cloud Firestore sync"
+                                                            >
+                                                                <i className="fas fa-laptop text-[9px]"></i>Local
+                                                            </span>
+                                                        )}
                                                     </td>
                                                     <td className="px-4 py-3 whitespace-nowrap">
                                                         <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border ${badge.cls}`}>
@@ -17322,65 +17712,81 @@
 
         return (
             <div className="space-y-4">
-                <MessageModal {...modalInfo} show={modalInfo.show} onClose={() => setModalInfo({ show: false })} />
-                
+                <MessageModal {...modalInfo} show={modalInfo.show} onClose={() => setModalInfo({ show: false, title: '', message: '', isError: false })} />
+
                 <Card className="p-3 md:p-5">
                     <div className="flex flex-wrap items-center justify-between gap-2 mb-3 md:mb-4 border-b border-slate-600 pb-2.5 md:pb-3">
-                        <h3 className="text-base md:text-xl font-semibold text-slate-100 truncate">
-                            {transferId ? 'Edit Internal Transfer' : 'New Internal Transfer'}
-                        </h3>
+                        <div className="flex items-center gap-2 min-w-0">
+                            {transferId && (
+                                <button
+                                    type="button"
+                                    onClick={() => { resetForm(); setActiveTab('drafts'); }}
+                                    className="bg-slate-700 hover:bg-slate-600 text-slate-200 font-bold py-1.5 px-3 rounded-lg transition text-xs flex items-center gap-1.5 border border-slate-600 shrink-0 shadow-sm active:scale-95"
+                                    title="Back to Draft Transfers"
+                                >
+                                    <i className="fas fa-arrow-left"></i>
+                                    <span>Back</span>
+                                </button>
+                            )}
+                            <h3 className="text-base md:text-xl font-semibold text-slate-100 truncate">
+                                {transferId ? `Edit Transfer: ${transferNo}` : 'New Internal Transfer Request'}
+                            </h3>
+                        </div>
                         <div className="flex items-center gap-1.5 sm:gap-2">
-                            <button
-                                type="button"
-                                onClick={handleDownloadTemplate}
-                                className="bg-cyan-600/20 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-600 hover:text-white font-semibold py-1.5 px-2.5 sm:px-3 rounded-lg transition text-xs flex items-center gap-1.5"
-                                title="Download Excel Template"
-                            >
+                            <button type="button" onClick={handleDownloadTemplate} className="bg-cyan-600/20 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-600 hover:text-white font-semibold py-1.5 px-2.5 sm:px-3 rounded-lg transition text-xs flex items-center gap-1.5" title="Download Excel Template">
                                 <i className="fas fa-download"></i> <span>Template</span>
                             </button>
                             <input type="file" ref={importInputRef} onChange={handleImport} accept=".xlsx, .xls, .csv" className="hidden" />
-                            <button
-                                type="button"
-                                onClick={() => importInputRef.current?.click()}
-                                className="bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-600 hover:text-white font-semibold py-1.5 px-2.5 sm:px-3 rounded-lg transition text-xs flex items-center gap-1.5"
-                                title="Import Excel / CSV"
-                            >
+                            <button type="button" onClick={() => importInputRef.current?.click()} className="bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 hover:bg-indigo-600 hover:text-white font-semibold py-1.5 px-2.5 sm:px-3 rounded-lg transition text-xs flex items-center gap-1.5" title="Import Excel">
                                 <i className="fas fa-file-import"></i> <span>Import</span>
                             </button>
-                            <button
-                                type="button"
-                                onClick={handleExport}
-                                disabled={items.length === 0}
-                                className="bg-emerald-600/20 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-600 hover:text-white font-semibold py-1.5 px-2.5 sm:px-3 rounded-lg transition text-xs flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
-                                title="Export Transfer Items to Excel"
-                            >
+                            <button type="button" onClick={handleExport} className="bg-emerald-600/20 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-600 hover:text-white font-semibold py-1.5 px-2.5 sm:px-3 rounded-lg transition text-xs flex items-center gap-1.5" title="Export Transfer Items to Excel">
                                 <i className="fas fa-file-excel"></i> <span>Export</span>
                             </button>
                         </div>
                     </div>
+
                     <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 md:gap-4">
                         <div>
                             <label className="block text-xs font-medium text-slate-300 mb-1">
-                                <i className="fas fa-calendar-day text-blue-400 mr-1.5"></i>Date
+                                <i className="fas fa-calendar-alt text-blue-400 mr-1.5"></i>Transfer Date
                             </label>
-                            <input type="date" value={transferDate} onChange={e => setTransferDate(e.target.value)} className="w-full px-2.5 py-1.5 text-xs md:text-sm border border-slate-600 rounded-md bg-slate-700 text-slate-200 h-[36px]" style={{colorScheme: 'dark'}}/>
+                            <input
+                                type="date"
+                                value={transferDate}
+                                onChange={(e) => setTransferDate(e.target.value)}
+                                className="w-full bg-slate-700 text-slate-100 px-2.5 py-1.5 text-xs md:text-sm border border-slate-600 rounded-md h-[36px]"
+                                style={{ colorScheme: 'dark' }}
+                            />
                         </div>
                         <div>
                             <label className="block text-xs font-medium text-slate-300 mb-1">
                                 <i className="fas fa-store-alt text-orange-400 mr-1.5"></i>From Shop
                             </label>
-                            <select value={fromShopId} onChange={(e) => handleFromShopChange(e.target.value)} className="w-full bg-slate-700 text-slate-100 px-2.5 py-1.5 text-xs md:text-sm border border-slate-600 rounded-md h-[36px]">
-                                <option value="">Select From</option>
-                                {shops.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                            <select
+                                value={fromShopId}
+                                onChange={(e) => handleFromShopChange(e.target.value)}
+                                className="w-full bg-slate-700 text-slate-100 px-2.5 py-1.5 text-xs md:text-sm border border-slate-600 rounded-md h-[36px]"
+                            >
+                                <option value="">Select From Shop</option>
+                                {(shops || [])
+                                    .filter(s => userProfile?.role === 'Admin' || (userProfile?.assignedShops || []).includes(s.id))
+                                    .map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
                             </select>
                         </div>
                         <div>
                             <label className="block text-xs font-medium text-slate-300 mb-1">
-                                <i className="fas fa-map-marker-alt text-emerald-400 mr-1.5"></i>To Shop
+                                <i className="fas fa-store text-emerald-400 mr-1.5"></i>To Shop
                             </label>
-                            <select value={toShopId} onChange={(e) => setToShopId(e.target.value)} className="w-full bg-slate-700 text-slate-100 px-2.5 py-1.5 text-xs md:text-sm border border-slate-600 rounded-md h-[36px]">
-                                <option value="">Select To</option>
-                                {shops.filter(s => s.id !== fromShopId).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                            <select
+                                value={toShopId}
+                                onChange={(e) => setToShopId(e.target.value)}
+                                className="w-full bg-slate-700 text-slate-100 px-2.5 py-1.5 text-xs md:text-sm border border-slate-600 rounded-md h-[36px]"
+                            >
+                                <option value="">Select To Shop</option>
+                                {(shops || [])
+                                    .filter(s => s.id !== fromShopId)
+                                    .map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
                             </select>
                         </div>
                         <div>
@@ -22710,7 +23116,7 @@
                                                         <th className="px-4 py-3 text-center text-xs font-semibold text-slate-400 uppercase">QTY Sold</th>
                                                         <th className="px-4 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Velocity / Day</th>
                                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Rev Share</th>
-                                                        <th className="px-4 py-3 text-right text-xs font-semibold text-slate-400 uppercase">Total Revenue</th>
+                                                        <th className="px-4 py-3 text-right text-xs font-semibold text-slate-400 uppercase">Revenue</th>
                                                         <th className="px-4 py-3 text-right text-xs font-semibold text-slate-400 uppercase">Net Profit</th>
                                                         <th className="px-4 py-3 text-right text-xs font-semibold text-slate-400 uppercase">Sale Margin</th>
                                                     </tr>
@@ -24875,32 +25281,29 @@
         }, [shops]);
         const isAdmin = userProfile?.role === 'Admin';
         const canEdit = isAdmin || userProfile?.role === 'Shop Manager' || userProfile?.role === 'Shop Supervisor' || userProfile?.role === 'Staff' || userProfile?.role === 'Cashier';
-        
-        const [editData, setEditData] = useState(null);
         const [deletingShift, setDeletingShift] = useState(null);
-        const [modalInfo, setModalInfo] = useState({ show: false, title: '', message: '', isError: false });
+        const [editData, setEditData] = useState(null);
         const [isSubmitting, setIsSubmitting] = useState(false);
+        const [modalInfo, setModalInfo] = useState({ show: false, title: '', message: '', isError: false });
 
         const confirmDelete = () => {
-            if (!deletingShift || !isAdmin) return;
+            if (!deletingShift) return;
             const targetShift = deletingShift;
             setDeletingShift(null);
 
-            // 1. Record deleted shift ID locally & clear any active local shift session so Open/Closed shifts vanish in 0ms
+            // 1. Record locally deleted shift ID so it stays hidden immediately across reloads
             try {
-                const existingDeleted = JSON.parse(localStorage.getItem('solaris_deleted_shifts_v1') || '[]');
-                const nextDeleted = Array.from(new Set([...(Array.isArray(existingDeleted) ? existingDeleted : []), targetShift.id])).slice(-500);
-                localStorage.setItem('solaris_deleted_shifts_v1', JSON.stringify(nextDeleted));
-
-                // Also remove from any local active shift storage key if this was an OPEN shift
-                for (let i = localStorage.length - 1; i >= 0; i--) {
-                    const k = localStorage.key(i);
-                    if (k && k.startsWith('solaris_active_shift_')) {
-                        const saved = JSON.parse(localStorage.getItem(k) || 'null');
-                        if (saved && saved.id === targetShift.id) {
-                            localStorage.removeItem(k);
-                        }
-                    }
+                const deletedIds = JSON.parse(localStorage.getItem('solaris_deleted_shifts_v1') || '[]');
+                if (Array.isArray(deletedIds) && !deletedIds.includes(targetShift.id)) {
+                    deletedIds.push(targetShift.id);
+                    localStorage.setItem('solaris_deleted_shifts_v1', JSON.stringify(deletedIds));
+                }
+                const cachedShifts = JSON.parse(localStorage.getItem('solaris_shifts_report_cache_v1') || '[]');
+                if (Array.isArray(cachedShifts)) {
+                    localStorage.setItem(
+                        'solaris_shifts_report_cache_v1',
+                        JSON.stringify(cachedShifts.filter(s => s && s.id !== targetShift.id))
+                    );
                 }
             } catch (e) {}
 
@@ -26833,8 +27236,9 @@
                     return;
                 }
 
-                // Chunk by 150 items (450 writes per batch: product + movement + activity log, safely under Firestore's 500-write limit)
-                const CHUNK_SIZE = 150;
+                // Chunk by 200 items (400 writes per batch: product + movement, safely under Firestore's 500-write limit)
+                // Activity audit logs are committed in a non-blocking post-commit batch so stock takes never fail if log rules lag
+                const CHUNK_SIZE = 200;
                 const totalChunks = Math.ceil(verifiedChanges.length / CHUNK_SIZE);
                 const isSetMode = actionType === 'set';
 
@@ -26872,32 +27276,6 @@
                             performedByUid: userProfile?.uid || '',
                             timestamp: firebase.firestore.FieldValue.serverTimestamp()
                         });
-
-                        const activityRef = db.collection('productActivitiesLog').doc();
-                        batch.set(activityRef, {
-                            productId: resolvedProductId,
-                            productCode: product.code || '',
-                            productName: product.name || '',
-                            actionType: 'QTY_ADJUST',
-                            source: 'Batch Stock Take',
-                            shopId,
-                            shopName: selectedShop.name,
-                            summary: `${reason} (${batchRefNo})`,
-                            note: [reason, note || batchNote.trim()].filter(Boolean).join(' — '),
-                            changes: [{
-                                field: `stockByShop.${shopId}`,
-                                label: `QTY (${selectedShop.name})`,
-                                category: 'qty',
-                                shopId,
-                                shopName: selectedShop.name,
-                                oldValue: String(currentStock),
-                                newValue: `${newStock} (${delta > 0 ? '+' : ''}${delta})`
-                            }],
-                            performedBy: userProfile?.name || userProfile?.email || 'Staff',
-                            performedByUid: userProfile?.uid || '',
-                            performedByRole: userProfile?.role || 'Staff',
-                            timestamp: firebase.firestore.FieldValue.serverTimestamp()
-                        });
                     });
 
                     await batch.commit();
@@ -26907,6 +27285,33 @@
                         chunk.forEach(({ resolvedProductId, delta }) => {
                             window.SolarisSmartProductEngine.applyLocalStockDelta(resolvedProductId, shopId, delta);
                         });
+                    }
+
+                    // Non-blocking audit log batch via SolarisProductActivityLogger (0ms local + Cloud Firestore)
+                    if (window.SolarisProductActivityLogger?.logBatchActivities) {
+                        window.SolarisProductActivityLogger.logBatchActivities(
+                            chunk.map(({ product, resolvedProductId, currentStock, newStock, delta, note }) => ({
+                                productId: resolvedProductId,
+                                productCode: product.code || '',
+                                productName: product.name || '',
+                                actionType: 'QTY_ADJUST',
+                                source: 'Batch Stock Take',
+                                shopId,
+                                shopName: selectedShop.name,
+                                summary: `${reason} (${batchRefNo})`,
+                                note: [reason, note || batchNote.trim()].filter(Boolean).join(' — '),
+                                changes: [{
+                                    field: `stockByShop.${shopId}`,
+                                    label: `QTY (${selectedShop.name})`,
+                                    category: 'qty',
+                                    shopId,
+                                    shopName: selectedShop.name,
+                                    oldValue: String(currentStock),
+                                    newValue: `${newStock} (${delta > 0 ? '+' : ''}${delta})`
+                                }],
+                                userProfile
+                            }))
+                        );
                     }
                 }
 
@@ -30173,6 +30578,17 @@
                     await window.SolarisSmartProductEngine.publishCatalogCountSignal(0, true);
                     window.SolarisSmartProductEngine.notifyProducts();
                 }
+                if (window.SolarisProductActivityLogger) {
+                    window.SolarisProductActivityLogger.logActivity({
+                        productId: 'ALL_PRODUCTS',
+                        productCode: 'BULK_DELETE',
+                        productName: 'All Products Catalog',
+                        actionType: 'DELETE',
+                        source: 'Product List (Delete All)',
+                        summary: 'Deleted all products from catalog',
+                        userProfile
+                    });
+                }
                 handleAction('show-message', { title: 'Success', message: `All products deleted.` });
             } catch (error) {
                 handleAction('show-message', { title: 'Error', message: 'An error occurred while deleting products.', isError: true });
@@ -30186,6 +30602,17 @@
             try {
                 const res = await window.SolarisSmartProductEngine.purgeGhostProducts();
                 if (res?.ok) {
+                    if (res.totalPurged > 0 && window.SolarisProductActivityLogger) {
+                        window.SolarisProductActivityLogger.logActivity({
+                            productId: 'GHOST_PURGE',
+                            productCode: 'CLEANUP',
+                            productName: 'Ghost Products Cleanup',
+                            actionType: 'DELETE',
+                            source: 'Ghost Product Cleaner',
+                            summary: `Purged ${khrFormatter.format(res.totalPurged)} ghost product(s) (${khrFormatter.format(res.purgedCloudCount)} Cloud, ${khrFormatter.format(res.purgedLocalCount)} Local)`,
+                            userProfile
+                        });
+                    }
                     const msg = res.totalPurged > 0
                         ? `Successfully purged ${khrFormatter.format(res.totalPurged)} ghost product(s) (${khrFormatter.format(res.purgedCloudCount)} from Cloud Firestore, ${khrFormatter.format(res.purgedLocalCount)} from local IndexedDB). Remaining valid products: ${khrFormatter.format(res.remainingValidCount)}.`
                         : `Scan complete — 0 ghost products found in Cloud Firestore or local IndexedDB. Verified valid products: ${khrFormatter.format(res.remainingValidCount)}.`;
