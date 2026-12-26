@@ -5,6 +5,7 @@
      ============================================================================ -->
 <html lang="en">
 <head>
+    <meta name="solaris-build" content="B2C - Phase 9 - 26 Dec 2026">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>JLW B2C — Online Store & Omnichannel Platform</title>
@@ -816,6 +817,40 @@
     try {
         b2cApp = firebase.apps.length ? firebase.app() : firebase.initializeApp(SOLARIS_FIREBASE_CONFIG);
         b2cAuth = firebase.auth();
+
+    // Sends the signed-in Firebase login to the payment listener (`?token=` avoids a CORS preflight on every poll)
+    window.SolarisListenerAuth = (() => {
+        let token = '';
+        let expiresAtMs = 0;
+        let isRefreshing = false;
+        const store = (value) => {
+            token = value || '';
+            try {
+                expiresAtMs = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp * 1000;
+            } catch (e) {
+                expiresAtMs = 0;
+            }
+        };
+        const refreshIfNeeded = () => {
+            const user = b2cAuth.currentUser;
+            if (!user || isRefreshing || expiresAtMs - Date.now() > 10 * 60 * 1000) return;
+            isRefreshing = true;
+            user.getIdToken(Boolean(token)).then(store).catch(() => {}).finally(() => { isRefreshing = false; });
+        };
+        b2cAuth.onIdTokenChanged((user) => {
+            if (user) user.getIdToken().then(store).catch(() => {});
+            else store('');
+        });
+        setInterval(refreshIfNeeded, 60 * 1000);
+        document.addEventListener('visibilitychange', refreshIfNeeded);
+        return {
+            url(target) {
+                refreshIfNeeded();
+                if (!token || Date.now() >= expiresAtMs) return target;
+                return `${target}${target.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
+            }
+        };
+    })();
         b2cDb = firebase.firestore();
         window.__SOLARIS_INIT_ANALYTICS__ = () => {
             try {
@@ -845,7 +880,8 @@
     const SOLARIS_CATALOG_DB_NAME = 'solaris_b2c_catalog_cache_v1';
     const SOLARIS_CATALOG_STORE = 'catalog_kv';
     const SOLARIS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-    const SOLARIS_DELTA_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+    const SOLARIS_CATALOG_KEEP_MS = 30 * 24 * 60 * 60 * 1000; // older copies are only used for photos already downloaded
+    const SOLARIS_FEED_VERSION = 2; // 1 followed `updatedAtMs`, which Inventory and POS price edits never set
 
     const buildProductSearchIndex = (p) => {
         if (!p) return '';
@@ -855,6 +891,9 @@
     const SolarisSWRCache = {
         _idbWriteTimer: null,
         _idbPending: null,
+        isFeedReady: false,     // the list in memory comes from the live feed, so it may be saved for the next visit
+        arePhotosPending: false,
+        snapshotInfo: null,     // which published catalogue the list started from: { publishedAtMs, images: [hash] }
         _openCatalogDB() {
             return new Promise((resolve) => {
                 if (!('indexedDB' in window)) return resolve(null);
@@ -968,6 +1007,7 @@
             }, 2000);
         },
         async _writeFullCatalogAsync(products, lastCatalogSyncMs = 0) {
+            if (!this.isFeedReady || this.arePhotosPending) return;
             const idb = await this._openCatalogDB();
             if (!idb) return;
             try {
@@ -981,6 +1021,8 @@
                 const tx = idb.transaction(SOLARIS_CATALOG_STORE, 'readwrite');
                 tx.objectStore(SOLARIS_CATALOG_STORE).put({
                     products: compact,
+                    feedVersion: SOLARIS_FEED_VERSION,
+                    snapshot: this.snapshotInfo,
                     savedAtMs: Date.now(),
                     lastCatalogSyncMs: Math.max(0, Number(lastCatalogSyncMs) || 0)
                 }, 'full_products');
@@ -988,7 +1030,7 @@
                 tx.onerror = () => { try { idb.close(); } catch (_) {} };
             } catch (e) { try { idb.close(); } catch (_) {} }
         },
-        async readFullCatalogEntryAsync() {
+        async readFullCatalogEntryAsync(maxAgeMs = SOLARIS_CACHE_TTL_MS) {
             const idb = await this._openCatalogDB();
             if (!idb) return null;
             return new Promise((resolve) => {
@@ -997,7 +1039,7 @@
                     req.onsuccess = () => {
                         try { idb.close(); } catch (_) {}
                         const rec = req.result;
-                        if (!rec || !Array.isArray(rec.products) || (Date.now() - (rec.savedAtMs || 0)) > SOLARIS_CACHE_TTL_MS) {
+                        if (!rec || !Array.isArray(rec.products) || (Date.now() - (rec.savedAtMs || 0)) > maxAgeMs) {
                             resolve(null);
                             return;
                         }
@@ -1005,6 +1047,8 @@
                         resolve({
                             products: hydrated,
                             savedAtMs: Number(rec.savedAtMs) || 0,
+                            isLiveFeed: rec.feedVersion === SOLARIS_FEED_VERSION,
+                            snapshot: rec.snapshot || null,
                             lastCatalogSyncMs: Number(rec.lastCatalogSyncMs) || this.readLastCatalogSyncMs()
                         });
                     };
@@ -1015,6 +1059,279 @@
         async readFullCatalogAsync() {
             const entry = await this.readFullCatalogEntryAsync();
             return entry ? entry.products : null;
+        }
+    };
+
+    // Published product list (`b2c_catalog`, written by Inventory and POS): a few large documents instead of one
+    // read per product. See SolarisB2CCatalogPublisher in those apps.
+    const SolarisPublishedCatalog = {
+        MAX_AGE_MS: 4 * 24 * 60 * 60 * 1000,
+
+        async getDoc(id) {
+            const snap = await withTimeout(b2cDb.collection('b2c_catalog').doc(id).get({ source: 'server' }), 8000, 'Load Catalog');
+            return snap.exists ? snap.data() : null;
+        },
+
+        // Returns null when nothing usable is published (or the Firestore rules do not allow it yet)
+        async readMeta() {
+            const meta = await this.getDoc('meta').catch(() => null);
+            if (!meta || meta.version !== 1 || !(meta.asOfMs > 0) || !meta.data?.length) return null;
+            return Date.now() - meta.publishedAtMs < this.MAX_AGE_MS ? meta : null;
+        },
+
+        async readProducts(meta) {
+            const docs = await Promise.all(meta.data.map((_, i) => this.getDoc(`data_${i}`)));
+            if (docs.some((d, i) => d?.hash !== meta.data[i])) throw new Error('Catalog is being published');
+            return docs.flatMap(d => JSON.parse(d.json));
+        }
+    };
+
+    const isStaffLogin = () => Boolean(b2cDb && b2cAuth?.currentUser && !b2cAuth.currentUser.isAnonymous);
+    const isMyReview = (review, account) => [account.id, account.reviewerId].filter(Boolean).includes(review.customerId);
+    const TOO_MANY_PIN_TRIES = 'Too many PIN tries. Please wait 15 minutes, then try again.';
+
+    // Customer records cannot be read by visitors. A browser first proves the PIN with `customer_sessions/{uid}`; the
+    // Firestore rules then open that one customer, and only while the PIN hash is still correct.
+    // `customer_pin_guard/{customerId}` counts the tries: the rules accept 10, then none for 15 minutes.
+    const SolarisCustomerSession = {
+        KEY: 'solaris_b2c_customer_link_v1',
+        MAX_TRIES: 10,
+
+        // { customerId, hasPin }, null when the phone number is unknown, undefined when older rules are still published
+        async find(phoneKey) {
+            try {
+                const snap = await withTimeout(b2cDb.collection('customer_index').doc(phoneKey).get({ source: 'server' }), 7000, 'Find Customer');
+                return snap.exists ? snap.data() : null;
+            } catch (e) {
+                if (e?.code === 'permission-denied') return undefined;
+                throw e;
+            }
+        },
+
+        // Saves the PIN proof and counts one try, together with `stageMore` writes
+        async link(customerId, pinHash, stageMore = null) {
+            const uid = b2cAuth.currentUser.uid;
+            const guardRef = b2cDb.collection('customer_pin_guard').doc(customerId);
+            let tries = 0;
+            try {
+                await withTimeout(b2cDb.runTransaction(async (tx) => {
+                    const guard = await tx.get(guardRef);
+                    tries = guard.exists ? guard.data().count : 0;
+                    const isNewWindow = tries === 0 || tries >= this.MAX_TRIES;
+                    const serverNow = firebase.firestore.FieldValue.serverTimestamp();
+                    if (stageMore) stageMore(tx);
+                    tx.set(guardRef, {
+                        count: isNewWindow ? 1 : tries + 1,
+                        windowStart: isNewWindow ? serverNow : guard.data().windowStart,
+                        lastAt: serverNow,
+                        lastUid: uid
+                    });
+                    tx.set(b2cDb.collection('customer_sessions').doc(uid), { customerId, pinHash, createdAtMs: Date.now() });
+                }), 9000, 'Customer Sign In');
+            } catch (e) {
+                if (e?.code === 'permission-denied' && tries >= this.MAX_TRIES) e.code = 'too-many-tries';
+                throw e;
+            }
+            localStorage.setItem(this.KEY, `${uid}|${customerId}`);
+        },
+
+        // Returns { customer } or { error: 'not-found' | 'wrong-pin' | 'too-many-tries' }
+        async signIn(customerId, pinHash) {
+            try {
+                await this.link(customerId, pinHash);
+            } catch (e) {
+                if (e?.code === 'too-many-tries') return { error: 'too-many-tries' };
+                if (e?.code === 'permission-denied') return { error: 'not-found' };
+                throw e;
+            }
+            try {
+                const snap = await withTimeout(b2cDb.collection('customers').doc(customerId).get({ source: 'server' }), 7000, 'Load Customer');
+                b2cDb.collection('customer_pin_guard').doc(customerId).delete().catch(() => {}); // correct PIN: start counting again
+                return { customer: { ...snap.data(), id: snap.id } };
+            } catch (e) {
+                if (e?.code !== 'permission-denied') throw e;
+                this.close();
+                return { error: 'wrong-pin' };
+            }
+        },
+
+        // New account, or a first PIN for a customer the shop already added. Returns { customer } or { error }
+        async register({ existingId, phoneKey, pinHash, profile, note, noteLabel, shop }) {
+            const customerId = existingId || `cust_${phoneKey}`;
+            const customerRef = b2cDb.collection('customers').doc(customerId);
+            const nowMs = Date.now();
+            const serverNow = firebase.firestore.FieldValue.serverTimestamp();
+            const changes = { ...profile, phoneKey, pinHash, updatedAtMs: nowMs, updatedAt: serverNow };
+            const newAccount = {
+                ...changes, ...shop, id: customerId, points: 0, status: 'active',
+                note, b2cNoteLabel: noteLabel, createdAtMs: nowMs, createdAt: serverNow
+            };
+            try {
+                await this.link(customerId, pinHash, (tx) => {
+                    if (existingId) tx.update(customerRef, changes);
+                    else tx.set(customerRef, newAccount);
+                    tx.set(b2cDb.collection('customer_index').doc(phoneKey), { customerId, hasPin: true });
+                });
+            } catch (e) {
+                if (e?.code === 'too-many-tries') return { error: 'too-many-tries' };
+                if (e?.code === 'permission-denied') return { error: 'exists' };
+                throw e;
+            }
+            const snap = await withTimeout(customerRef.get({ source: 'server' }), 7000, 'Load Customer');
+            const customer = { ...snap.data(), id: customerId };
+            if (existingId) {
+                // Keep the shop's own note. It could not be read before the PIN was set
+                const shopNote = String(customer.note || '').trim();
+                customer.note = shopNote && !shopNote.toLowerCase().includes(noteLabel.toLowerCase()) ? `${note} | ${shopNote}` : note;
+                customerRef.update({ note: customer.note, updatedAtMs: nowMs, updatedAt: serverNow }).catch(() => {});
+            }
+            return { customer };
+        },
+
+        // Reopens access for a customer who is already signed in on this device
+        async open(account, isForced = false) {
+            try {
+                const uid = b2cAuth?.currentUser?.uid;
+                const phoneKey = account?.phoneKey || normalizePhoneKey(account?.phone);
+                const saved = JSON.parse(localStorage.getItem('solaris_b2c_customer_quick_cache_v1') || '{}')[phoneKey];
+                if (!uid || !account?.id || !saved?.pinHash) return;
+                if (!isForced && localStorage.getItem(this.KEY) === `${uid}|${account.id}`) return;
+                try {
+                    await this.link(account.id, saved.pinHash);
+                } catch (e) {
+                    if (e?.code !== 'permission-denied') throw e;
+                    await withTimeout( // older rules: no try counter yet
+                        b2cDb.collection('customer_sessions').doc(uid).set({ customerId: account.id, pinHash: saved.pinHash, createdAtMs: Date.now() }),
+                        6000,
+                        'Open Customer Session'
+                    );
+                    localStorage.setItem(this.KEY, `${uid}|${account.id}`);
+                }
+            } catch (e) {
+                console.info('[Solaris B2C] Customer session not opened:', e?.code || e?.message);
+            }
+        },
+
+        // The next sign-in then checks the PIN with the server instead of the copy on this device
+        forgetPin(account) {
+            const phoneKey = account?.phoneKey || normalizePhoneKey(account?.phone);
+            const map = JSON.parse(localStorage.getItem('solaris_b2c_customer_quick_cache_v1') || '{}');
+            delete map[phoneKey];
+            localStorage.setItem('solaris_b2c_customer_quick_cache_v1', JSON.stringify(map));
+        },
+
+        close() {
+            try { localStorage.removeItem(this.KEY); } catch (e) {}
+            const uid = b2cAuth?.currentUser?.uid;
+            if (b2cDb && uid) b2cDb.collection('customer_sessions').doc(uid).delete().catch(() => {});
+        }
+    };
+
+    // Orders and ratings go through the payment listener. It works out the price, checks the bank message and saves
+    // everything; the Firestore rules refuse these writes from a customer's browser.
+    const SolarisOrderService = {
+        PENDING_KEY: 'solaris_b2c_pending_orders_v1',
+        draft: null,        // the open checkout: { customer, shopId, items, fulfilmentType, coords }
+        onProblem: null,    // called when the checkout cannot continue
+        quote: null,        // the amount the listener expects: { quoteId, totalKhr, offsetKhr, payKhr }
+        _sending: new Set(),
+
+        async post(path, body, timeoutMs = 12000) {
+            const baseUrl = window.SolarisRenderBridge?.baseUrl;
+            if (!baseUrl) throw new Error('The payment listener is not set for this shop.');
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+            try {
+                const res = await fetch(window.SolarisListenerAuth.url(`${baseUrl}${path}`), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'text/plain' }, // avoids an extra CORS request
+                    body: JSON.stringify(body),
+                    cache: 'no-store',
+                    signal: ctrl.signal
+                });
+                const data = await res.json();
+                if (res.status >= 500 || res.status === 429 || res.status === 401) throw new Error(`Listener answered ${res.status}`);
+                return data; // { ok: true, ... } or { ok: false, reason }
+            } finally {
+                clearTimeout(timer);
+            }
+        },
+
+        // Sends again when this browser first has to prove the customer's PIN
+        async postAsCustomer(path, body, customer, timeoutMs) {
+            await SolarisCustomerSession.open(customer);
+            const answer = await this.post(path, body, timeoutMs);
+            if (answer.ok || answer.reason !== 'sign_in') return answer;
+            await SolarisCustomerSession.open(customer, true);
+            return this.post(path, body, timeoutMs);
+        },
+
+        // Before the QR is shown: the listener confirms price, stock and delivery fee, and gives the exact amount
+        async requestQuote({ totalKhr, expiresAtMs }) {
+            const { customer, ...cart } = this.draft || {};
+            for (let attempt = 1; ; attempt++) {
+                try {
+                    const answer = await this.postAsCustomer('/b2c/quote', { ...cart, totalKhr, expiresAtMs }, customer, 8000);
+                    if (answer.ok) this.quote = answer;
+                    return answer;
+                } catch (e) {
+                    if (attempt === 3) return { ok: false, reason: 'offline' };
+                    await new Promise(r => setTimeout(r, 1500));
+                }
+            }
+        },
+
+        readPending() {
+            try {
+                const list = JSON.parse(localStorage.getItem(this.PENDING_KEY) || '[]');
+                return Array.isArray(list) ? list : [];
+            } catch (e) { return []; }
+        },
+        writePending(list) {
+            try { localStorage.setItem(this.PENDING_KEY, JSON.stringify(list.slice(0, 20))); } catch (e) {}
+        },
+        forget(orderId) { this.writePending(this.readPending().filter(p => p.body.orderId !== orderId)); },
+
+        // Paid orders are kept on this device until the listener has saved them.
+        // Returns { ok, order }, { ok: false, reason }, or { ok: false, reason: 'offline' } when it will be sent later
+        async submit(pending) {
+            const { body, customer } = pending;
+            this.writePending([pending, ...this.readPending().filter(p => p.body.orderId !== body.orderId)]);
+            if (this._sending.has(body.orderId)) return { ok: false, reason: 'offline' };
+            this._sending.add(body.orderId);
+            try {
+                const answer = await this.postAsCustomer('/b2c/order', body, customer, 15000);
+                const isFresh = Date.now() - Number(body.orderId.split('_')[1]) < 24 * 60 * 60 * 1000;
+                const canRetry = isFresh && ['unknown_payment', 'sign_in', 'shop_closed', 'shop_not_found'].includes(answer.reason);
+                if (answer.ok || !canRetry) this.forget(body.orderId);
+                return answer;
+            } catch (e) {
+                return { ok: false, reason: 'offline' };
+            } finally {
+                this._sending.delete(body.orderId);
+            }
+        },
+
+        // The same bank payment always gives the same order, also after a retry
+        orderIdFor(trxId) {
+            const known = trxId && this.readPending().find(p => p.body.trxId === trxId);
+            return known ? known.body.orderId : `b2c_${Date.now()}_${Math.random().toString(36).slice(2, 8).padEnd(4, '0')}`;
+        },
+
+        messageFor(reason) {
+            return {
+                offline: 'The payment service cannot be reached. Please check the internet and try again.',
+                sign_in: 'Please sign out and sign in again, then open the checkout.',
+                price_changed: 'A price or the delivery fee has changed. Please check your cart and open the checkout again.',
+                cart_changed: 'An item is no longer available in this quantity. Please check your cart.',
+                out_of_range: 'This address is outside the delivery area. Please choose Store Pickup.',
+                shop_closed: 'This shop does not accept this kind of online order now.',
+                payment_not_configured: 'KHQR payment is not set up for this shop yet.',
+                unknown_payment: 'The bank has not confirmed this payment yet. It will be checked again automatically.',
+                already_used: 'This bank payment already belongs to another order. Please contact the shop.',
+                payment_too_old: 'This bank payment is older than your order. Please contact the shop.',
+                wrong_branch: 'This payment was sent to another shop. Please contact the shop.'
+            }[reason] || 'The order could not be saved. Please contact the shop.';
         }
     };
 
@@ -1127,6 +1444,7 @@
             registeredShopId: String(src.registeredShopId || src.shopId || fb.registeredShopId || '').trim(),
             registeredShopName: String(src.registeredShopName || src.shopName || fb.registeredShopName || '').trim(),
             lastSyncedAtMs: Number(src.lastSyncedAtMs || fb.lastSyncedAtMs) || 0,
+            reviewerId: String(src.reviewerId || fb.reviewerId || ''),
             updatedAtMs: Number(src.updatedAtMs || fb.updatedAtMs) || 0
         };
     };
@@ -3190,7 +3508,7 @@
         );
     });
 
-    const ProductDetailModal = memo(({ product, unitPrice, avail, inCartQty, exchangeRate, shopName, dark, customerAccount, isDbReady, onOpenCustomerAuth, onReviewSaved, showToast, onClose, onAdd, onUpdateQty }) => {
+    const ProductDetailModal = memo(({ product, unitPrice, avail, inCartQty, exchangeRate, shopName, dark, customerAccount, isDbReady, onOpenCustomerAuth, onReviewerKnown, onReviewSaved, showToast, onClose, onAdd, onUpdateQty }) => {
         const [imgFailed, setImgFailed] = useState(false);
         const [fullScreenImage, setFullScreenImage] = useState(false);
         const [reviews, setReviews] = useState([]);
@@ -3224,7 +3542,7 @@
                     .sort((a, b) => (Number(b.updatedAtMs || b.createdAtMs) || 0) - (Number(a.updatedAtMs || a.createdAtMs) || 0));
                 setReviews(sorted);
                 if (customerAccount?.id) {
-                    const mine = sorted.find(r => r.customerId === customerAccount.id);
+                    const mine = sorted.find(r => isMyReview(r, customerAccount));
                     if (mine) {
                         setSelectedStars(Math.max(1, Math.min(5, Math.round(Number(mine.rating) || 0))));
                         setReviewComment(String(mine.comment || ''));
@@ -3276,8 +3594,8 @@
         }, [product?.id, customerAccount?.id, isDbReady]);
 
         const existingMyReview = useMemo(
-            () => (customerAccount?.id ? reviews.find(r => r.customerId === customerAccount.id) || null : null),
-            [reviews, customerAccount?.id]
+            () => (customerAccount?.id ? reviews.find(r => isMyReview(r, customerAccount)) || null : null),
+            [reviews, customerAccount?.id, customerAccount?.reviewerId]
         );
 
         const handleSubmitReview = useCallback(async (e) => {
@@ -3294,82 +3612,27 @@
             }
 
             setSubmittingReview(true);
-            const nowMs = Date.now();
-            const reviewId = `${product.id}__${customerAccount.id}`;
             const cleanComment = String(reviewComment || '').trim().slice(0, 240);
-            const reviewDoc = {
-                id: reviewId,
-                productId: product.id,
-                productName: product.name || '',
-                customerId: customerAccount.id,
-                customerName: customerAccount.name || 'Customer',
-                rating: ratingVal,
-                comment: cleanComment,
-                updatedAtMs: nowMs,
-                createdAtMs: existingMyReview?.createdAtMs || nowMs
-            };
-
-            // Optimistic local calculation for instant UI feedback
-            const prevLocalRating = existingMyReview ? Math.max(0, Number(existingMyReview.rating) || 0) : 0;
-            const curCount = Math.max(0, Math.round(Number(product.reviewCount) || 0));
-            const curSum = Math.max(0, Number(product.ratingSum) || (curCount * (Number(product.ratingAvg) || 0)));
-            const optCount = prevLocalRating > 0 ? Math.max(1, curCount) : (curCount + 1);
-            const optSum = Math.max(0, curSum - prevLocalRating + ratingVal);
-            const optAvg = optCount > 0 ? Math.max(0, Math.min(5, Math.round((optSum / optCount) * 10) / 10)) : 0;
-
-            setReviews(prev => [reviewDoc, ...prev.filter(r => r.id !== reviewId && r.customerId !== customerAccount.id)]);
-            onReviewSaved?.(product.id, { ratingSum: optSum, reviewCount: optCount, ratingAvg: optAvg });
-
-            // Persist local cache fallback
             try {
-                const all = JSON.parse(localStorage.getItem('solaris_b2c_product_reviews_v1') || '{}');
-                const prevList = Array.isArray(all?.[product.id]) ? all[product.id] : [];
-                all[product.id] = [reviewDoc, ...prevList.filter(r => r.id !== reviewId && r.customerId !== customerAccount.id)].slice(0, 30);
-                localStorage.setItem('solaris_b2c_product_reviews_v1', JSON.stringify(all));
-            } catch (err) {}
-
-            try {
-                if (isDbReady && b2cDb) {
-                    // Ensure Firebase Auth session is active so request.auth != null passes Firestore rules
-                    if (b2cAuth && !b2cAuth.currentUser) {
-                        await withTimeout(b2cAuth.signInAnonymously(), 4000, 'Customer Session Auth');
-                    }
-
-                    // Fast single-round-trip Atomic WriteBatch (0 transactional reads, no retry contention)
-                    const reviewRef = b2cDb.collection('b2c_product_reviews').doc(reviewId);
-                    const prodRef = b2cDb.collection('products').doc(product.id);
-                    const ratingDelta = ratingVal - prevLocalRating;
-                    const countDelta = prevLocalRating > 0 ? 0 : 1;
-
-                    const batch = b2cDb.batch();
-                    batch.set(reviewRef, {
-                        ...reviewDoc,
-                        updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
-                        ...(existingMyReview ? {} : { createdAt: firebase.firestore.FieldValue.serverTimestamp() })
-                    }, { merge: true });
-
-                    batch.update(prodRef, {
-                        ratingSum: firebase.firestore.FieldValue.increment(ratingDelta),
-                        reviewCount: firebase.firestore.FieldValue.increment(countDelta),
-                        ratingAvg: optAvg,
-                        updatedAtMs: nowMs
-                    });
-
-                    await withTimeout(batch.commit(), 5000, 'Save Product Rating');
-                }
-                showToast?.(prevLocalRating > 0 ? 'Your rating has been updated!' : 'Thank you for rating this product!', 'success');
+                const answer = await SolarisOrderService.postAsCustomer('/b2c/review', { productId: product.id, rating: ratingVal, comment: cleanComment }, customerAccount);
+                if (!answer.ok) throw new Error(answer.reason === 'sign_in' ? SolarisOrderService.messageFor('sign_in') : 'Your rating could not be saved. Please try again.');
+                const saved = answer.review;
+                onReviewerKnown?.(saved.customerId);
+                setReviews(prev => [saved, ...prev.filter(r => r.id !== saved.id && !isMyReview(r, customerAccount))]);
+                onReviewSaved?.(product.id, answer);
+                try {
+                    const all = JSON.parse(localStorage.getItem('solaris_b2c_product_reviews_v1') || '{}');
+                    const others = Array.isArray(all?.[product.id]) ? all[product.id] : [];
+                    all[product.id] = [saved, ...others.filter(r => r.id !== saved.id && !isMyReview(r, customerAccount))].slice(0, 30);
+                    localStorage.setItem('solaris_b2c_product_reviews_v1', JSON.stringify(all));
+                } catch (err) {}
+                showToast?.(existingMyReview ? 'Your rating has been updated!' : 'Thank you for rating this product!', 'success');
             } catch (err) {
-                const isPermErr = err?.code === 'permission-denied';
-                showToast?.(
-                    isPermErr
-                        ? 'Permission denied by Firestore rules — publish the updated b2c_product_reviews rule.'
-                        : formatFirestoreErr(err, 'Could not sync rating to cloud — saved locally.'),
-                    'error'
-                );
+                showToast?.(err?.message || 'Your rating could not be saved. Please try again.', 'error');
             } finally {
                 setSubmittingReview(false);
             }
-        }, [product, submittingReview, customerAccount, selectedStars, reviewComment, existingMyReview, isDbReady, onOpenCustomerAuth, onReviewSaved, showToast]);
+        }, [product, submittingReview, customerAccount, selectedStars, reviewComment, existingMyReview, onOpenCustomerAuth, onReviewerKnown, onReviewSaved, showToast]);
 
         if (!product) return null;
 
@@ -10193,7 +10456,7 @@
 
                     // 2. Strict bypassFirebaseDb Guard: never stall the poll loop on a 40-doc Firestore query when bypassFirebaseDb is true
                     const bypassDb = this.shouldBypassFirebaseDb(cleanChatId);
-                    const needFirestore = Boolean(b2cDb) && (forceFirestore || !bypassDb);
+                    const needFirestore = isStaffLogin() && (forceFirestore || !bypassDb);
                     if (needFirestore) {
                         try {
                             let snap = null;
@@ -10298,7 +10561,7 @@
                     const params = new URLSearchParams();
                     if (cleanChat) params.set('chatId', cleanChat);
                     params.set('snapshotLimit', String(snapshotLimit));
-                    const sseUrl = `${this.baseUrl}/events?${params.toString()}`;
+                    const sseUrl = window.SolarisListenerAuth.url(`${this.baseUrl}/events?${params.toString()}`);
                     try {
                         const es = new EventSource(sseUrl);
                         this._eventSource = es;
@@ -10396,7 +10659,7 @@
                     }
                     const timeoutId = controller ? setTimeout(() => controller.abort(), 7500) : null;
                     try {
-                        const res = await fetch(`${this.baseUrl}/recent?${params.toString()}`, {
+                        const res = await fetch(window.SolarisListenerAuth.url(`${this.baseUrl}/recent?${params.toString()}`), {
                             method: 'GET',
                             cache: 'no-store',
                             signal: controller ? controller.signal : undefined
@@ -10437,7 +10700,7 @@
                         orderId: String(orderId || 'CLAIMED')
                     });
                     if (invoiceNo) params.set('invoiceNo', String(invoiceNo));
-                    fetch(`${this.baseUrl}/claim?${params.toString()}`, {
+                    fetch(window.SolarisListenerAuth.url(`${this.baseUrl}/claim?${params.toString()}`), {
                         method: 'GET',
                         cache: 'no-store'
                     }).catch(() => {});
@@ -10614,7 +10877,7 @@
                     if (cleanChat) engine.allowChatId(cleanChat, engine.shouldBypassFirebaseDb(cleanChat));
                     renderBridge.connect(cleanChat);
 
-                    if (b2cDb && !engine.shouldBypassFirebaseDb(cleanChat) && !this._firestoreUnsub) {
+                    if (isStaffLogin() && !engine.shouldBypassFirebaseDb(cleanChat) && !this._firestoreUnsub) {
                         try {
                             this._firestoreUnsub = b2cDb.collection('aba_payments')
                                 .orderBy('receivedAt', 'desc')
@@ -10653,13 +10916,15 @@
                     if (!cleanTrx) return { ok: false, reason: 'missing_trx_id' };
 
                     const memEntry = this.inMemoryAbaPayments.get(cleanTrx);
-                    if (
+                    const isOwnRetry = this._ownTrxId === cleanTrx; // "Retry" after the order could not be saved
+                    if (!isOwnRetry && (
                         this.processedTrxIdsMemory.has(cleanTrx) ||
                         this._claimingTrxIds.has(cleanTrx) ||
                         memEntry?.claimedByOrderId
-                    ) {
+                    )) {
                         return { ok: false, reason: 'already_claimed_local' };
                     }
+                    this._ownTrxId = cleanTrx;
 
                     const orderNo = String(claimMeta.orderNo || 'CLAIMED').trim();
                     // 1. Synchronous 0ms lock across memory & localStorage tabs
@@ -10669,6 +10934,8 @@
                         memEntry.claimedByOrderId = orderNo;
                         memEntry.claimedByInvoiceNo = orderNo;
                     }
+
+                    if (!isStaffLogin()) return { ok: true, source: 'optimistic_0ms' }; // customers: the listener claims it
 
                     // 2. Non-blocking Render listener /claim notification (0ms UI impact)
                     renderBridge.claimPayment(cleanTrx, orderNo, orderNo);
@@ -10689,7 +10956,7 @@
                             claimedAt: firebase.firestore.FieldValue.serverTimestamp()
                         }, { merge: true }).catch(() => {});
 
-                        if (!engine.shouldBypassFirebaseDb(memEntry?.chatId || '')) {
+                        if (isStaffLogin() && !engine.shouldBypassFirebaseDb(memEntry?.chatId || '')) {
                             b2cDb.collection('aba_payments').doc(cleanTrx).set({
                                 claimedByOrderId: orderNo,
                                 claimedByInvoiceNo: orderNo,
@@ -10855,208 +11122,28 @@
                     return `${s}__${b}`.slice(0, 120);
                 },
 
+                // The listener confirms the total and gives each customer a slightly different amount to pay
                 async reserveUniqueCloudIntent({ shopId = '', billRef = '', baseKhr = 0, exchangeRate = 4000, expiresAtMs = 0, isCancelled = null } = {}) {
-                    const cleanShopId = String(shopId || '').trim();
-                    const cleanBillRef = String(billRef || '').trim();
-                    const cleanBaseKhr = Math.round(Number(baseKhr) || 0);
+                    const totalKhr = Math.round(Number(baseKhr) || 0);
+                    const answer = await SolarisOrderService.requestQuote({ totalKhr, expiresAtMs });
+                    if (typeof isCancelled === 'function' && isCancelled()) return { ok: false, aborted: true };
+                    if (!answer.ok) {
+                        SolarisOrderService.onProblem?.(answer);
+                        return { ok: false };
+                    }
                     const rate = Math.max(100, Number(exchangeRate) || 4000);
-                    const stepKhr = Math.max(10, Math.round(rate * 0.01));
-                    const nowServerMs = engine.getServerNowMs();
-                    const reserveStartedAtMs = Date.now();
-                    const clientSessionId = this._getClientSessionId();
-                    const safeExpiresAtMs = Number(expiresAtMs) > nowServerMs
-                        ? Math.round(Number(expiresAtMs))
-                        : (nowServerMs + 180000);
-
-                    const fallbackResult = (warning = '') => ({
-                        ok: true,
-                        fallback: true,
-                        offsetKhr: 0,
-                        finalKhr: cleanBaseKhr,
-                        finalUsd: Number((cleanBaseKhr / rate).toFixed(2)),
-                        stepKhr,
-                        intentDocId: '',
-                        ...(warning ? { warning } : {})
+                    this.registerKhqrIntent(billRef, {
+                        expectedKhr: answer.payKhr,
+                        shopId,
+                        initiatedAt: engine.getServerNowMs(),
+                        expiresAt: expiresAtMs,
+                        offsetKhr: answer.offsetKhr
                     });
-
-                    if (!cleanShopId || !cleanBillRef || cleanBaseKhr <= stepKhr || !b2cDb) {
-                        return fallbackResult(!b2cDb ? 'no_db' : 'invalid_input');
-                    }
-
-                    const intentDocId = this._makeCloudIntentDocId(cleanShopId, cleanBillRef);
-                    const wasAborted = () => {
-                        if (typeof isCancelled === 'function' && isCancelled()) return true;
-                        const releasedTs = this._releasedIntentIds.get(intentDocId) || 0;
-                        return releasedTs >= reserveStartedAtMs;
-                    };
-
-                    try {
-                        const usedKhrSet = new Set();
-                        const usedUsdSet = new Set();
-
-                        // 1. Seed with active cross-tab intents at the same branch (ignore same-tab & recently released intents)
-                        const shared = pruneSharedIntents(readSharedIntentsFromStorage(), nowServerMs);
-                        Object.entries(shared).forEach(([key, intent]) => {
-                            if (!intent || key === cleanBillRef) return;
-                            if (String(intent.shopId || '').trim() !== cleanShopId) return;
-                            if (intent.clientSessionId && String(intent.clientSessionId) === clientSessionId) return;
-                            if (this._isIntentRecentlyReleased(this._makeCloudIntentDocId(cleanShopId, key))) return;
-                            const khr = Math.round(Number(intent.expectedKhr) || 0);
-                            if (khr > 0) {
-                                usedKhrSet.add(khr);
-                                usedUsdSet.add((khr / rate).toFixed(2));
-                            }
-                        });
-
-                        // 2. Query active Firestore intents for this branch
-                        const snap = await withTimeout(
-                            b2cDb.collection('b2c_khqr_intents').where('shopId', '==', cleanShopId).get(),
-                            4500,
-                            'Fetch Active KHQR Intents'
-                        );
-
-                        if (wasAborted()) {
-                            return { ok: false, aborted: true, fallback: false, offsetKhr: 0, finalKhr: cleanBaseKhr, finalUsd: Number((cleanBaseKhr / rate).toFixed(2)), stepKhr, intentDocId };
-                        }
-
-                        const staleCloudDocs = [];
-                        snap.docs.forEach((doc) => {
-                            const d = doc.data() || {};
-                            if (doc.id === intentDocId || String(d.billRef || '').trim() === cleanBillRef) return;
-                            const statusLower = String(d.status || '').trim().toLowerCase();
-                            const exp = Number(d.expiresAtMs) || 0;
-                            const isExpired = exp <= 0 || exp <= (nowServerMs - 5000);
-                            const isSameTab = Boolean(d.clientSessionId && String(d.clientSessionId) === clientSessionId);
-
-                            // Phase 3B: Collect stale same-tab, expired, or released cloud intents for zero-extra-read sweep
-                            if (isSameTab || isExpired || statusLower !== 'active') {
-                                if (staleCloudDocs.length < 6) {
-                                    staleCloudDocs.push({ ref: doc.ref, id: doc.id, needsReleaseMark: statusLower === 'active' });
-                                }
-                                return;
-                            }
-                            if (this._isIntentRecentlyReleased(doc.id)) return;
-
-                            const khr = Math.round(Number(d.expectedKhr) || 0);
-                            if (khr > 0) {
-                                usedKhrSet.add(khr);
-                                const usdVal = Number(d.expectedUsd) > 0 ? Number(d.expectedUsd) : (khr / rate);
-                                usedUsdSet.add(usdVal.toFixed(2));
-                            }
-                        });
-
-                        // Fire-and-forget opportunistic sweep (0 extra reads, capped at 6 docs per checkout)
-                        if (staleCloudDocs.length > 0) {
-                            const sweepNowMs = Date.now();
-                            staleCloudDocs.forEach(({ ref, id, needsReleaseMark }) => {
-                                this._markIntentReleased(id);
-                                if (needsReleaseMark) {
-                                    ref.set({
-                                        status: 'released',
-                                        expiresAtMs: 0,
-                                        releasedAtMs: sweepNowMs,
-                                        updatedAtMs: sweepNowMs
-                                    }, { merge: true })
-                                        .then(() => ref.delete().catch(() => {}))
-                                        .catch(() => ref.delete().catch(() => {}));
-                                } else {
-                                    ref.delete().catch(() => {});
-                                }
-                            });
-                        }
-
-                        // 3. Pick smallest unused downward micro-discount step (0, -40 KHR, -80 KHR, ...)
-                        let chosenOffsetKhr = 0;
-                        let chosenKhr = cleanBaseKhr;
-                        let chosenUsdKey = (cleanBaseKhr / rate).toFixed(2);
-                        const maxSlots = Math.min(25, Math.floor((cleanBaseKhr - 100) / stepKhr));
-
-                        for (let slot = 0; slot <= maxSlots; slot++) {
-                            const candOffset = slot * stepKhr;
-                            const candKhr = cleanBaseKhr - candOffset;
-                            if (candKhr < 100) break;
-                            const candUsdKey = (candKhr / rate).toFixed(2);
-                            if (!usedKhrSet.has(candKhr) && !usedUsdSet.has(candUsdKey)) {
-                                chosenOffsetKhr = candOffset;
-                                chosenKhr = candKhr;
-                                chosenUsdKey = candUsdKey;
-                                break;
-                            }
-                        }
-
-                        if (wasAborted()) {
-                            return { ok: false, aborted: true, fallback: false, offsetKhr: 0, finalKhr: cleanBaseKhr, finalUsd: Number((cleanBaseKhr / rate).toFixed(2)), stepKhr, intentDocId };
-                        }
-
-                        // 4. Persist active intent in Firestore (tagged with clientSessionId)
-                        await withTimeout(
-                            b2cDb.collection('b2c_khqr_intents').doc(intentDocId).set({
-                                id: intentDocId,
-                                shopId: cleanShopId,
-                                billRef: cleanBillRef,
-                                clientSessionId,
-                                baseKhr: cleanBaseKhr,
-                                offsetKhr: chosenOffsetKhr,
-                                expectedKhr: chosenKhr,
-                                expectedUsd: Number(chosenUsdKey),
-                                exchangeRate: rate,
-                                status: 'active',
-                                expiresAtMs: safeExpiresAtMs,
-                                updatedAtMs: Date.now(),
-                                updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-                            }, { merge: true }),
-                            4500,
-                            'Save Cloud KHQR Intent'
-                        );
-
-                        // Anti-resurrection check: if released while .set() was in flight, immediately re-release it
-                        if (wasAborted()) {
-                            this.releaseCloudIntent(cleanShopId, cleanBillRef);
-                            return { ok: false, aborted: true, fallback: false, offsetKhr: 0, finalKhr: cleanBaseKhr, finalUsd: Number((cleanBaseKhr / rate).toFixed(2)), stepKhr, intentDocId };
-                        }
-
-                        this.registerKhqrIntent(cleanBillRef, {
-                            expectedKhr: chosenKhr,
-                            shopId: cleanShopId,
-                            initiatedAt: nowServerMs,
-                            expiresAt: safeExpiresAtMs,
-                            offsetKhr: chosenOffsetKhr
-                        });
-
-                        return {
-                            ok: true,
-                            fallback: false,
-                            offsetKhr: chosenOffsetKhr,
-                            finalKhr: chosenKhr,
-                            finalUsd: Number(chosenUsdKey),
-                            stepKhr,
-                            intentDocId
-                        };
-                    } catch (err) {
-                        const reason = err?.code || err?.message || 'cloud_intent_unavailable';
-                        console.warn('[Solaris PayWay] Cloud KHQR intent fallback:', reason);
-                        return fallbackResult(reason);
-                    }
+                    return { ok: true, fallback: false, offsetKhr: answer.offsetKhr, finalKhr: answer.payKhr, finalUsd: Number((answer.payKhr / rate).toFixed(2)) };
                 },
 
                 releaseCloudIntent(shopId = '', billRef = '') {
                     if (billRef) this.unregisterKhqrIntent(billRef);
-                    const cleanShopId = String(shopId || '').trim();
-                    const cleanBillRef = String(billRef || '').trim();
-                    if (!cleanShopId || !cleanBillRef) return;
-                    const intentDocId = this._makeCloudIntentDocId(cleanShopId, cleanBillRef);
-                    const nowMs = this._markIntentReleased(intentDocId);
-                    if (!b2cDb) return;
-                    const docRef = b2cDb.collection('b2c_khqr_intents').doc(intentDocId);
-                    // Mark released via .set(merge) FIRST so release succeeds even if Firestore rules block .delete()
-                    docRef.set({
-                        status: 'released',
-                        expiresAtMs: 0,
-                        releasedAtMs: nowMs,
-                        updatedAtMs: nowMs
-                    }, { merge: true })
-                        .then(() => docRef.delete().catch(() => {}))
-                        .catch(() => docRef.delete().catch(() => {}));
                 },
 
                 broadcastCustomerDisplaySession(shopId, payload) {
@@ -15441,6 +15528,10 @@
             };
         }, [resolveEmployeeProfile, showToast]);
 
+        const frontProductsRef = useRef(new Map());     // products shown to customers
+        const staffCatalogRef = useRef(null);           // every product, for the staff Catalog tab: { map, sinceMs, loadedAtMs }
+        const isStaffCatalogOpenRef = useRef(false);
+
         // Front Store Live Sync (Branches + Delta-Synced B2C Products + Secondary Streams)
         useEffect(() => {
             if (!isDbReady || !frontStoreAuthKey) return;
@@ -15452,13 +15543,12 @@
             let shopsSucceeded = false;
             let productsSucceeded = false;
             let secondaryStreamsAttached = false;
-            let hasInitialProductsDelta = false;
-            let deltaFallbackTriggered = false;
             let fetchedShopsCount = 0;
             let fetchedProductsCount = 0;
             const initialErrors = [];
             const forceFullReconcile = syncRetryNonce > 0;
             const productsDeltaMap = new Map();
+            frontProductsRef.current = productsDeltaMap;
             const unsubs = [];
 
             const registerUnsub = (unsub) => {
@@ -15596,50 +15686,91 @@
                     }
                 });
 
-            // Full B2C products stream (used on cold first visit, >6h reconciliation, manual Retry, or if composite index is absent)
-            const attachFullProductsStream = () => {
-                if (cancelled) return;
-                const productsQuery = b2cDb.collection('products').where('b2c', '==', true);
+            // Products follow `updatedAt`, which every app sets on every product change (price, stock, online on/off)
+            let sinceMs = 0;
+            const waitingForPhoto = new Set();
+            const changedAtMs = (d) => (d.metadata?.hasPendingWrites ? 0 : (d.data()?.updatedAt?.toMillis?.() || 0));
+
+            const applyProductDoc = (d) => {
+                sinceMs = Math.max(sinceMs, changedAtMs(d));
+                waitingForPhoto.delete(d.id);
+                const projected = projectCustomerSafeProduct({ id: d.id, ...d.data() });
+                if (projected?.b2c) productsDeltaMap.set(d.id, projected);
+                else productsDeltaMap.delete(d.id);
+            };
+
+            const showProducts = () => {
+                const nextList = Array.from(productsDeltaMap.values());
+                liveProductsLoadedRef.current = true;
+                if (!isStaffCatalogOpenRef.current) setProducts(nextList);
+                setCatalogHydrated(true);
+                SolarisSWRCache.write({ products: nextList }, SolarisSWRCache.readSelectedShopId(), sinceMs);
+            };
+
+            const startFrom = (list, fromMs, snapshot) => {
+                productsDeltaMap.clear();
+                list.forEach(p => { if (p?.id && p.b2c) productsDeltaMap.set(p.id, p); });
+                sinceMs = fromMs;
+                SolarisSWRCache.isFeedReady = true;
+                SolarisSWRCache.snapshotInfo = snapshot;
+                showProducts();
+            };
+
+            const onProductsLive = () => {
+                productsSucceeded = true;
+                if (!productsInitialDone) {
+                    productsInitialDone = true;
+                    finalizeInitialBoot(false);
+                } else {
+                    setDataSourceMode('live');
+                    setSyncWatchdogStatus('live');
+                }
+            };
+
+            // Reads only products changed since the list was saved or published, then stays live
+            const followChanges = () => {
                 registerUnsub(
-                    productsQuery.onSnapshot(snap => {
-                        if (cancelled) return;
-                        liveProductsLoadedRef.current = true;
-                        productsSucceeded = true;
-
-                        if (!hasInitialProductsDelta || productsDeltaMap.size === 0) {
-                            hasInitialProductsDelta = true;
-                            productsDeltaMap.clear();
-                            snap.docs.forEach(d => {
-                                const projected = projectCustomerSafeProduct({ id: d.id, ...d.data() });
-                                if (projected) productsDeltaMap.set(projected.id, projected);
-                            });
-                            fetchedProductsCount = productsDeltaMap.size;
-                        } else {
-                            const changes = typeof snap.docChanges === 'function' ? snap.docChanges() : [];
-                            if (changes.length === 0) return;
+                    b2cDb.collection('products')
+                        .where('updatedAt', '>', new Date(Math.max(0, sinceMs - 120000))) // overlap for changes still being saved
+                        .onSnapshot(snap => {
+                            if (cancelled) return;
+                            const changes = snap.docChanges();
+                            fetchedProductsCount += changes.length;
                             changes.forEach(change => {
-                                if (change.type === 'removed') {
-                                    productsDeltaMap.delete(change.doc.id);
-                                } else {
-                                    const projected = projectCustomerSafeProduct({ id: change.doc.id, ...change.doc.data() });
-                                    if (projected) productsDeltaMap.set(projected.id, projected);
-                                    else productsDeltaMap.delete(change.doc.id);
-                                }
+                                if (change.type === 'removed') productsDeltaMap.delete(change.doc.id);
+                                else applyProductDoc(change.doc);
+                            });
+                            if (changes.length > 0) showProducts();
+                            onProductsLive();
+                        }, () => {
+                            // Keep the saved list usable when the connection fails
+                            if (!cancelled && !productsInitialDone) onProductsLive();
+                        })
+                );
+            };
+
+            // Reads every online product. Used only when no published list is available
+            const loadAllProducts = () => {
+                if (cancelled) return;
+                let isFirst = true;
+                registerUnsub(
+                    b2cDb.collection('products').where('b2c', '==', true).onSnapshot(snap => {
+                        if (cancelled) return;
+                        if (isFirst) {
+                            productsDeltaMap.clear();
+                            snap.docs.forEach(applyProductDoc);
+                            fetchedProductsCount = productsDeltaMap.size;
+                            SolarisSWRCache.isFeedReady = true;
+                            SolarisSWRCache.snapshotInfo = null;
+                        } else {
+                            snap.docChanges().forEach(change => {
+                                if (change.type === 'removed') productsDeltaMap.delete(change.doc.id);
+                                else applyProductDoc(change.doc);
                             });
                         }
-
-                        const nextList = Array.from(productsDeltaMap.values());
-                        setProducts(nextList);
-                        setCatalogHydrated(true);
-                        SolarisSWRCache.write({ products: nextList }, SolarisSWRCache.readSelectedShopId(), Date.now());
-
-                        if (!productsInitialDone) {
-                            productsInitialDone = true;
-                            finalizeInitialBoot(false);
-                        } else {
-                            setDataSourceMode('live');
-                            setSyncWatchdogStatus('live');
-                        }
+                        isFirst = false;
+                        showProducts();
+                        onProductsLive();
                     }, (err) => {
                         if (cancelled) return;
                         initialErrors.push(err);
@@ -15655,124 +15786,75 @@
                 );
             };
 
-            // Phase 2: Check IndexedDB catalog & watermark first — returning visitors read ONLY changed products (0-3 reads)
-            SolarisSWRCache.readFullCatalogEntryAsync()
-                .then(cachedEntry => {
+            // Photos arrive after the list is on screen. A photo document that did not change is not downloaded again
+            const loadPhotos = async (meta, saved) => {
+                const savedPhotos = new Map((saved?.products || []).map(p => [p.id, p.imageUrl]));
+                const savedHashes = saved?.snapshot?.images?.length === meta.images.length ? saved.snapshot.images : [];
+                const setPhoto = (id, url) => {
+                    const product = productsDeltaMap.get(id);
+                    if (url && product && waitingForPhoto.delete(id)) productsDeltaMap.set(id, { ...product, imageUrl: url });
+                };
+                const hashes = await Promise.all(meta.images.map(async (hash, i) => {
+                    if (savedHashes[i] === hash) return hash;
+                    try {
+                        const chunk = await SolarisPublishedCatalog.getDoc(`images_${i}`);
+                        if (cancelled) return '';
+                        Object.entries(JSON.parse(chunk.json)).forEach(([id, url]) => setPhoto(id, url));
+                        showProducts();
+                        return chunk.hash === hash ? hash : '';
+                    } catch (e) {
+                        return ''; // tried again on the next visit
+                    }
+                }));
+                if (cancelled) return;
+                Array.from(waitingForPhoto).forEach(id => setPhoto(id, savedPhotos.get(id)));
+                SolarisSWRCache.snapshotInfo = { publishedAtMs: meta.publishedAtMs, images: hashes };
+                SolarisSWRCache.arePhotosPending = false;
+                showProducts();
+            };
+
+            const startProducts = async () => {
+                const saved = await SolarisSWRCache.readFullCatalogEntryAsync(SOLARIS_CATALOG_KEEP_MS).catch(() => null);
+                if (cancelled) return;
+                const savedAgeMs = saved ? Date.now() - saved.savedAtMs : Infinity;
+                const isSavedUsable = Boolean(
+                    !forceFullReconcile &&
+                    saved?.isLiveFeed &&
+                    saved.products.length > 0 &&
+                    saved.lastCatalogSyncMs > 0 &&
+                    savedAgeMs < SOLARIS_CACHE_TTL_MS &&
+                    !saved.snapshot?.images?.includes('')
+                );
+                SolarisSWRCache.arePhotosPending = false;
+                const continueFromSaved = () => {
+                    startFrom(saved.products, saved.lastCatalogSyncMs, saved.snapshot);
+                    followChanges();
+                };
+                if (isSavedUsable && savedAgeMs < 15 * 60 * 1000) return continueFromSaved();
+
+                for (let attempt = 0; attempt < 2; attempt++) {
+                    const meta = await SolarisPublishedCatalog.readMeta();
                     if (cancelled) return;
-                    const nowMs = Date.now();
-                    const hasWarmDeltaCache = Boolean(
-                        !forceFullReconcile &&
-                        cachedEntry &&
-                        Array.isArray(cachedEntry.products) &&
-                        cachedEntry.products.length > 0 &&
-                        cachedEntry.lastCatalogSyncMs > 0 &&
-                        (nowMs - cachedEntry.lastCatalogSyncMs) < SOLARIS_DELTA_MAX_AGE_MS
-                    );
-
-                    if (!hasWarmDeltaCache) {
-                        attachFullProductsStream();
+                    if (!meta) break;
+                    if (isSavedUsable && saved.snapshot?.publishedAtMs === meta.publishedAtMs) return continueFromSaved();
+                    try {
+                        const rows = await SolarisPublishedCatalog.readProducts(meta);
+                        if (cancelled) return;
+                        rows.filter(row => row.hasPhoto).forEach(row => waitingForPhoto.add(row.id));
+                        SolarisSWRCache.arePhotosPending = true;
+                        startFrom(rows.map(projectCustomerSafeProduct).filter(Boolean), meta.asOfMs, null);
+                        followChanges();
+                        loadPhotos(meta, saved);
                         return;
+                    } catch (e) {
+                        await new Promise(r => setTimeout(r, 2500)); // a new list was being written, look once more
+                        if (cancelled) return;
                     }
-
-                    // Hydrate immediately from IndexedDB (0 Firestore reads)
-                    productsDeltaMap.clear();
-                    cachedEntry.products.forEach(p => {
-                        if (p && p.id && p.b2c === true) productsDeltaMap.set(p.id, p);
-                    });
-
-                    if (productsDeltaMap.size === 0) {
-                        attachFullProductsStream();
-                        return;
-                    }
-
-                    liveProductsLoadedRef.current = true;
-                    hasInitialProductsDelta = true;
-                    const hydratedList = Array.from(productsDeltaMap.values());
-                    setProducts(hydratedList);
-                    setCatalogHydrated(true);
-
-                    // Attach lightweight delta listener (60s overlap buffer for clock skew)
-                    const deltaWatermark = Math.max(0, cachedEntry.lastCatalogSyncMs - 60000);
-                    const deltaQuery = b2cDb.collection('products')
-                        .where('b2c', '==', true)
-                        .where('updatedAtMs', '>', deltaWatermark);
-
-                    let firstDeltaEvent = true;
-                    registerUnsub(
-                        deltaQuery.onSnapshot(snap => {
-                            if (cancelled) return;
-                            productsSucceeded = true;
-                            const changes = typeof snap.docChanges === 'function' ? snap.docChanges() : [];
-
-                            if (firstDeltaEvent) {
-                                firstDeltaEvent = false;
-                                fetchedProductsCount = snap.docs.length;
-                                console.info(`[Solaris DeltaSync] Warm cache hydrated (${productsDeltaMap.size} items) • Delta reads: ${snap.docs.length}`);
-                            }
-
-                            let mutated = false;
-                            if (changes.length > 0) {
-                                changes.forEach(change => {
-                                    if (change.type === 'removed') {
-                                        if (productsDeltaMap.delete(change.doc.id)) mutated = true;
-                                    } else {
-                                        const projected = projectCustomerSafeProduct({ id: change.doc.id, ...change.doc.data() });
-                                        if (projected) {
-                                            productsDeltaMap.set(projected.id, projected);
-                                            mutated = true;
-                                        } else if (productsDeltaMap.delete(change.doc.id)) {
-                                            mutated = true;
-                                        }
-                                    }
-                                });
-                            } else if (snap.docs.length > 0) {
-                                snap.docs.forEach(d => {
-                                    const projected = projectCustomerSafeProduct({ id: d.id, ...d.data() });
-                                    if (projected) {
-                                        productsDeltaMap.set(projected.id, projected);
-                                        mutated = true;
-                                    }
-                                });
-                            }
-
-                            const syncNow = Date.now();
-                            if (mutated) {
-                                const nextList = Array.from(productsDeltaMap.values());
-                                setProducts(nextList);
-                                SolarisSWRCache.write({ products: nextList }, SolarisSWRCache.readSelectedShopId(), syncNow);
-                            } else {
-                                SolarisSWRCache.writeLastCatalogSyncMs(syncNow);
-                            }
-
-                            if (!productsInitialDone) {
-                                productsInitialDone = true;
-                                finalizeInitialBoot(false);
-                            } else {
-                                setDataSourceMode('live');
-                                setSyncWatchdogStatus('live');
-                            }
-                        }, (err) => {
-                            if (cancelled) return;
-                            // Graceful automatic fallback if Firestore composite index (b2c + updatedAtMs) isn't created yet
-                            if (!deltaFallbackTriggered && (err?.code === 'failed-precondition' || /index/i.test(String(err?.message || '')))) {
-                                deltaFallbackTriggered = true;
-                                console.info('[Solaris DeltaSync] Composite index (products: b2c + updatedAtMs) not found yet — falling back to single-stream B2C query.');
-                                hasInitialProductsDelta = false;
-                                attachFullProductsStream();
-                                return;
-                            }
-                            // Keep cached catalog usable on transient network errors
-                            productsSucceeded = true;
-                            if (!productsInitialDone) {
-                                productsInitialDone = true;
-                                finalizeInitialBoot(false);
-                            }
-                        })
-                    );
-                })
-                .catch(() => {
-                    if (!cancelled) attachFullProductsStream();
-                });
+                }
+                if (isSavedUsable) continueFromSaved();
+                else loadAllProducts();
+            };
+            startProducts();
 
             return () => {
                 cancelled = true;
@@ -15802,39 +15884,53 @@
         useEffect(() => {
             if (!needFullPosProducts) return;
             let cancelled = false;
-            const fullProductsMap = new Map();
-            let hasInitialFullProducts = false;
+            let unsub = () => {};
+            isStaffCatalogOpenRef.current = true;
 
-            const unsub = b2cDb.collection('products').onSnapshot(snap => {
-                if (cancelled) return;
-                if (!hasInitialFullProducts || fullProductsMap.size === 0) {
-                    hasInitialFullProducts = true;
-                    fullProductsMap.clear();
+            // Every product is read once per hour at most; opening the tab again reads only the changes
+            const open = async () => {
+                if (!staffCatalogRef.current || Date.now() - staffCatalogRef.current.loadedAtMs > 60 * 60 * 1000) {
+                    const snap = await b2cDb.collection('products').get({ source: 'server' });
+                    const next = { map: new Map(), sinceMs: 0, loadedAtMs: Date.now() };
                     snap.docs.forEach(d => {
+                        next.sinceMs = Math.max(next.sinceMs, d.data()?.updatedAt?.toMillis?.() || 0);
                         const projected = projectCustomerSafeProduct({ id: d.id, ...d.data() });
-                        if (projected) fullProductsMap.set(projected.id, projected);
+                        if (projected) next.map.set(d.id, projected);
                     });
-                } else {
-                    const changes = typeof snap.docChanges === 'function' ? snap.docChanges() : [];
-                    if (changes.length === 0) return;
-                    changes.forEach(change => {
-                        if (change.type === 'removed') {
-                            fullProductsMap.delete(change.doc.id);
-                        } else {
-                            const projected = projectCustomerSafeProduct({ id: change.doc.id, ...change.doc.data() });
-                            if (projected) fullProductsMap.set(projected.id, projected);
-                            else fullProductsMap.delete(change.doc.id);
-                        }
-                    });
+                    staffCatalogRef.current = next;
                 }
-                const nextList = Array.from(fullProductsMap.values());
-                setProducts(nextList);
-                setCatalogHydrated(true);
-            }, () => {});
+                if (cancelled) return;
+                const catalog = staffCatalogRef.current;
+                const show = () => {
+                    setProducts(Array.from(catalog.map.values()));
+                    setCatalogHydrated(true);
+                };
+                show();
+                unsub = b2cDb.collection('products')
+                    .where('updatedAt', '>', new Date(Math.max(0, catalog.sinceMs - 120000)))
+                    .onSnapshot(snap => {
+                        if (cancelled) return;
+                        const changes = snap.docChanges();
+                        changes.forEach(change => {
+                            const projected = change.type === 'removed'
+                                ? null
+                                : projectCustomerSafeProduct({ id: change.doc.id, ...change.doc.data() });
+                            if (projected) catalog.map.set(change.doc.id, projected);
+                            else catalog.map.delete(change.doc.id);
+                            if (change.type !== 'removed' && !change.doc.metadata?.hasPendingWrites) {
+                                catalog.sinceMs = Math.max(catalog.sinceMs, change.doc.data()?.updatedAt?.toMillis?.() || 0);
+                            }
+                        });
+                        if (changes.length > 0) show();
+                    }, () => {});
+            };
+            open().catch(err => showToast(formatFirestoreErr(err, 'Could not load the product list'), 'error'));
 
             return () => {
                 cancelled = true;
-                try { unsub(); } catch (e) {}
+                unsub();
+                isStaffCatalogOpenRef.current = false;
+                if (frontProductsRef.current.size > 0) setProducts(Array.from(frontProductsRef.current.values()));
             };
         }, [needFullPosProducts]);
 
@@ -15892,6 +15988,18 @@
 
                 activeUnsub = ordersQuery.onSnapshot(handleOrdersSnapshot, (err) => {
                     if (cancelled) return;
+                    if (!isEmployeeMode) {
+                        handleOrdersSnapshot({ docs: [] }); // orders saved on this device stay visible
+                        if (err?.code !== 'permission-denied') return;
+                        if (fallbackUsed) {
+                            SolarisCustomerSession.forgetPin(customerAccount); // the PIN was changed elsewhere
+                            showToast('Please sign out and sign in again to see your order history.', 'info');
+                            return;
+                        }
+                        fallbackUsed = true;
+                        SolarisCustomerSession.open(customerAccount, true).then(() => subscribeOrders(false));
+                        return;
+                    }
                     if (isEmployeeMode && !useFallback && !fallbackUsed) {
                         fallbackUsed = true;
                         subscribeOrders(true);
@@ -15899,7 +16007,8 @@
                 });
             };
 
-            subscribeOrders(false);
+            if (isEmployeeMode) subscribeOrders(false);
+            else SolarisCustomerSession.open(customerAccount).then(() => subscribeOrders(false));
             return () => {
                 cancelled = true;
                 try { activeUnsub(); } catch (e) {}
@@ -17096,6 +17205,7 @@
             setProfileSyncing(true);
             setProfileSyncError('');
             try {
+                await SolarisCustomerSession.open(currentAccount);
                 const snap = await withTimeout(
                     b2cDb.collection('customers').doc(currentAccount.id).get(),
                     6000,
@@ -17155,6 +17265,7 @@
 
             try {
                 if (isDbReady && b2cDb) {
+                    await SolarisCustomerSession.open(customerAccount);
                     await withTimeout(
                         b2cDb.collection('customers').doc(customerAccount.id).set({
                             ...patch,
@@ -17213,6 +17324,7 @@
                 const nowMs = Date.now();
 
                 if (isDbReady && b2cDb) {
+                    await SolarisCustomerSession.open(customerAccount);
                     const docRef = b2cDb.collection('customers').doc(customerAccount.id);
                     const snap = await withTimeout(docRef.get(), 7000, 'Verify Current PIN');
                     if (!snap || !snap.exists) {
@@ -17222,16 +17334,19 @@
                     if (data.pinHash && data.pinHash !== currentHash) {
                         return { ok: false, error: 'Current 6-digit PIN is incorrect.' };
                     }
-                    await withTimeout(
-                        docRef.set({
-                            pinHash: newHash,
-                            pinUpdatedAtMs: nowMs,
-                            updatedAtMs: nowMs,
-                            updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-                        }, { merge: true }),
-                        8000,
-                        'Update Customer PIN'
-                    );
+                    const pinPatch = {
+                        pinHash: newHash,
+                        pinUpdatedAtMs: nowMs,
+                        updatedAtMs: nowMs,
+                        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                    };
+                    try {
+                        // The browser must prove the new PIN in the same save, or it would sign itself out
+                        await SolarisCustomerSession.link(customerAccount.id, newHash, tx => tx.set(docRef, pinPatch, { merge: true }));
+                    } catch (linkErr) {
+                        if (linkErr?.code !== 'permission-denied') throw linkErr;
+                        await withTimeout(docRef.set(pinPatch, { merge: true }), 8000, 'Update Customer PIN'); // older rules
+                    }
                 } else {
                     const localMap = JSON.parse(localStorage.getItem('solaris_b2c_local_customers_v1') || '{}');
                     const found = localMap[phoneKey];
@@ -17259,6 +17374,10 @@
                 return { ok: false, error: msg };
             }
         }, [customerAccount, isDbReady, readCustomerQuickCache, writeCustomerQuickCache, showToast]);
+
+        const rememberReviewerId = useCallback((reviewerId) => {
+            setCustomerAccount(prev => (prev && prev.reviewerId !== reviewerId ? { ...prev, reviewerId } : prev));
+        }, []);
 
         const finishCustomerAuth = useCallback((accountObj, welcomeMsg = '') => {
             if (!accountObj) return;
@@ -17352,7 +17471,7 @@
 
                         // Silent background refresh to keep points/note/telegram up to date with /customers/
                         if (isDbReady) {
-                            b2cDb.collection('customers').doc(cached.id).get().then(snap => {
+                            SolarisCustomerSession.open(fastAccount).then(() => b2cDb.collection('customers').doc(cached.id).get()).then(snap => {
                                 if (!snap.exists) return;
                                 const d = snap.data() || {};
                                 const refreshed = normalizeCustomerAccount({
@@ -17372,10 +17491,27 @@
                 let accountObj = null;
                 if (isDbReady) {
                     // Run PIN hashing and single-round-trip parallel Firestore lookup concurrently
-                    const [pinHash, matchedDoc] = await Promise.all([
+                    const [pinHash, entry] = await Promise.all([
                         hashCustomerPin(phoneKey, pin),
-                        lookupCustomerInFirestore(phoneKey, rawPhone, true)
+                        SolarisCustomerSession.find(phoneKey)
                     ]);
+                    let matchedDoc = null;
+                    if (entry === undefined) {
+                        matchedDoc = await lookupCustomerInFirestore(phoneKey, rawPhone, true); // older rules
+                    } else if (entry && !entry.hasPin) {
+                        matchedDoc = { id: entry.customerId };
+                    } else {
+                        const result = await SolarisCustomerSession.signIn(entry?.customerId || `cust_${phoneKey}`, pinHash);
+                        if (result.error === 'wrong-pin') {
+                            setCustomerAuthError('Incorrect 6-digit PIN code. Please try again.');
+                            return;
+                        }
+                        if (result.error === 'too-many-tries') {
+                            setCustomerAuthError(TOO_MANY_PIN_TRIES);
+                            return;
+                        }
+                        matchedDoc = result.customer || null;
+                    }
 
                     if (!matchedDoc) {
                         setCustRegisterForm(f => ({ ...f, phone: f.phone || rawPhone }));
@@ -17459,7 +17595,43 @@
                 let targetDocId = defaultDocId;
                 let existingPoints = 0;
 
-                if (isDbReady) {
+                const entry = isDbReady ? await SolarisCustomerSession.find(phoneKey) : undefined;
+                if (isDbReady && entry !== undefined) {
+                    const showExists = () => {
+                        setCustLoginForm(f => ({ ...f, phone: rawPhone }));
+                        setCustomerAuthError('An account with this phone number already exists. Please sign in.');
+                    };
+                    if (entry?.hasPin) return showExists();
+
+                    const pinHash = await hashCustomerPin(phoneKey, pin);
+                    setCustomerAuthStep('Saving customer account...');
+                    const result = await SolarisCustomerSession.register({
+                        existingId: entry?.customerId || '',
+                        phoneKey,
+                        pinHash,
+                        profile: {
+                            name,
+                            phone: rawPhone,
+                            source: 'B2C',
+                            registeredShopId: shopId,
+                            registeredShopName: shopLabel,
+                            ...(parsedTelegram.raw || !entry ? { telegramContact: parsedTelegram.raw, telegramUrl: parsedTelegram.href || '' } : {})
+                        },
+                        note: combinedNote,
+                        noteLabel: autoNoteLabel,
+                        shop: { shopId, shopName: shopLabel }
+                    });
+                    if (result.error === 'exists') return showExists();
+                    if (result.error === 'too-many-tries') {
+                        setCustomerAuthError(TOO_MANY_PIN_TRIES);
+                        return;
+                    }
+                    const accountObj = normalizeCustomerAccount({ ...result.customer, phoneKey, lastSyncedAtMs: Date.now() });
+                    writeCustomerQuickCache(phoneKey, { ...accountObj, pinHash });
+                    setCustRegisterForm({ name: '', phone: '', telegramContact: '', pin: '', note: '' });
+                    finishCustomerAuth(accountObj, `Account created! Welcome, ${name}.`);
+                } else if (isDbReady) {
+                    // Older Firestore rules: customers are still readable
                     // Run PIN hashing and single-round-trip parallel duplicate lookup concurrently
                     const [pinHash, existingDoc] = await Promise.all([
                         hashCustomerPin(phoneKey, pin),
@@ -17571,6 +17743,7 @@
         }, [custRegisterForm, activeShop, appName, isDbReady, lookupCustomerInFirestore, writeCustomerQuickCache, finishCustomerAuth]);
 
         const handleCustomerLogout = useCallback(() => {
+            SolarisCustomerSession.close();
             setCustomerAccount(null);
             setCart([]);
             setCheckoutForm(prev => ({
@@ -17621,6 +17794,7 @@
             const runVerify = (async () => {
                 try {
                     const freshMap = new Map();
+                    let isFromServer = true;
                     const docIdField = firebase?.firestore?.FieldPath?.documentId?.();
 
                     if (uniqueIds.length === 1) {
@@ -17648,6 +17822,7 @@
                             'Verify Cart Stock (Batched)'
                         );
                         querySnaps.forEach(qSnap => {
+                            if (qSnap?.metadata?.fromCache) isFromServer = false;
                             if (!qSnap || !Array.isArray(qSnap.docs)) return;
                             qSnap.docs.forEach(doc => {
                                 const projected = projectCustomerSafeProduct({ id: doc.id, ...doc.data() });
@@ -17702,7 +17877,9 @@
                     const nextCart = [];
                     let cartPriceChanged = false;
                     cart.forEach(item => {
-                        const liveProd = freshMap.get(item.productId) || productsById.get(item.productId);
+                        const freshProd = freshMap.get(item.productId);
+                        const isRemoved = isFromServer && (!freshProd || !freshProd.b2c || !freshProd.b2cPublished);
+                        const liveProd = isRemoved ? null : (freshProd || productsById.get(item.productId));
                         const avail = liveProd ? computeSellableQty(liveProd, activeShop.id, activeReservationMap) : 0;
                         const livePrice = liveProd ? getShopPrice(liveProd, activeShop.id) : item.unitPrice;
                         if (livePrice !== item.unitPrice) cartPriceChanged = true;
@@ -17805,421 +17982,146 @@
                 .catch(() => {});
         }, [customerAccount, cart.length, isDeliveryOutOfRange, validateCartInMemorySync, verifyCartStockBeforeCheckout, openCustomerAuth, showToast]);
 
+        // Keeps the order on this device too, so it shows at once and without internet
+        const applySavedOrder = useCallback((order) => {
+            try {
+                const saved = JSON.parse(localStorage.getItem('solaris_b2c_local_orders_v1') || '[]');
+                const others = (Array.isArray(saved) ? saved : []).filter(o => o?.id !== order.id);
+                localStorage.setItem('solaris_b2c_local_orders_v1', JSON.stringify([order, ...others].slice(0, 50)));
+            } catch (e) {}
+            setOrders(prev => [order, ...prev.filter(o => o?.id !== order.id)]);
+            setCompletedOrderTicket(prev => (prev?.id === order.id ? order : prev));
+        }, []);
+
+        // Paid orders that could not be sent yet: try again every 20 seconds and when the internet is back
+        useEffect(() => {
+            if (!isDbReady || !authUser) return;
+            let isActive = true;
+            const sendPending = async () => {
+                for (const pending of SolarisOrderService.readPending()) {
+                    const answer = await SolarisOrderService.submit(pending);
+                    if (!isActive) return;
+                    if (answer.ok) {
+                        applySavedOrder(answer.order);
+                        showToast(`Your order ${answer.order.orderNo} is saved.`, 'success');
+                    } else if (!SolarisOrderService.readPending().some(p => p.body.orderId === pending.body.orderId)) {
+                        applySavedOrder({ ...pending.waitingOrder, isWaitingToSend: false, orderNo: 'Not saved - contact the shop', paymentStatus: 'unpaid' });
+                        showToast(SolarisOrderService.messageFor(answer.reason), 'error');
+                    }
+                }
+            };
+            const firstTry = setTimeout(sendPending, 3000);
+            const timer = setInterval(sendPending, 20000);
+            window.addEventListener('online', sendPending);
+            return () => {
+                isActive = false;
+                clearTimeout(firstTry);
+                clearInterval(timer);
+                window.removeEventListener('online', sendPending);
+            };
+        }, [isDbReady, authUser?.uid, applySavedOrder, showToast]);
+
+        // What the open checkout wants to buy; the listener prices it before the QR is shown
+        SolarisOrderService.draft = {
+            customer: customerAccount,
+            shopId: activeShop?.id || '',
+            items: cart.map(item => ({ productId: item.productId, quantity: Math.max(1, parseInt(item.quantity, 10) || 1) })),
+            fulfilmentType: checkoutForm.fulfilmentType,
+            coords: customerCoords ? { lat: customerCoords.lat, lng: customerCoords.lng } : null
+        };
+        useEffect(() => {
+            SolarisOrderService.onProblem = (answer) => {
+                setShowCheckoutModal(false);
+                showToast(SolarisOrderService.messageFor(answer.reason), 'error');
+                if (['price_changed', 'cart_changed', 'out_of_range', 'shop_closed'].includes(answer.reason)) handleRetrySmartFetch();
+            };
+            return () => { SolarisOrderService.onProblem = null; };
+        }, [showToast, handleRetrySmartFetch]);
+
         const handlePaymentModalConfirm = useCallback(async (paymentData) => {
-            if (!activeShop) {
-                showToast('Please select an active store branch first.', 'error');
-                return { ok: false, error: 'No active branch selected.' };
+            const fail = (error) => {
+                showToast(error, 'error');
+                return { ok: false, error };
+            };
+            if (!activeShop) return fail('Please select an active store branch first.');
+            if (!Array.isArray(cart) || cart.length === 0) return fail('Your cart is empty.');
+            const isVerifiedPaid = Boolean(paymentData?.verifiedAba || paymentData?.autoVerified);
+            if (grandTotal > 0 && !isVerifiedPaid) {
+                return fail('KHQR payment auto-verification is not completed yet. Please scan and pay first.');
             }
-            if (!Array.isArray(cart) || cart.length === 0) {
-                showToast('Your cart is empty.', 'error');
-                return { ok: false, error: 'Cart is empty.' };
+            const fulfilmentType = paymentData?.fulfilmentType || checkoutForm.fulfilmentType || 'pickup';
+            if (fulfilmentType === 'delivery' && isDeliveryOutOfRange && !isVerifiedPaid) {
+                return fail('Delivery address is outside this branch service range (No Service). Please switch to Store Pickup.');
             }
 
-            const isVerifiedPaid = Boolean(paymentData?.verifiedAba || paymentData?.autoVerified);
-            const fulfilmentType = paymentData?.fulfilmentType || checkoutForm.fulfilmentType || 'pickup';
             const nowMs = Date.now();
-            const orderId = `b2c_${nowMs}_${Math.random().toString(36).slice(2, 6)}`;
-            const posSaleId = `b2c_sale_${orderId}`;
-            const rate = Math.max(100, Number(paymentData?.exchangeRate) || exchangeRate || 4000);
-            const previewInvoiceNo = String(
-                paymentData?.invoiceNo ||
-                window.SolarisInvoiceEngine?.peekNextInvoiceNumber?.(activeShop) ||
-                `B2C•${String(activeShop.name || 'Shop').trim() || 'Shop'}-000000001`
-            ).trim();
+            const trxId = String(paymentData?.verifiedAba?.trxId || '').trim();
+            const orderId = SolarisOrderService.orderIdFor(trxId);
+            const quote = SolarisOrderService.quote;
+            const body = {
+                orderId,
+                trxId,
+                quoteId: quote?.quoteId || '',
+                shopId: activeShop.id,
+                items: cart.map(item => ({ productId: item.productId, quantity: Math.max(1, parseInt(item.quantity, 10) || 1) })),
+                fulfilmentType,
+                coords: customerCoords ? { lat: customerCoords.lat, lng: customerCoords.lng } : null,
+                pickupMinutes: Number(paymentData?.pickupMinutes ?? checkoutForm.pickupMinutes) || 20,
+                expectedReadyAtMs: Number(paymentData?.expectedReadyAtMs) || 0,
+                deliveryZoneEta: String(paymentData?.deliveryZoneEta || ''),
+                deliveryAddress: fulfilmentType === 'delivery' ? String(paymentData?.deliveryAddress || checkoutForm.deliveryAddress || '').trim() : '',
+                notes: String(paymentData?.deliveryNote ?? checkoutForm.notes ?? '').trim()
+            };
+
+            // Shown only when the listener cannot be reached after payment; replaced by the saved order later
+            const buildWaitingOrder = () => {
+                const items = checkoutCart.map(item => ({
+                    productId: item.productId, name: item.name, code: item.code || '', unitPrice: item.price, price: item.price,
+                    quantity: item.quantity, lineTotal: item.price * item.quantity
+                }));
+                const offsetKhr = Math.max(0, Math.round(Number(paymentData?.khqrUniqueOffsetKhr) || 0));
+                const orderNo = 'Waiting to be sent';
+                return {
+                    id: orderId, orderNo, posReceiptNo: orderNo, isWaitingToSend: true,
+                    shopId: activeShop.id, shopName: activeShop.name || appName,
+                    customerAccountId: customerAccount?.id || null,
+                    customerName: customerAccount?.name || '', customerPhone: customerAccount?.phone || '',
+                    fulfilmentType, pickupMinutes: body.pickupMinutes, deliveryZoneEta: body.deliveryZoneEta,
+                    expectedReadyAtMs: body.expectedReadyAtMs || nowMs + 30 * 60 * 1000,
+                    deliveryAddress: body.deliveryAddress, notes: body.notes, items,
+                    subtotalKHR: cartSubtotal, deliveryFeeKHR: fulfilmentType === 'delivery' ? deliveryFee : 0,
+                    discountKHR: offsetKhr, khqrUniqueOffsetKHR: offsetKhr, totalKHR: Math.max(0, grandTotal - offsetKhr),
+                    exchangeRate, paymentMethod: 'KHQR', paymentStatus: 'paid', orderStatus: 'submitted', fulfilmentStatus: 'pending',
+                    posSyncStatus: 'pending', apvRef: String(paymentData?.apvRef || ''), verifiedAba: paymentData?.verifiedAba || null,
+                    verifiedTrxId: trxId, autoVerified: true, createdAtMs: nowMs, updatedAtMs: nowMs, paidAtMs: nowMs
+                };
+            };
 
             setSubmittingOrder(true);
             try {
-                // Phase 3C-1: Defense-in-depth gate — block out-of-range delivery submission
-                if (fulfilmentType === 'delivery' && isDeliveryOutOfRange && !isVerifiedPaid) {
-                    const msg = 'Delivery address is outside this branch service range (No Service). Please switch to Store Pickup.';
-                    showToast(msg, 'error');
-                    return { ok: false, error: msg };
-                }
+                const waitingOrder = buildWaitingOrder();
+                const answer = await SolarisOrderService.submit({ body, customer: customerAccount, waitingOrder });
+                const isWaiting = ['offline', 'unknown_payment', 'sign_in'].includes(answer.reason) && isVerifiedPaid;
+                if (!answer.ok && !isWaiting) return fail(SolarisOrderService.messageFor(answer.reason));
 
-                // Phase 1: Defense-in-depth gate — block unpaid B2C submission before any Firestore reads/writes
-                if (grandTotal > 0 && !isVerifiedPaid) {
-                    const msg = 'KHQR payment auto-verification is not completed yet. Please scan and pay first.';
-                    showToast(msg, 'error');
-                    return { ok: false, error: msg };
-                }
-
-                // Only run blocking pre-submit stock check for unpaid/manual orders (never delay verified KHQR)
-                if (!isVerifiedPaid) {
-                    const stockCheck = await verifyCartStockBeforeCheckout();
-                    if (!stockCheck.ok) {
-                        setShowCheckoutModal(false);
-                        return { ok: false, error: 'Live stock changed. Please review your cart.' };
-                    }
-                }
-
-                const orderItems = cart.map(item => {
-                    const prod = productsById.get(item.productId);
-                    const unitPrice = prod ? getShopPrice(prod, activeShop.id) : (Number(item.unitPrice ?? item.price) || 0);
-                    const qty = Math.max(1, parseInt(item.quantity, 10) || 1);
-                    return {
-                        productId: item.productId,
-                        name: item.name,
-                        code: item.code || prod?.code || '',
-                        imageUrl: item.imageUrl || prod?.imageUrl || '',
-                        unitPrice,
-                        price: unitPrice,
-                        quantity: qty,
-                        lineTotal: unitPrice * qty
-                    };
-                });
-
-                const subtotalKHR = orderItems.reduce((sum, line) => sum + line.lineTotal, 0);
-                const deliveryFeeKHR = fulfilmentType === 'delivery' ? deliveryFee : 0;
-                const khqrUniqueOffsetKHR = Math.max(0, Math.round(Number(paymentData?.khqrUniqueOffsetKhr) || 0));
-                const discountKHR = Math.max(0, Number(paymentData?.discount) || 0);
-                const voidCreditKHR = Math.max(0, Number(paymentData?.voidCreditApplied) || 0);
-                const totalKHR = Math.max(0, subtotalKHR + deliveryFeeKHR - discountKHR - voidCreditKHR);
-                if (totalKHR > 0 && !isVerifiedPaid) {
-                    const msg = 'KHQR payment auto-verification is required before submitting this order.';
-                    showToast(msg, 'error');
-                    return { ok: false, error: msg };
-                }
-                const rawMethod = String(paymentData?.method || 'KHQR');
-                const normalizedMethod = rawMethod.toUpperCase().includes('KHQR') && !paymentData?.isSplitPayment
-                    ? 'KHQR'
-                    : paymentData?.isSplitPayment
-                        ? 'Split (Cash + KHQR)'
-                        : 'PAY_AT_STORE';
-                const pickupMinutesVal = fulfilmentType === 'pickup'
-                    ? Math.max(15, Number(paymentData?.pickupMinutes ?? checkoutForm.pickupMinutes) || 20)
-                    : null;
-                const deliveryEtaVal = fulfilmentType === 'delivery'
-                    ? String(paymentData?.deliveryZoneEta || activeShopEval?.matchedZone?.etaMinutes || '25–40 mins').trim()
-                    : '';
-                const expectedReadyAtMs = Number(paymentData?.expectedReadyAtMs) > nowMs
-                    ? Number(paymentData.expectedReadyAtMs)
-                    : (nowMs + (fulfilmentType === 'pickup' ? (pickupMinutesVal * 60 * 1000) : (35 * 60 * 1000)));
-                const deliveryDistanceMeters = fulfilmentType === 'delivery'
-                    ? (deliveryFeeMeta?.distMeters ?? activeShopEval?.distanceMeters ?? activeDeliveryEval?.distanceMeters ?? null)
-                    : null;
-                const deliveryMaxRangeMeters = fulfilmentType === 'delivery'
-                    ? (Number(deliveryFeeMeta?.maxRangeMeters || activeDeliveryEval?.maxRangeMeters) || 0)
-                    : 0;
-                const deliveryPricingMethod = fulfilmentType === 'delivery'
-                    ? (activeDeliveryEval?.pricingMethod || (activeShopEval?.matchedZone ? 'LEGACY_ZONE' : 'TIER_BRACKET'))
-                    : null;
-                const deliveryChargeReason = fulfilmentType === 'delivery'
-                    ? (activeDeliveryEval?.reason || (activeShopEval?.matchedZone ? 'ZONE_MATCH' : 'DEFAULT_FEE'))
-                    : null;
-                const deliveryMatchedTierLabel = fulfilmentType === 'delivery'
-                    ? (activeDeliveryEval?.matchedTier?.label || deliveryFeeMeta?.badgeText || activeShopEval?.matchedZone?.name || '')
-                    : '';
-                const deliveryFeeBreakdown = fulfilmentType === 'delivery'
-                    ? (activeDeliveryEval?.feeBreakdown || null)
-                    : null;
-                const deliveryFreeByPromo = fulfilmentType === 'delivery' && Boolean(activeDeliveryEval?.isFreeByPromo);
-                const deliveryFreeByMinOrder = fulfilmentType === 'delivery' && Boolean(activeDeliveryEval?.isFreeByMinOrder);
-
-                const buildOrderDoc = (finalInvoiceNo, finalSeq = null) => ({
-                    id: orderId,
-                    orderNo: finalInvoiceNo,
-                    posSaleId,
-                    posReceiptNo: finalInvoiceNo,
-                    invoiceSeq: finalSeq,
-                    shopId: activeShop.id,
-                    shopName: activeShop.name || appName,
-                    customerAccountId: customerAccount?.id || null,
-                    customerName: customerAccount?.name || checkoutForm.customerName || 'Guest Customer',
-                    customerPhone: customerAccount?.phone || checkoutForm.customerPhone || '',
-                    fulfilmentType,
-                    pickupMinutes: pickupMinutesVal,
-                    deliveryZoneEta: deliveryEtaVal,
-                    expectedReadyAtMs,
-                    deliveryAddress: fulfilmentType === 'delivery' ? String(paymentData?.deliveryAddress || checkoutForm.deliveryAddress || '').trim() : '',
-                    notes: String(paymentData?.deliveryNote ?? checkoutForm.notes ?? '').trim(),
-                    items: orderItems,
-                    subtotalKHR,
-                    deliveryFeeKHR,
-                    deliveryDistanceMeters,
-                    deliveryMaxRangeMeters,
-                    deliveryPricingMethod,
-                    deliveryChargeReason,
-                    deliveryMatchedTierLabel,
-                    deliveryFeeBreakdown,
-                    deliveryFreeByPromo,
-                    deliveryFreeByMinOrder,
-                    discountKHR,
-                    khqrUniqueOffsetKHR,
-                    pointsRedeemed: Number(paymentData?.pointsRedeemed) || 0,
-                    voidCreditKHR,
-                    linkedVoidReceiptNo: paymentData?.linkedVoidCredit?.receiptNo || null,
-                    totalKHR,
-                    exchangeRate: rate,
-                    paymentMethod: normalizedMethod,
-                    isSplitPayment: Boolean(paymentData?.isSplitPayment),
-                    splitCashAmount: Number(paymentData?.splitCashAmount) || 0,
-                    splitKhqrAmount: Number(paymentData?.splitKhqrAmount) || 0,
-                    paymentStatus: isVerifiedPaid ? 'paid' : 'unpaid',
-                    orderStatus: 'submitted',
-                    fulfilmentStatus: 'pending',
-                    posSyncStatus: 'pending',
-                    stockDeductedAtPayment: false,
-                    stockRestocked: false,
-                    apvRef: String(paymentData?.apvRef || paymentData?.verifiedAba?.apv || '').trim(),
-                    verifiedAba: paymentData?.verifiedAba || null,
-                    verifiedTrxId: String(paymentData?.verifiedAba?.trxId || '').trim(),
-                    autoVerified: Boolean(paymentData?.autoVerified),
-                    createdAtMs: nowMs,
-                    updatedAtMs: nowMs,
-                    ...(isVerifiedPaid ? { paidAtMs: nowMs } : {})
-                });
-
-                const expiresAtMs = isVerifiedPaid ? null : (nowMs + 15 * 60 * 1000);
-                const applyLocalProductStockDelta = (itemsList, shopId, sign = -1) => {
-                    if (!shopId || !Array.isArray(itemsList) || itemsList.length === 0) return;
-                    const deltaByProd = new Map();
-                    itemsList.forEach(line => {
-                        const qty = Math.abs(Number(line.quantity) || 0);
-                        if (line.productId && qty > 0) {
-                            deltaByProd.set(line.productId, (deltaByProd.get(line.productId) || 0) + (sign * qty));
-                        }
-                    });
-                    if (deltaByProd.size === 0) return;
-                    setProducts(prev => {
-                        let changed = false;
-                        const next = prev.map(p => {
-                            if (!p || !deltaByProd.has(p.id)) return p;
-                            changed = true;
-                            const curStock = Number(p.stockByShop?.[shopId]) || 0;
-                            const nextStock = Math.max(0, curStock + deltaByProd.get(p.id));
-                            return {
-                                ...p,
-                                stockByShop: { ...(p.stockByShop || {}), [shopId]: nextStock },
-                                updatedAtMs: Date.now()
-                            };
-                        });
-                        if (changed) SolarisSWRCache.write({ products: next }, shopId);
-                        return changed ? next : prev;
-                    });
-                };
-
-                const persistLocalOrder = (docToSave) => {
-                    try {
-                        const existingLocal = JSON.parse(localStorage.getItem('solaris_b2c_local_orders_v1') || '[]');
-                        const nextLocal = [docToSave, ...(Array.isArray(existingLocal) ? existingLocal.filter(o => o?.id !== orderId) : [])].slice(0, 50);
-                        localStorage.setItem('solaris_b2c_local_orders_v1', JSON.stringify(nextLocal));
-                    } catch (e) {}
-                };
-
-                const commitOrderBatchToFirestore = async (docToCommit) => {
-                    const finalInvoiceNo = docToCommit.posReceiptNo || docToCommit.orderNo;
-                    const batch = b2cDb.batch();
-                    batch.set(b2cDb.collection('b2c_orders').doc(orderId), {
-                        ...docToCommit,
-                        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
-                        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-                    });
-                    orderItems.forEach((line, idx) => {
-                        const resId = `res_${orderId}_${idx}`;
-                        batch.set(b2cDb.collection('b2c_stock_reservations').doc(resId), {
-                            id: resId,
-                            orderId,
-                            orderNo: finalInvoiceNo,
-                            shopId: activeShop.id,
-                            productId: line.productId,
-                            quantity: line.quantity,
-                            state: 'active',
-                            paidHold: Boolean(isVerifiedPaid),
-                            stockDeducted: false,
-                            expiresAtMs,
-                            createdAtMs: nowMs
-                        });
-                    });
-                    batch.set(b2cDb.collection('b2c_payments').doc(`pay_${orderId}`), {
-                        id: `pay_${orderId}`,
-                        orderId,
-                        orderNo: finalInvoiceNo,
-                        receiptNo: finalInvoiceNo,
-                        shopId: activeShop.id,
-                        amountKHR: totalKHR,
-                        khqrUniqueOffsetKHR,
-                        method: normalizedMethod,
-                        status: isVerifiedPaid ? 'paid' : 'pending',
-                        apvRef: docToCommit.apvRef || null,
-                        trxId: docToCommit.verifiedTrxId || null,
-                        createdAtMs: nowMs,
-                        ...(isVerifiedPaid ? { paidAtMs: nowMs } : {})
-                    });
-                    if (isVerifiedPaid) {
-                        batch.set(b2cDb.collection('sales').doc(posSaleId), {
-                            id: posSaleId,
-                            receiptNo: finalInvoiceNo,
-                            origin: 'B2C_ONLINE',
-                            b2cOrderId: orderId,
-                            b2cOrderNo: finalInvoiceNo,
-                            shopId: activeShop.id,
-                            shopName: activeShop.name || appName,
-                            customerAccountId: customerAccount?.id || null,
-                            customerName: docToCommit.customerName,
-                            customerPhone: docToCommit.customerPhone,
-                            fulfilmentType,
-                            paymentMethod: normalizedMethod,
-                            paymentStatus: 'paid',
-                            apvRef: docToCommit.apvRef || null,
-                            verifiedTrxId: docToCommit.verifiedTrxId || null,
-                            items: orderItems,
-                            subtotal: subtotalKHR,
-                            deliveryFee: deliveryFeeKHR,
-                            deliveryDistanceMeters,
-                            deliveryMaxRangeMeters,
-                            deliveryPricingMethod,
-                            deliveryChargeReason,
-                            deliveryMatchedTierLabel,
-                            deliveryFeeBreakdown,
-                            deliveryFreeByPromo,
-                            deliveryFreeByMinOrder,
-                            discount: discountKHR,
-                            khqrUniqueOffsetKHR,
-                            total: totalKHR,
-                            exchangeRate: rate,
-                            status: 'paid',
-                            createdAt: firebase.firestore.FieldValue.serverTimestamp(),
-                            createdAtMs: nowMs,
-                            updatedAtMs: nowMs
-                        }, { merge: true });
-                    }
-                    await withTimeout(batch.commit(), 12000, 'Submit Order');
-                };
-
-                // Phase 1: Immediately deduct live branch stock so in-store POS cashiers cannot sell paid items
-                const deductPaidOrderStockInFirestore = async (docToCommit) => {
-                    if (!isDbReady || !isVerifiedPaid || !Array.isArray(orderItems) || orderItems.length === 0) return false;
-                    const finalInvoiceNo = docToCommit.posReceiptNo || docToCommit.orderNo;
-                    const deductNowMs = Date.now();
-                    const stockBatch = b2cDb.batch();
-                    orderItems.forEach((line, idx) => {
-                        const qty = Math.abs(Number(line.quantity) || 0);
-                        if (qty <= 0) return;
-                        stockBatch.update(b2cDb.collection('products').doc(line.productId), {
-                            [`stockByShop.${activeShop.id}`]: firebase.firestore.FieldValue.increment(-qty),
-                            updatedAtMs: deductNowMs
-                        });
-                        const movId = `mov_paid_${orderId}_${idx}`;
-                        stockBatch.set(b2cDb.collection('productMovement').doc(movId), {
-                            id: movId,
-                            productId: line.productId,
-                            productName: line.name,
-                            shopId: activeShop.id,
-                            type: 'b2c_paid_deduct',
-                            quantityChange: -qty,
-                            referenceId: posSaleId,
-                            orderNo: finalInvoiceNo,
-                            performedBy: docToCommit.customerName || 'B2C KHQR Auto-Verify',
-                            performedByUid: docToCommit.customerAccountId || null,
-                            timestamp: firebase.firestore.FieldValue.serverTimestamp(),
-                            createdAtMs: deductNowMs
-                        });
-                        const resId = `res_${orderId}_${idx}`;
-                        stockBatch.update(b2cDb.collection('b2c_stock_reservations').doc(resId), {
-                            state: 'deducted',
-                            paidHold: true,
-                            stockDeducted: true,
-                            deductedAtMs: deductNowMs,
-                            expiresAtMs: null
-                        });
-                    });
-                    stockBatch.update(b2cDb.collection('b2c_orders').doc(orderId), {
-                        stockDeductedAtPayment: true,
-                        stockDeductedAtMs: deductNowMs,
-                        stockDeductionSource: 'payment_auto',
-                        updatedAtMs: deductNowMs
-                    });
-                    await withTimeout(stockBatch.commit(), 10000, 'Immediate Paid Stock Deduction');
-                    setOrders(prev => prev.map(o => (o?.id === orderId ? { ...o, stockDeductedAtPayment: true, stockDeductedAtMs: deductNowMs } : o)));
-                    setReservations(prev => prev.map(r => (r.orderId === orderId ? { ...r, state: 'deducted', paidHold: true, stockDeducted: true, expiresAtMs: null } : r)));
-                    return true;
-                };
-
-                // 0ms Instant Completion for Auto-Verified KHQR Payments (Zero awaiting before UI transition)
-                if (isVerifiedPaid) {
-                    const instantOrderDoc = buildOrderDoc(previewInvoiceNo, null);
-                    applyLocalProductStockDelta(orderItems, activeShop.id, -1);
-                    persistLocalOrder(instantOrderDoc);
-                    setOrders(prev => [instantOrderDoc, ...prev.filter(o => o?.id !== orderId)]);
-                    setCart([]);
-                    setCheckoutForm(prev => ({ ...prev, notes: '' }));
-                    setShowCheckoutModal(false);
-                    setCompletedOrderTicket(instantOrderDoc);
-                    showToast(`Payment Verified! Invoice ${previewInvoiceNo} completed & stock reserved.`, 'success');
-
-                    if (isDbReady) {
-                        // Background atomic invoice_counters/{shopId} allocation + Firestore batch commit + immediate stock deduction
-                        (async () => {
-                            let finalDoc = instantOrderDoc;
-                            try {
-                                if (window.SolarisInvoiceEngine?.allocateNextInvoiceNumber) {
-                                    const allocated = await window.SolarisInvoiceEngine.allocateNextInvoiceNumber(activeShop);
-                                    if (allocated?.receiptNo) {
-                                        finalDoc = buildOrderDoc(allocated.receiptNo, allocated.seq || null);
-                                        if (allocated.receiptNo !== previewInvoiceNo) {
-                                            persistLocalOrder(finalDoc);
-                                            setOrders(prev => prev.map(o => (o?.id === orderId ? { ...o, orderNo: finalDoc.orderNo, posReceiptNo: finalDoc.posReceiptNo, invoiceSeq: finalDoc.invoiceSeq } : o)));
-                                            setCompletedOrderTicket(prev => (prev && prev.id === orderId ? { ...prev, orderNo: finalDoc.orderNo, posReceiptNo: finalDoc.posReceiptNo, invoiceSeq: finalDoc.invoiceSeq } : prev));
-                                        }
-                                    }
-                                }
-                            } catch (allocErr) {
-                                console.warn('[Solaris B2C] Background invoice allocation fallback:', allocErr?.message || allocErr);
-                            }
-
-                            for (let attempt = 1; attempt <= 3; attempt++) {
-                                try {
-                                    await commitOrderBatchToFirestore(finalDoc);
-                                    try {
-                                        await deductPaidOrderStockInFirestore(finalDoc);
-                                    } catch (deductErr) {
-                                        // If Firestore rules restrict customer writes to /products, roll back optimistic delta and rely on non-expiring paidHold reservation + POS auto-deduct
-                                        applyLocalProductStockDelta(orderItems, activeShop.id, +1);
-                                        console.warn('[Solaris B2C] Direct stock deduction deferred to POS Back Office:', deductErr?.message || deductErr);
-                                    }
-                                    return;
-                                } catch (bgErr) {
-                                    if (attempt < 3) {
-                                        await new Promise(r => setTimeout(r, attempt * 1500));
-                                    } else {
-                                        console.warn('[Solaris B2C] Background order sync warning:', bgErr?.message || bgErr);
-                                        showToast(`Order ${finalDoc.orderNo} saved locally — retrying cloud sync.`, 'info');
-                                    }
-                                }
-                            }
-                        })();
-                    }
-                    return { ok: true, order: instantOrderDoc };
-                }
-
-                // Unpaid / Manual Order Path
-                const allocatedInvoice = window.SolarisInvoiceEngine?.allocateNextInvoiceNumber
-                    ? await window.SolarisInvoiceEngine.allocateNextInvoiceNumber(activeShop)
-                    : null;
-                const finalInvoiceNo = String(allocatedInvoice?.receiptNo || previewInvoiceNo).trim();
-                const orderDoc = buildOrderDoc(finalInvoiceNo, allocatedInvoice?.seq || null);
-
-                if (isDbReady) {
-                    await commitOrderBatchToFirestore(orderDoc);
-                } else {
-                    persistLocalOrder(orderDoc);
-                    setOrders(prev => [orderDoc, ...prev]);
-                }
-
+                const order = answer.ok ? answer.order : waitingOrder;
+                applySavedOrder(order);
                 setCart([]);
                 setCheckoutForm(prev => ({ ...prev, notes: '' }));
                 setShowCheckoutModal(false);
-                setCompletedOrderTicket(orderDoc);
-                showToast(`Order ${orderDoc.orderNo} submitted!`, 'success');
-                return { ok: true, order: orderDoc };
-            } catch (err) {
-                const msg = formatFirestoreErr(err, 'Failed to submit order.');
-                showToast(msg, 'error');
-                return { ok: false, error: msg };
+                setCompletedOrderTicket(order);
+                if (!answer.ok) {
+                    showToast('Payment received. Your order is kept on this phone and will be sent when the connection is back. Please keep this page open.', 'info');
+                } else if (order.paymentStatus === 'paid') {
+                    showToast(`Payment Verified! Invoice ${order.orderNo} is saved.`, 'success');
+                } else {
+                    showToast('The amount received is different from the order total. The shop will check it and contact you.', 'info');
+                }
+                return { ok: true, order };
             } finally {
                 setSubmittingOrder(false);
             }
-        }, [activeShop, activeShopEval, activeDeliveryEval, appName, cart, checkoutForm, customerAccount, deliveryFee, deliveryFeeMeta, exchangeRate, grandTotal, isDbReady, isDeliveryOutOfRange, productsById, verifyCartStockBeforeCheckout, showToast]);
+        }, [activeShop, appName, applySavedOrder, cart, cartSubtotal, checkoutCart, checkoutForm, customerAccount, customerCoords, deliveryFee, exchangeRate, grandTotal, isDeliveryOutOfRange, showToast]);
 
         const handleCancelOrRejectOrder = useCallback(async (order, reasonText = '', isStaffReject = false) => {
             if (!order) return;
@@ -18292,7 +18194,8 @@
                             if (!line.productId || qty <= 0) return;
                             batch.update(b2cDb.collection('products').doc(line.productId), {
                                 [`stockByShop.${order.shopId}`]: firebase.firestore.FieldValue.increment(qty),
-                                updatedAtMs: nowMs
+                                updatedAtMs: nowMs,
+                                updatedAt: firebase.firestore.FieldValue.serverTimestamp()
                             });
                             const movId = `mov_restock_${order.id}_${idx}`;
                             batch.set(b2cDb.collection('productMovement').doc(movId), {
@@ -18500,7 +18403,8 @@
                             if (qty <= 0) return;
                             batch.update(b2cDb.collection('products').doc(line.productId), {
                                 [`stockByShop.${order.shopId}`]: firebase.firestore.FieldValue.increment(-qty),
-                                updatedAtMs: nowMs
+                                updatedAtMs: nowMs,
+                                updatedAt: firebase.firestore.FieldValue.serverTimestamp()
                             });
                             const movId = `mov_${order.id}_${idx}`;
                             batch.set(b2cDb.collection('productMovement').doc(movId), {
@@ -18690,7 +18594,8 @@
                             if (!line.productId || qty <= 0) return;
                             batch.update(b2cDb.collection('products').doc(line.productId), {
                                 [`stockByShop.${order.shopId}`]: firebase.firestore.FieldValue.increment(-qty),
-                                updatedAtMs: nowMs
+                                updatedAtMs: nowMs,
+                                updatedAt: firebase.firestore.FieldValue.serverTimestamp()
                             });
                             const movId = `mov_paid_${order.id}_${idx}`;
                             batch.set(b2cDb.collection('productMovement').doc(movId), {
@@ -21046,6 +20951,7 @@
                     customerAccount={customerAccount}
                     isDbReady={isDbReady}
                     onOpenCustomerAuth={() => { setQuickViewProduct(null); openCustomerAuth('login'); }}
+                    onReviewerKnown={rememberReviewerId}
                     onReviewSaved={handleProductReviewSaved}
                     showToast={showToast}
                     onClose={() => setQuickViewProduct(null)}
