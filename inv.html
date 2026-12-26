@@ -11,7 +11,7 @@
      ============================================================================ -->
 <html lang="en">
     <head>
-    <meta name="solaris-build" content="Inventory - Phase 10 - 27 Dec 2026">
+    <meta name="solaris-build" content="Inventory - Phase 11 - 27 Dec 2026">
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
         <title>Purchase Order System</title>
@@ -1996,6 +1996,11 @@
     // the POS Terminal appears in Sale Report immediately, even if Firestore is
     // throttled or missing composite indexes.
     // ============================================================================
+    const newestFirst = (list, getTimestamp) => list
+        .map(item => [safeToDate(getTimestamp(item))?.getTime() || 0, item])
+        .sort((a, b) => b[0] - a[0])
+        .map(pair => pair[1]);
+
     window.SolarisLocalSalesStore = {
         SALES_KEY: 'solaris_local_sales_ledger_v1',
         CLEARED_KEY: 'solaris_local_cleared_carts_v1',
@@ -2127,10 +2132,7 @@
                     const prev = map.get(s.id) || {};
                     map.set(s.id, { ...prev, ...s, timestamp: isoStr, createdAt: isoStr });
                 });
-                const merged = Array.from(map.values()).sort((a, b) => {
-                    return (safeToDate(b.timestamp || b.createdAt) || 0) - (safeToDate(a.timestamp || a.createdAt) || 0);
-                });
-                this._salesCache = merged.slice(0, 600);
+                this._salesCache = newestFirst(Array.from(map.values()), s => s.timestamp || s.createdAt).slice(0, 600);
                 this._salesByShiftCache = null;
                 this._schedulePersistSales();
             } catch (e) {}
@@ -2527,6 +2529,9 @@
                 window.SolarisInvoiceEngine._unsubs.clear();
             }
             SalesStore.forgetMemory();
+            ReportCache.forget();
+            bankFeedByRange.clear();
+            dashboardFeedByRange.clear();
             fullHistoryCache.clear();
             await auth.signOut();
         } catch (err) {
@@ -8755,6 +8760,101 @@
         return todayKey;
     };
 
+    // ============================================================================
+    // DATE FILTERS shared by the reports and lists
+    // ============================================================================
+    // A date box that reports only complete dates. While a year is typed the browser already sends 0002, 0020, 0202:
+    // those must not reach the report, or the other date moves too and 2,000 years are searched.
+    const DateInput = ({ value, onChange, ...props }) => {
+        const [draft, setDraft] = useState(value);
+        const latest = useRef(null);
+        const timer = useRef(null);
+        const lastKeyAt = useRef(0);
+        latest.current = { value, onChange };
+        useEffect(() => { setDraft(value); }, [value]);
+        useEffect(() => () => clearTimeout(timer.current), []);
+
+        const commit = (next) => {
+            clearTimeout(timer.current);
+            if (/^20\d\d-\d\d-\d\d$/.test(next) && next !== latest.current.value) latest.current.onChange(next);
+        };
+        return (
+            <input
+                {...props}
+                type="date"
+                value={draft}
+                onKeyDown={(e) => { lastKeyAt.current = Date.now(); if (e.key === 'Enter') commit(draft); }}
+                onChange={(e) => {
+                    const next = e.target.value;
+                    setDraft(next);
+                    clearTimeout(timer.current);
+                    // A click in the calendar is final. Typing "1", "15" is not: wait until the typing stops
+                    if (Date.now() - lastKeyAt.current > 1000) commit(next);
+                    else timer.current = setTimeout(() => commit(next), 900);
+                }}
+                onBlur={() => { commit(draft); if (!/^20/.test(draft)) setDraft(latest.current.value); }}
+            />
+        );
+    };
+
+    const LIST_DATE_PRESETS = {
+        all: 'All Dates', today: 'Today', yesterday: 'Yesterday', thisWeek: 'This Week', lastWeek: 'Last Week',
+        thisMonth: 'This Month', lastMonth: 'Last Month', custom: 'Custom Dates'
+    };
+
+    // filter = { preset, startDate, endDate }. Returns { startDate, endDate, start, end }, or null for all dates
+    const getListDateRange = (filter) => {
+        if (filter.preset === 'all') return null;
+        if (filter.preset === 'custom') return normalizeLocalDateRange(filter.startDate, filter.endDate);
+        const range = computeSmartDateRange(filter.preset);
+        if (filter.preset === 'thisMonth') { // whole month: orders and transfers can be dated a few days ahead
+            const now = new Date();
+            range.endDate = getLocalDateString(new Date(now.getFullYear(), now.getMonth() + 1, 0));
+        }
+        return normalizeLocalDateRange(range.startDate, range.endDate);
+    };
+
+    const ListDateFilter = ({ filter, onChange, className }) => {
+        const pick = (preset) => {
+            const range = getListDateRange(filter) || computeSmartDateRange('thisMonth');
+            onChange(preset === 'custom' ? { preset, startDate: range.startDate, endDate: range.endDate } : { preset });
+        };
+        return (
+            <React.Fragment>
+                <select aria-label="Date filter" value={filter.preset} onChange={(e) => pick(e.target.value)} className={className}>
+                    {Object.entries(LIST_DATE_PRESETS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                </select>
+                {filter.preset === 'custom' && (
+                    <React.Fragment>
+                        <DateInput
+                            aria-label="Start date"
+                            value={filter.startDate}
+                            onChange={(next) => onChange({ ...filter, startDate: next, endDate: next > filter.endDate ? next : filter.endDate })}
+                            className={className}
+                            style={{ colorScheme: 'dark' }}
+                        />
+                        <DateInput
+                            aria-label="End date"
+                            value={filter.endDate}
+                            onChange={(next) => onChange({ ...filter, endDate: next, startDate: next < filter.startDate ? next : filter.startDate })}
+                            className={className}
+                            style={{ colorScheme: 'dark' }}
+                        />
+                    </React.Fragment>
+                )}
+            </React.Fragment>
+        );
+    };
+
+    // Open work from earlier months must not be forgotten because the list starts at this month
+    const OlderOpenNotice = ({ count, onShowAll }) => (count === 0 ? null : (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2 mb-4">
+            <span>{count} older {count === 1 ? 'record is' : 'records are'} still open, from before this month.</span>
+            <button type="button" onClick={onShowAll} className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold">Show all dates</button>
+        </div>
+    ));
+    const firstOfThisMonth = () => { const now = new Date(); return new Date(now.getFullYear(), now.getMonth(), 1); };
+
     // Generates a unique, non-duplicate product code.
     const generateUniqueProductCode = async () => {
         const generateCode = () => `DF_${Math.floor(10000 + Math.random() * 90000)}`;
@@ -11419,7 +11519,7 @@
                 const range = IDBKeyRange.bound(wanted[0], wanted[wanted.length - 1]);
                 const saved = await this._tx('readonly', days => days.getAll(range));
                 const wantedSet = new Set(wanted);
-                saved.result.filter(rec => wantedSet.has(rec.id)).forEach(rec => this.days.set(rec.id, {
+                saved.result.filter(rec => wantedSet.has(rec.id) && !this.days.has(rec.id)).forEach(rec => this.days.set(rec.id, {
                     ...rec,
                     sales: rec.sales.filter(s => !this.deletedSaleIds.has(s.id)).map(reviveTimestamps),
                     orders: rec.orders.map(reviveTimestamps)
@@ -11435,8 +11535,10 @@
                 if (meta.result?.uid !== this.uid || meta.result.savedAt <= this.savedAt) return;
                 this.changesSince = this.changesSince ? Math.min(this.changesSince, meta.result.changesSince) : meta.result.changesSince;
                 this.savedAt = meta.result.savedAt;
-                this.days.clear();
+                const shown = this.days;
+                this.days = new Map();
                 await this._loadDays(ids);
+                shown.forEach((rec, id) => { if (!this.days.has(id)) this.days.set(id, rec); }); // not saved by the other tab
             } catch (e) {}
         },
         forgetMemory() {
@@ -11449,8 +11551,27 @@
         },
 
         // --- Reading ---
+        // Puts saved days on screen at once, also while an earlier request still waits for the internet
+        async showSaved(startDate, endDate) {
+            await this.hydrate();
+            const before = this.days.size;
+            await this._loadDays(this.dayIds(startDate, endDate));
+            if (this.days.size !== before) this.notify();
+        },
+        // Reads this month and last month from the device into memory, a week at a time so the screen stays smooth
+        async warmUp() {
+            const now = new Date();
+            const ids = this.dayIds(getLocalDateString(new Date(now.getFullYear(), now.getMonth() - 1, 1)), getLocalDateString(now)).reverse();
+            await this.hydrate();
+            for (let i = 0; i < ids.length; i += 7) {
+                await this._loadDays(ids.slice(i, i + 7));
+                await pause(60);
+            }
+            this.notify();
+        },
         dayIds(startDate, endDate) {
             const ids = [];
+            if (startDate < '2020-01-01') startDate = '2020-01-01'; // before the first possible sale
             const last = endDate < getLocalDateString() ? endDate : getLocalDateString();
             const cursor = parseLocalDateInput(startDate, false);
             for (let id = getLocalDateString(cursor); id <= last; id = getLocalDateString(cursor)) {
@@ -11495,6 +11616,11 @@
         },
         // This device just edited a receipt: show it now, the live listener confirms it
         patchSale(sale) {
+            const rec = this.days.get(this._dayOfSale(sale));
+            if (rec) {
+                this.days.set(rec.id, { ...rec, sales: rec.sales.map(s => (s.id === sale.id ? sale : s)) });
+                this.notify();
+            }
             this._queue = this._queue.then(() => this._merge([sale], [])).then(days => {
                 if (days.length > 0) { this._save(days); this.notify(); }
             }).catch(() => {});
@@ -11515,29 +11641,70 @@
         },
 
         // --- Cloud ---
-        // 'server' matters: an offline cache answer would look like a day without sales
-        async _get(query) {
+        // Asks Google with one plain web request. The Firebase library first stores every document in its own offline
+        // database, which takes seconds for a month of sales. It is still used when the plain request is refused.
+        async _get([collection, conditions]) {
             if (window.SolarisQuotaGuard?.isTripped) throw new Error('cloud-paused');
-            let timer;
-            const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), 25000); });
+            let docs = null;
             try {
-                const snap = await Promise.race([query.get({ source: 'server' }), timeout]);
-                this._reads += snap.docs.length;
-                return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+                docs = await this._getFast(collection, conditions);
+            } catch (e) {
+                console.info(`Fast reading of ${collection} not possible, using the normal way:`, e?.message);
+            }
+            if (!docs) {
+                // 'server' matters: an offline cache answer would look like a day without sales
+                const snap = await withDeadline(this._query([collection, conditions]).get({ source: 'server' }), 25000);
+                docs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+            }
+            this._reads += docs.length;
+            return docs;
+        },
+        async _getFast(collection, conditions) {
+            const OPS = { '>': 'GREATER_THAN', '>=': 'GREATER_THAN_OR_EQUAL', '<=': 'LESS_THAN_OR_EQUAL' };
+            const toValue = (v) => (v instanceof Date ? { timestampValue: v.toISOString() } : { integerValue: String(v) });
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 20000);
+            try {
+                const res = await fetch(
+                    `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/(default)/documents:runQuery`,
+                    {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await auth.currentUser.getIdToken()}` },
+                        signal: ctrl.signal,
+                        body: JSON.stringify({
+                            structuredQuery: {
+                                from: [{ collectionId: collection }],
+                                where: {
+                                    compositeFilter: {
+                                        op: 'AND',
+                                        filters: conditions.map(([fieldPath, op, v]) => ({ fieldFilter: { field: { fieldPath }, op: OPS[op], value: toValue(v) } }))
+                                    }
+                                }
+                            }
+                        })
+                    }
+                );
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                return (await res.json()).filter(row => row.document).map(({ document: d }) => ({
+                    id: d.name.split('/').pop(),
+                    ...SolarisLogin.fromRestFields(d.fields)
+                }));
             } finally {
                 clearTimeout(timer);
             }
         },
+        _query([collection, conditions]) {
+            return conditions.reduce((query, [field, op, value]) => query.where(field, op, value), db.collection(collection));
+        },
         // Every way a saved receipt or order can change
         _changeQueries(sinceMs) {
             const since = new Date(sinceMs);
-            const sales = db.collection('sales');
             return {
-                edited: sales.where('updatedAt', '>', since),
-                voided: sales.where('voidedAt', '>', since),
-                partVoided: sales.where('lastVoidedAt', '>', since),
-                exchanged: sales.where('voidCreditRedeemedAt', '>', since),
-                orders: db.collection('b2c_orders').where('updatedAtMs', '>', sinceMs)
+                edited: ['sales', [['updatedAt', '>', since]]],
+                voided: ['sales', [['voidedAt', '>', since]]],
+                partVoided: ['sales', [['lastVoidedAt', '>', since]]],
+                exchanged: ['sales', [['voidCreditRedeemedAt', '>', since]]],
+                orders: ['b2c_orders', [['updatedAtMs', '>', sinceMs]]]
             };
         },
         async _syncChanges() {
@@ -11557,8 +11724,8 @@
         async _syncSegment({ from, to, replaceDays, touchDays }) {
             const startedAt = Date.now();
             const [sales, orders] = await Promise.all([
-                this._get(db.collection('sales').where('timestamp', '>=', new Date(from)).where('timestamp', '<=', new Date(to))),
-                this._get(db.collection('b2c_orders').where('createdAtMs', '>=', from).where('createdAtMs', '<=', to))
+                this._get(['sales', [['timestamp', '>=', new Date(from)], ['timestamp', '<=', new Date(to)]]]),
+                this._get(['b2c_orders', [['createdAtMs', '>=', from], ['createdAtMs', '<=', to]]])
             ]);
             const inCloud = new Set(sales.map(s => s.id));
             replaceDays.forEach(id => {
@@ -11635,14 +11802,23 @@
                 this.notify(); // saved days are on screen before the cloud answers
                 const uid = this.uid;
                 this._reads = 0;
-                await this._syncChanges();
+                // A failed check for changed receipts must not stop the days that are not on this device yet
+                let changesError = null;
+                const changes = this._syncChanges().catch(e => { changesError = e; });
                 const { download, verify } = this._plan(startDate, endDate, force);
                 while (download.length > 0 || verify.length > 0) {
                     if (this._reads >= this.READ_LIMIT) return { isTruncated: true };
                     if (!isStillNeeded() || this.uid !== uid) return { isTruncated: false };
-                    if (download.length > 0) await Promise.all(download.splice(0, 2).map(segment => this._syncSegment(segment)));
-                    else download.push(...await this._verify(verify.shift()));
+                    if (download.length > 0) {
+                        await Promise.all(download.splice(0, 5).map(segment => this._syncSegment(segment)));
+                    } else {
+                        await changes;
+                        if (changesError) break;
+                        download.push(...await this._verify(verify.shift()));
+                    }
                 }
+                await changes;
+                if (changesError) throw changesError;
                 return { isTruncated: false };
             };
             const result = this._queue.then(run);
@@ -11666,10 +11842,10 @@
             const live = this._live = { sinceMs, ok: new Map(), unsubs: [] };
             const queries = {
                 ...this._changeQueries(sinceMs),
-                added: db.collection('sales').where('timestamp', '>', new Date(sinceMs))
+                added: ['sales', [['timestamp', '>', new Date(sinceMs)]]]
             };
-            Object.entries(queries).forEach(([name, query]) => {
-                live.unsubs.push(query.onSnapshot({ includeMetadataChanges: true }, (snap) => {
+            Object.entries(queries).forEach(([name, spec]) => {
+                live.unsubs.push(this._query(spec).onSnapshot({ includeMetadataChanges: true }, (snap) => {
                     live.ok.set(name, !snap.metadata?.fromCache);
                     const collection = name === 'orders' ? 'b2c_orders' : 'sales';
                     const docs = [];
@@ -11739,22 +11915,182 @@
         }
     });
 
+    // ============================================================================
+    // REPORT CACHE: shifts, cleared carts and loss reports already seen on this device. They are shown at once;
+    // the live listener of the open report then confirms them and removes what was deleted elsewhere.
+    // ============================================================================
+    const ReportCache = {
+        DB_NAME: 'SolarisReportCache_v1',
+        KEEP_MS: 100 * 86400000,
+        docs: new Map(),        // collection -> Map(id -> document)
+        checkedDays: new Map(), // collection -> Set of days the cloud has answered for
+        uid: '',
+        listeners: new Set(),
+        _ready: null,
+        _timers: new Map(),
+
+        subscribe(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); },
+        notify() { this.listeners.forEach(fn => fn()); },
+        _of(collection) {
+            if (!this.docs.has(collection)) {
+                this.docs.set(collection, new Map());
+                this.checkedDays.set(collection, new Set());
+            }
+            return { docs: this.docs.get(collection), days: this.checkedDays.get(collection) };
+        },
+        async _store(mode, work) {
+            const idb = await new Promise((resolve, reject) => {
+                const req = indexedDB.open(this.DB_NAME, 1);
+                req.onupgradeneeded = () => req.result.createObjectStore('reports', { keyPath: 'id' });
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error);
+            });
+            try {
+                return await new Promise((resolve, reject) => {
+                    const tx = idb.transaction('reports', mode);
+                    const result = work(tx.objectStore('reports'));
+                    tx.oncomplete = () => resolve(result?.result);
+                    tx.onerror = tx.onabort = () => reject(tx.error);
+                });
+            } finally {
+                idb.close();
+            }
+        },
+        // Saved data belongs to one login: another user on the same device starts empty
+        hydrate() {
+            const uid = auth.currentUser?.uid || '';
+            if (this._ready && this.uid === uid) return this._ready;
+            this.forget();
+            this.uid = uid;
+            this._ready = (async () => {
+                try {
+                    const saved = await this._store('readonly', store => store.getAll());
+                    if (this.uid !== uid) return;
+                    saved.filter(rec => rec.uid === uid).forEach(rec => {
+                        const { docs, days } = this._of(rec.id);
+                        rec.docs.forEach(d => { if (!docs.has(d.id)) docs.set(d.id, reviveTimestamps(d)); });
+                        rec.days.forEach(day => days.add(day));
+                    });
+                } catch (e) {
+                    console.warn('Saved reports could not be read:', e?.name || e?.message);
+                }
+                this.notify();
+            })();
+            return this._ready;
+        },
+        _saveSoon(collection, field) {
+            clearTimeout(this._timers.get(collection));
+            this._timers.set(collection, setTimeout(() => {
+                const { docs, days } = this._of(collection);
+                const oldest = Date.now() - this.KEEP_MS;
+                this._store('readwrite', store => store.put({
+                    id: collection,
+                    uid: this.uid,
+                    docs: Array.from(docs.values()).filter(d => (safeToDate(d[field])?.getTime() || 0) >= oldest),
+                    days: Array.from(days).filter(day => parseLocalDateInput(day, false).getTime() >= oldest)
+                })).catch(e => console.warn('Reports are not saved on this device:', e?.name || e?.message));
+            }, 1500));
+        },
+        read(collection, field, startDate, endDate) {
+            const { docs, days } = this._of(collection);
+            const start = parseLocalDateInput(startDate, false).getTime();
+            const end = parseLocalDateInput(endDate, true).getTime();
+            return {
+                docs: Array.from(docs.values()).filter(d => {
+                    const ms = safeToDate(d[field])?.getTime() || 0;
+                    return ms >= start && ms <= end;
+                }),
+                isKnown: SalesStore.dayIds(startDate, endDate).every(day => days.has(day))
+            };
+        },
+        // isComplete: the cloud's full answer for these dates, so anything else saved in them is gone
+        put(collection, field, startDate, endDate, incoming, isComplete) {
+            const { docs, days } = this._of(collection);
+            if (isComplete) {
+                this.read(collection, field, startDate, endDate).docs.forEach(d => docs.delete(d.id));
+                SalesStore.dayIds(startDate, endDate).forEach(day => days.add(day));
+            }
+            incoming.forEach(d => docs.set(d.id, d));
+            this._saveSoon(collection, field);
+            this.notify();
+        },
+        patch(collection, field, id, changes) {
+            const { docs } = this._of(collection);
+            if (!docs.has(id)) return;
+            if (changes) docs.set(id, { ...docs.get(id), ...changes });
+            else docs.delete(id);
+            this._saveSoon(collection, field);
+            this.notify();
+        },
+        forget() {
+            this._timers.forEach(timer => clearTimeout(timer));
+            this._timers.clear();
+            this.docs.clear();
+            this.checkedDays.clear();
+            this.uid = '';
+            this._ready = null;
+        }
+    };
+
+    // Documents of a date range: saved copy first, then live. `newestOnly` limits very long periods.
+    const useReportDocs = (collection, field, startDate, endDate, { isEnabled = true, newestOnly = 0 } = {}) => {
+        const [version, setVersion] = useState(0);
+        const rangeKey = `${startDate}__${endDate}`;
+        const [answeredRange, setAnsweredRange] = useState('');
+
+        useEffect(() => {
+            if (!isEnabled) return;
+            const stop = ReportCache.subscribe(() => setVersion(v => v + 1));
+            ReportCache.hydrate();
+            return stop;
+        }, [isEnabled]);
+        useEffect(() => {
+            if (!isEnabled) return;
+            setAnsweredRange('');
+            let query = db.collection(collection)
+                .where(field, '>=', parseLocalDateInput(startDate, false))
+                .where(field, '<=', parseLocalDateInput(endDate, true));
+            if (newestOnly) query = query.orderBy(field, 'desc').limit(newestOnly);
+            return query.onSnapshot({ includeMetadataChanges: true }, (snap) => {
+                const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                const isAnswer = !snap.metadata.fromCache;
+                const isCut = newestOnly > 0 && docs.length === newestOnly;
+                ReportCache.put(collection, field, startDate, endDate, docs, isAnswer && !isCut);
+                if (isAnswer) setAnsweredRange(rangeKey);
+            }, (err) => {
+                console.warn(`${collection}: showing the copy saved on this device:`, err?.code || err?.message);
+                setAnsweredRange(`${rangeKey}__failed`);
+            });
+        }, [isEnabled, collection, field, startDate, endDate, newestOnly]);
+
+        const saved = useMemo(() => ReportCache.read(collection, field, startDate, endDate), [collection, field, startDate, endDate, version]);
+        return {
+            docs: saved.docs,
+            isConfirmed: answeredRange === rangeKey,
+            isLoading: isEnabled && saved.docs.length === 0 && !saved.isKnown && !answeredRange.startsWith(rangeKey)
+        };
+    };
+
     // Raw sales and orders of a date range, saved copy first, then live
     const useSalesRange = (startDate, endDate, isEnabled = true) => {
         const [, setVersion] = useState(0);
         const [request, setRequest] = useState({ id: 0, force: false });
-        const [status, setStatus] = useState({ isSyncing: isEnabled, hasError: false, isTruncated: false });
+        const rangeKey = `${startDate}__${endDate}`;
+        const [lastStatus, setStatus] = useState({ isSyncing: false, hasError: false, isTruncated: false, rangeKey: '' });
+        // Until the new dates are asked for, the status of the old dates says nothing about them
+        const status = lastStatus.rangeKey === rangeKey ? lastStatus : { isSyncing: isEnabled, hasError: false, isTruncated: false };
 
         useEffect(() => (isEnabled ? SalesStore.subscribe(() => setVersion(SalesStore.version)) : undefined), [isEnabled]);
         useEffect(() => {
             if (!isEnabled) return;
             let active = true;
-            setStatus({ isSyncing: true, hasError: false, isTruncated: false });
+            setStatus({ isSyncing: true, hasError: false, isTruncated: false, rangeKey });
+            SalesStore.showSaved(startDate, endDate).catch(() => {});
             SalesStore.sync(startDate, endDate, { force: request.force, isStillNeeded: () => active })
-                .then(result => { if (active) setStatus({ isSyncing: false, hasError: false, isTruncated: result.isTruncated }); })
+                .then(result => { if (active) setStatus({ isSyncing: false, hasError: false, isTruncated: result.isTruncated, rangeKey }); })
                 .catch(err => {
                     console.warn('Sales could not be updated:', err?.code || err?.message);
-                    if (active) setStatus({ isSyncing: false, hasError: true, isTruncated: false });
+                    if (active) setStatus({ isSyncing: false, hasError: true, isTruncated: false, rangeKey });
                 });
             return () => { active = false; };
         }, [startDate, endDate, isEnabled, request]);
@@ -12225,8 +12561,8 @@
                         </div>
                         {preset === 'custom' && (
                             <React.Fragment>
-                                <input type="date" aria-label="Start date" value={startDate} max={endDate} onChange={e => { if (e.target.value) setStartDate(e.target.value); }} className={inputCls} style={{ colorScheme: 'dark' }} />
-                                <input type="date" aria-label="End date" value={endDate} min={startDate} onChange={e => { if (e.target.value) setEndDate(e.target.value); }} className={inputCls} style={{ colorScheme: 'dark' }} />
+                                <DateInput aria-label="Start date" value={startDate} max={endDate} onChange={setStartDate} className={inputCls} style={{ colorScheme: 'dark' }} />
+                                <DateInput aria-label="End date" value={endDate} min={startDate} onChange={setEndDate} className={inputCls} style={{ colorScheme: 'dark' }} />
                             </React.Fragment>
                         )}
                     </div>
@@ -15711,7 +16047,7 @@
         const [viewPO, setViewPO] = useState(null);
 
         const [shopFilter, setShopFilter] = useState('');
-        const [dateFilter, setDateFilter] = useState('all'); // 'all' | 'today' | 'yesterday' | 'thisWeek' | 'lastWeek' | 'thisMonth' | 'lastMonth' | 'monthYear' | 'custom'
+        const [dateFilter, setDateFilter] = useState(status === 'draft' ? 'all' : 'thisMonth'); // 'all' | 'today' | 'yesterday' | 'thisWeek' | 'lastWeek' | 'thisMonth' | 'lastMonth' | 'monthYear' | 'custom'
         const [monthFilter, setMonthFilter] = useState(() => String(new Date().getMonth()));
         const [yearFilter, setYearFilter] = useState(() => String(new Date().getFullYear()));
         const [customStartDate, setCustomStartDate] = useState(() => getLocalDateString());
@@ -15809,7 +16145,7 @@
                 }
                 if (startDate && endDate) {
                     filtered = filtered.filter(p => {
-                        const poDate = safeToDate(p.requestDate);
+                        const poDate = safeToDate(p.requestDate || p.createdAt || p.updatedAt); // same as the Dashboard
                         return poDate && poDate >= startDate && poDate <= endDate;
                     });
                 }
@@ -15824,6 +16160,14 @@
                 .sort((a, b) => b.sortMs - a.sortMs)
                 .map(entry => entry.po);
         }, [pos, status, shopFilter, dateFilter, monthFilter, yearFilter, customStartDate, customEndDate, userProfile, debouncedSearch, localTodayKey]);
+
+        const olderOpenCount = useMemo(() => {
+            if (dateFilter !== 'thisMonth' || !['submitted', 'auditing', 'pending-approval'].includes(status)) return 0;
+            const isMine = (p) => userProfile?.role === 'Admin' || (userProfile?.assignedShops || []).includes(p.shopId);
+            const monthStart = firstOfThisMonth();
+            return (pos || []).filter(p => p?.status === status && isMine(p) && (!shopFilter || p.shopId === shopFilter) &&
+                safeToDate(p.requestDate || p.createdAt || p.updatedAt) < monthStart).length;
+        }, [pos, status, dateFilter, shopFilter, userProfile, localTodayKey]);
 
         const totalPages = Math.max(1, Math.ceil(filteredPOs.length / itemsPerPage));
 
@@ -16018,12 +16362,9 @@
                                 <div className="grid grid-cols-2 gap-2.5 mt-2.5 pt-2.5 border-t border-slate-700/70 animate-fade-in-up">
                                     <div>
                                         <label className="block text-[11px] font-semibold text-slate-400 mb-1">Start Date</label>
-                                        <input
-                                            type="date"
+                                        <DateInput
                                             value={customStartDate}
-                                            onChange={e => {
-                                                const nextStart = e.target.value;
-                                                if (!nextStart) return;
+                                            onChange={(nextStart) => {
                                                 setCustomStartDate(nextStart);
                                                 if (customEndDate && nextStart > customEndDate) {
                                                     setCustomEndDate(nextStart);
@@ -16035,12 +16376,9 @@
                                     </div>
                                     <div>
                                         <label className="block text-[11px] font-semibold text-slate-400 mb-1">End Date</label>
-                                        <input
-                                            type="date"
+                                        <DateInput
                                             value={customEndDate}
-                                            onChange={e => {
-                                                const nextEnd = e.target.value;
-                                                if (!nextEnd) return;
+                                            onChange={(nextEnd) => {
                                                 setCustomEndDate(nextEnd);
                                                 if (customStartDate && nextEnd < customStartDate) {
                                                     setCustomStartDate(nextEnd);
@@ -16056,6 +16394,7 @@
                     </div>
                 </Card>
 
+                <OlderOpenNotice count={olderOpenCount} onShowAll={() => setDateFilter('all')} />
                 <TableCard title={`${baseTitle} (${filteredPOs.length})`}>
                     {loading ? <p className="text-center p-4 text-slate-400">Loading...</p> : filteredPOs.length === 0 ? <p className="text-center p-4 text-slate-400">No purchase orders found.</p> : (
                         <>
@@ -17680,7 +18019,7 @@
 
     // --- Transfer Report Table Component ---
     // Phase IT-2: Memoized with O(1) shopMap lookups instead of repeated shops.find() scans
-    const TransferReport = memo(({ title, transfers = [], loading, onEdit, onViewReq, onDelete, showFilters = false, filters = {}, onFilterChange = {} }) => {
+    const TransferReport = memo(({ title, transfers = [], loading, onEdit, onViewReq, onDelete, showFilters = false, filters = {}, onFilterChange = {}, olderOpenCount = 0 }) => {
         const { shops } = useData();
         const shopMap = useMemo(() => new Map((shops || []).map(s => [s.id, s])), [shops]);
 
@@ -17712,19 +18051,16 @@
                                 <option value="">To: All Shops</option>
                                 {(shops || []).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
                             </select>
-                            <select
-                                value={filters.dateFilter || 'all'}
-                                onChange={(e) => onFilterChange.setDateFilter?.(e.target.value)}
+                            <ListDateFilter
+                                filter={filters.dateFilter}
+                                onChange={onFilterChange.setDateFilter}
                                 className="bg-slate-700 text-white px-3 py-2 rounded-xl border border-slate-600 text-xs sm:text-sm outline-none"
-                            >
-                                <option value="all">All Dates</option>
-                                <option value="today">Today</option>
-                                <option value="thisMonth">This Month</option>
-                            </select>
+                            />
                         </div>
                     </Card>
                 )}
 
+                <OlderOpenNotice count={olderOpenCount} onShowAll={() => onFilterChange.setDateFilter({ preset: 'all' })} />
                 <TableCard title={`${title} (${transfers.length})`}>
                     {loading ? <div className="flex justify-center p-6"><div className="loader"></div></div> : transfers.length === 0 ? (
                         <p className="text-center p-6 text-slate-400">No transfers found.</p>
@@ -17774,27 +18110,21 @@
     // --- Loss & Breakage Log Page ---
     const LossBreakagePage = ({ userProfile, setPage }) => {
         const { shops } = useData();
-        const [reports, setReports] = useState([]);
-        const [loading, setLoading] = useState(true);
+        useLocalTodayKey(); // moves "This Month" on at midnight
+        const NEWEST_ONLY = 500;
+        const [dateFilter, setDateFilter] = useState({ preset: 'thisMonth' });
+        const range = getListDateRange(dateFilter) || computeSmartDateRange('all');
+        const { docs, isLoading: loading } = useReportDocs('lossReports', 'reportDate', range.startDate, range.endDate, { newestOnly: NEWEST_ONLY });
+        const reports = useMemo(() => {
+            const assigned = userProfile?.assignedShops || [];
+            return newestFirst(
+                docs.filter(r => userProfile?.role === 'Admin' || assigned.includes(r.shopId)),
+                r => r.createdAt || r.reportDate
+            );
+        }, [docs, userProfile]);
         const [deleteTarget, setDeleteTarget] = useState(null);
         const [isDeleting, setIsDeleting] = useState(false);
         const [modalInfo, setModalInfo] = useState({ show: false, title: '', message: '', isError: false });
-
-        useEffect(() => {
-            const unsub = db.collection('lossReports').orderBy('createdAt', 'desc').limit(100).onSnapshot({ includeMetadataChanges: true }, snap => {
-                let list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-                if (userProfile?.role !== 'Admin') {
-                    const assigned = userProfile?.assignedShops || [];
-                    list = list.filter(r => assigned.includes(r.shopId));
-                }
-                setReports(list);
-                setLoading(false);
-            }, err => {
-                console.warn("Loss reports sync paused:", err?.code || err?.message);
-                setLoading(false);
-            });
-            return () => unsub();
-        }, [userProfile]);
 
         const handleDeleteLoss = async () => {
             if (!deleteTarget || isDeleting) return;
@@ -17936,9 +18266,19 @@
                     onConfirm={handleDeleteLoss}
                     onCancel={() => setDeleteTarget(null)}
                 />
+                <Card className="p-3 sm:p-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
+                        <ListDateFilter
+                            filter={dateFilter}
+                            onChange={setDateFilter}
+                            className="w-full bg-slate-700 text-white px-3 py-2 rounded-xl border border-slate-600 text-xs sm:text-sm outline-none"
+                        />
+                    </div>
+                    {docs.length >= NEWEST_ONLY && <p className="text-xs text-amber-300 mt-2">Only the newest {NEWEST_ONLY} reports of this period are shown.</p>}
+                </Card>
                 <TableCard title={`Loss & Breakage Reports (${reports.length})`}>
                     {loading ? <div className="flex justify-center p-6"><div className="loader"></div></div> : reports.length === 0 ? (
-                        <p className="text-center p-6 text-slate-400">No loss or breakage reports recorded.</p>
+                        <p className="text-center p-6 text-slate-400">No loss or breakage reports in this period.</p>
                     ) : (
                         <table className="min-w-full divide-y divide-slate-700 whitespace-nowrap">
                             <thead className="bg-slate-900/50">
@@ -18067,7 +18407,13 @@
 
         const [fromShopFilter, setFromShopFilter] = useState('');
         const [toShopFilter, setToShopFilter] = useState('');
-        const [dateFilter, setDateFilter] = useState('all');
+        const localTodayKey = useLocalTodayKey();
+        const [transferDates, setTransferDates] = useState({
+            drafts: { preset: 'all' },
+            'active-transfer': { preset: 'thisMonth' },
+            'transfer-report': { preset: 'thisMonth' }
+        });
+        const transferDateFilter = transferDates[activeTab] || transferDates.drafts;
         const [searchTerm, setSearchTerm] = useState('');
 
         useEffect(() => {
@@ -18114,18 +18460,11 @@
                 const q = searchTerm.toLowerCase().trim();
                 filtered = filtered.filter(t => (t.transferNo || '').toLowerCase().includes(q));
             }
-            if (dateFilter === 'today') {
-                const start = new Date(); start.setHours(0, 0, 0, 0);
+            const range = getListDateRange(transferDateFilter);
+            if (range) {
                 filtered = filtered.filter(t => {
-                    const d = safeToDate(t.transferDate || t.createdAt);
-                    return d && d >= start;
-                });
-            } else if (dateFilter === 'thisMonth') {
-                const now = new Date();
-                const start = new Date(now.getFullYear(), now.getMonth(), 1);
-                filtered = filtered.filter(t => {
-                    const d = safeToDate(t.transferDate || t.createdAt);
-                    return d && d >= start;
+                    const d = safeToDate(t.transferDate || t.createdAt || t.updatedAt);
+                    return d && d >= range.start && d <= range.end;
                 });
             }
             return filtered
@@ -18135,21 +18474,29 @@
                 })
                 .sort((a, b) => b.sortMs - a.sortMs)
                 .map(entry => entry.transfer);
-        }, [activeTab, allTransfers, userProfile, fromShopFilter, toShopFilter, dateFilter, searchTerm]);
+        }, [activeTab, allTransfers, userProfile, fromShopFilter, toShopFilter, transferDateFilter, searchTerm, localTodayKey]);
+        const olderActiveTransfers = useMemo(() => {
+            if (activeTab !== 'active-transfer' || transferDateFilter.preset !== 'thisMonth') return 0;
+            const assigned = userProfile?.assignedShops || [];
+            const monthStart = firstOfThisMonth();
+            return allActiveTransfers.filter(t => (userProfile?.role === 'Admin' || assigned.includes(t.fromShopId) || assigned.includes(t.toShopId)) &&
+                (!fromShopFilter || t.fromShopId === fromShopFilter) && (!toShopFilter || t.toShopId === toShopFilter) &&
+                safeToDate(t.transferDate || t.createdAt || t.updatedAt) < monthStart).length;
+        }, [activeTab, allActiveTransfers, transferDateFilter, userProfile, fromShopFilter, toShopFilter, localTodayKey]);
 
         const transferFilters = useMemo(() => ({
             fromShop: fromShopFilter,
             toShop: toShopFilter,
-            dateFilter: dateFilter,
+            dateFilter: transferDateFilter,
             searchTerm: searchTerm
-        }), [fromShopFilter, toShopFilter, dateFilter, searchTerm]);
+        }), [fromShopFilter, toShopFilter, transferDateFilter, searchTerm]);
 
         const transferFilterHandlers = useMemo(() => ({
             setFromShop: setFromShopFilter,
             setToShop: setToShopFilter,
-            setDateFilter: setDateFilter,
+            setDateFilter: (filter) => setTransferDates(prev => ({ ...prev, [activeTab]: filter })),
             setSearchTerm: setSearchTerm
-        }), []);
+        }), [activeTab]);
 
         // Keep viewReqTransfer synced with real-time updates from Firestore
         const liveViewReqTransfer = useMemo(() => {
@@ -18317,7 +18664,7 @@
 
                 {/* Internal Transfer Views */}
                 {activeTab === 'drafts' && <TransferReport title="Draft Transfers" transfers={displayedTransfers} loading={transfersLoading} onEdit={handleEditTransfer} onViewReq={setViewReqTransfer} onDelete={openDeleteTransferModal} showFilters={true} filters={transferFilters} onFilterChange={transferFilterHandlers} />}
-                {activeTab === 'active-transfer' && <TransferReport title="Active Transfers" transfers={displayedTransfers} loading={transfersLoading} onEdit={handleEditTransfer} onViewReq={setViewReqTransfer} onDelete={openDeleteTransferModal} showFilters={true} filters={transferFilters} onFilterChange={transferFilterHandlers} />}
+                {activeTab === 'active-transfer' && <TransferReport title="Active Transfers" olderOpenCount={olderActiveTransfers} transfers={displayedTransfers} loading={transfersLoading} onEdit={handleEditTransfer} onViewReq={setViewReqTransfer} onDelete={openDeleteTransferModal} showFilters={true} filters={transferFilters} onFilterChange={transferFilterHandlers} />}
                 {activeTab === 'transfer-report' && <TransferReport title="Internal Transfer Log" transfers={displayedTransfers} loading={transfersLoading} onEdit={handleEditTransfer} onViewReq={setViewReqTransfer} onDelete={userProfile?.role === 'Admin' ? openDeleteTransferModal : null} showFilters={true} filters={transferFilters} onFilterChange={transferFilterHandlers} />}
                 {activeTab === 'internal-transfer' && <InternalTransfer transferDataToEdit={transferDataToEdit} userProfile={userProfile} setActiveTab={handleTabChange} onEdit={handleEditTransfer} onViewReq={setViewReqTransfer} activeTransfers={allActiveTransfers} />}
                 
@@ -18778,12 +19125,9 @@
                             <div className="grid grid-cols-2 gap-2.5 pt-2.5 border-t border-slate-700/70 animate-fade-in-up">
                                 <div>
                                     <label className="block text-[11px] font-semibold text-slate-400 mb-1">Start Date</label>
-                                    <input
-                                        type="date"
+                                    <DateInput
                                         value={startDate}
-                                        onChange={(e) => {
-                                            const nextStart = e.target.value;
-                                            if (!nextStart) return;
+                                        onChange={(nextStart) => {
                                             setStartDate(nextStart);
                                             if (endDate && nextStart > endDate) setEndDate(nextStart);
                                             setDateRangePreset('custom');
@@ -18794,12 +19138,9 @@
                                 </div>
                                 <div>
                                     <label className="block text-[11px] font-semibold text-slate-400 mb-1">End Date</label>
-                                    <input
-                                        type="date"
+                                    <DateInput
                                         value={endDate}
-                                        onChange={(e) => {
-                                            const nextEnd = e.target.value;
-                                            if (!nextEnd) return;
+                                        onChange={(nextEnd) => {
                                             setEndDate(nextEnd);
                                             if (startDate && nextEnd < startDate) setStartDate(nextEnd);
                                             setDateRangePreset('custom');
@@ -19265,12 +19606,9 @@
                             <div className="grid grid-cols-2 gap-2.5 mt-2.5 pt-2.5 border-t border-slate-700/70 animate-fade-in-up">
                                 <div>
                                     <label className="block text-[11px] font-semibold text-slate-400 mb-1">Start Date</label>
-                                    <input
-                                        type="date"
+                                    <DateInput
                                         value={startDate}
-                                        onChange={e => {
-                                            const nextStart = e.target.value;
-                                            if (!nextStart) return;
+                                        onChange={(nextStart) => {
                                             setStartDate(nextStart);
                                             if (endDate && nextStart > endDate) setEndDate(nextStart);
                                             setDateRangePreset('custom');
@@ -19281,12 +19619,9 @@
                                 </div>
                                 <div>
                                     <label className="block text-[11px] font-semibold text-slate-400 mb-1">End Date</label>
-                                    <input
-                                        type="date"
+                                    <DateInput
                                         value={endDate}
-                                        onChange={e => {
-                                            const nextEnd = e.target.value;
-                                            if (!nextEnd) return;
+                                        onChange={(nextEnd) => {
                                             setEndDate(nextEnd);
                                             if (startDate && nextEnd < startDate) setStartDate(nextEnd);
                                             setDateRangePreset('custom');
@@ -21255,36 +21590,25 @@
         // Aggregate Data (Excludes delivery fees from Product Gross Profit)
         const chartData = useMemo(() => {
             const dailyStats = {};
-            
-            // Sort sales by date ascending
-            const validSales = salesData.filter(s => s.status !== 'void').sort((a,b) => {
-                const da = safeToDate(a.timestamp || a.createdAt) || 0;
-                const db = safeToDate(b.timestamp || b.createdAt) || 0;
-                return da - db;
-            });
-
-            if (validSales.length === 0) return null;
-
-            validSales.forEach(sale => {
-                const dt = safeToDate(sale.timestamp || sale.createdAt);
+            salesData.forEach(sale => {
+                const dt = sale.status === 'void' ? null : safeToDate(sale.timestamp || sale.createdAt);
                 if (!dt) return;
-                const dateKey = dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }); // DD MMM
-                if (!dailyStats[dateKey]) {
-                    dailyStats[dateKey] = { profit: 0, revenue: 0 };
-                }
-                const fin = typeof computeSaleFinancials === 'function' ? computeSaleFinancials(sale) : null;
-                const deliveryFee = Math.max(0, Number(sale.deliveryFee) || 0);
-                const productNetRev = fin ? fin.productNetRevenueVal : Math.max(0, (Number(sale.grandTotal) || 0) - deliveryFee);
-                const profitVal = fin ? fin.profitVal : (productNetRev - (Number(sale.totalCost) || 0));
-
-                dailyStats[dateKey].revenue += (Number(sale.grandTotal) || 0);
-                dailyStats[dateKey].profit += profitVal;
+                const day = getLocalDateString(dt);
+                if (!dailyStats[day]) dailyStats[day] = { profit: 0, revenue: 0 };
+                const fin = computeSaleFinancials(sale);
+                dailyStats[day].revenue += (Number(sale.grandTotal) || 0);
+                dailyStats[day].profit += fin.profitVal;
             });
+            const days = Object.keys(dailyStats).sort();
+            if (days.length === 0) return null;
 
+            // Making a month name is slow, so it is done once per day and not once per sale
+            const hasManyYears = days[0].slice(0, 4) !== days[days.length - 1].slice(0, 4);
+            const labelFormat = new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', ...(hasManyYears ? { year: '2-digit' } : {}) });
             return {
-                labels: Object.keys(dailyStats),
-                profit: Object.values(dailyStats).map(d => Math.ceil(Number((d.profit || 0).toFixed(6)))),
-                revenue: Object.values(dailyStats).map(d => d.revenue)
+                labels: days.map(day => labelFormat.format(parseLocalDateInput(day, false))),
+                profit: days.map(day => Math.ceil(Number((dailyStats[day].profit || 0).toFixed(6)))),
+                revenue: days.map(day => dailyStats[day].revenue)
             };
         }, [salesData, computeSaleFinancials]);
 
@@ -21388,6 +21712,9 @@
         );
     });
 
+    // Bank feed per date range. Kept while the app is open, so leaving the page does not lose it
+    const bankFeedByRange = new Map();
+
     // --- NEW: Sale Report Page ---
     const SaleReportPage = ({ userProfile, pageData = null }) => {
         const { shops, products } = useData();
@@ -21395,22 +21722,15 @@
         const isAdmin = userProfile?.role === 'Admin';
         const canEditSales = isAdmin || userProfile?.role === 'Shop Manager' || userProfile?.role === 'Shop Supervisor' || userProfile?.role === 'Staff' || userProfile?.role === 'Cashier';
         const [activeTab, setActiveTab] = useState('summary');
-        const [rawCloudSales, setRawCloudSales] = useState([]);
         const [localSalesVersion, setLocalSalesVersion] = useState(0);
-        const [loading, setLoading] = useState(false);
-        const [rawCloudB2cOrders, setRawCloudB2cOrders] = useState([]);
         
-        // --- NEW: Lifted Shift State for Export (Decoupled + Date-Range RAM Cache) ---
-        const [rawCloudShifts, setRawCloudShifts] = useState([]);
         const [shiftOverrideVersion, setShiftOverrideVersion] = useState(0);
-        const [shiftsLoading, setShiftsLoading] = useState(false);
-        const shiftsRangeCacheRef = useRef(new Map());
 
         // --- NEW: Bank State (TG Feed) State ---
         const [bankStateData, setBankStateData] = useState([]);
         const [bankStateLoading, setBankStateLoading] = useState(false);
         const [bankStateBackgroundSyncing, setBankStateBackgroundSyncing] = useState(false);
-        const bankStateRangeCacheRef = useRef(new Map());
+        const bankStateRangeCacheRef = useRef(bankFeedByRange);
         const bankStateRequestSeqRef = useRef(0);
         const [bankStateCurrentPage, setBankStateCurrentPage] = useState(1);
         const [bankStateSearchTerm, setBankStateSearchTerm] = useState('');
@@ -21431,10 +21751,7 @@
         const [isDeletingSale, setIsDeletingSale] = useState(false);
 
         // --- NEW: Cleared Carts Log State (Decoupled + Date-Range RAM Cache) ---
-        const [rawCloudClearedCarts, setRawCloudClearedCarts] = useState([]);
         const [clearedCartsVersion, setClearedCartsVersion] = useState(0);
-        const [clearedCartsLoading, setClearedCartsLoading] = useState(false);
-        const clearedRangeCacheRef = useRef(new Map());
         const [expandedClearedCartId, setExpandedClearedCartId] = useState(null);
         const [clearedCartsStatusFilter, setClearedCartsStatusFilter] = useState('ALL'); // 'ALL' | 'delete_item' | 'clear_cart' | 'delete_recall'
 
@@ -21503,6 +21820,7 @@
         }, [dateRangePreset, monthFilter, yearFilter]);
 
         // Sync Dashboard Drill-Down Context (Active Tab, Shop, Date Range, Biz Type & TG Verification Status)
+        // Only when the report is opened from the Dashboard: a change of the user profile must not undo the chosen dates
         useEffect(() => {
             if (!pageData) return;
             if (pageData.activeTab) setActiveTab(pageData.activeTab);
@@ -21519,7 +21837,7 @@
             if (pageData.bankStateStatusFilter) setBankStateStatusFilter(pageData.bankStateStatusFilter);
             if (pageData.detailStatusFilter) setDetailStatusFilter(pageData.detailStatusFilter);
             if (pageData.detailPaymentFilter) setDetailPaymentFilter(pageData.detailPaymentFilter);
-        }, [pageData, userProfile]);
+        }, [pageData]);
 
         // --- FIXED: Real-Time + Local-Resilient Sales Data Loader for Sale Report ---
         // Combines:
@@ -21564,9 +21882,7 @@
                 return true;
             });
 
-            return filtered.sort((a, b) => {
-                return (safeToDate(b.timestamp || b.createdAt) || 0) - (safeToDate(a.timestamp || a.createdAt) || 0);
-            });
+            return newestFirst(filtered, s => s.timestamp || s.createdAt);
         }, [selectedShopId, userProfile]);
 
         const needsSalesData = activeTab !== 'shifts' && activeTab !== 'cash-drop' && activeTab !== 'cleared-carts';
@@ -21580,10 +21896,9 @@
         useEffect(() => {
             if (!needsSalesData) return;
             if (!salesRange.isSyncing && salesRange.sales.length > 0) window.SolarisLocalSalesStore?.recordSalesBatch(salesRange.sales);
-            setRawCloudSales(salesRange.sales);
-            setRawCloudB2cOrders(salesRange.orders);
-            setLoading(salesRange.isFirstLoad);
-        }, [needsSalesData, salesRange.sales, salesRange.orders, salesRange.isSyncing, salesRange.isFirstLoad]);
+        }, [needsSalesData, salesRange.sales, salesRange.isSyncing]);
+        const { sales: rawCloudSales, orders: rawCloudB2cOrders } = salesRange;
+        const loading = needsSalesData && salesRange.isFirstLoad;
 
         // Sales made in POS in this browser
         useEffect(() => window.SolarisLocalSalesStore?.subscribe(() => setLocalSalesVersion(v => v + 1)), []);
@@ -21697,76 +22012,34 @@
         }, [selectedShopId, userProfile]);
 
         const needsShiftsData = activeTab === 'shifts' || activeTab === 'cash-drop';
-        const [shiftsServerRange, setShiftsServerRange] = useState('');
+        const { docs: rawCloudShifts, isConfirmed: areShiftsConfirmed, isLoading: isFirstShiftLoad } =
+            useReportDocs('shifts', 'startTime', startDate, endDate, { isEnabled: needsShiftsData });
 
-        // Phase 2: Decoupled Shifts Firestore Listener (survives Shifts <-> Cash Drop & Shop filter switches) + Date-Range RAM Cache
+        // The Shift Close form and the shift edit screen read this short list
         useEffect(() => {
-            if (!needsShiftsData) return;
-
-            const start = parseLocalDateInput(startDate, false);
-            const end = parseLocalDateInput(endDate, true);
-            const rangeKey = `${startDate}__${endDate}`;
-
-            const cachedShifts = shiftsRangeCacheRef.current.get(rangeKey);
-            if (cachedShifts) {
-                setRawCloudShifts(cachedShifts);
-                setShiftsLoading(false);
-            } else {
-                setRawCloudShifts([]);
-                const initialLocalShifts = applyLocalShiftOverrides([], start, end);
-                if (initialLocalShifts.length === 0) {
-                    setShiftsLoading(true);
-                }
-            }
-
-            const query = db.collection('shifts')
-                .where('startTime', '>=', start)
-                .where('startTime', '<=', end);
-
-            const unsubscribe = query.onSnapshot({ includeMetadataChanges: true }, snapshot => {
-                const rawDocs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-                if (shiftsRangeCacheRef.current.size >= 12 && !shiftsRangeCacheRef.current.has(rangeKey)) {
-                    shiftsRangeCacheRef.current.delete(shiftsRangeCacheRef.current.keys().next().value);
-                }
-                shiftsRangeCacheRef.current.set(rangeKey, rawDocs);
-                if (rawDocs.length > 0) {
-                    try {
-                        const existingCache = JSON.parse(localStorage.getItem('solaris_shifts_report_cache_v1') || '[]');
-                        const cacheMap = new Map();
-                        if (Array.isArray(existingCache)) {
-                            existingCache.forEach(s => { if (s && s.id) cacheMap.set(s.id, s); });
-                        }
-                        rawDocs.forEach(s => {
-                            if (s && s.id) {
-                                cacheMap.set(s.id, {
-                                    ...(cacheMap.get(s.id) || {}),
-                                    ...s,
-                                    startTime: safeToDate(s.startTime)?.toISOString() || s.startTime,
-                                    endTime: safeToDate(s.endTime)?.toISOString() || s.endTime
-                                });
-                            }
-                        });
-                        localStorage.setItem('solaris_shifts_report_cache_v1', JSON.stringify(Array.from(cacheMap.values()).slice(0, 200)));
-                    } catch (e) {}
-                }
-                setRawCloudShifts(rawDocs);
-                if (!snapshot.metadata.fromCache) setShiftsServerRange(rangeKey);
-                setShiftsLoading(false);
-            }, err => {
-                console.warn("Shifts report sync fallback (using local cache):", err?.code || err?.message);
-                setRawCloudShifts(shiftsRangeCacheRef.current.get(rangeKey) || []);
-                setShiftsLoading(false);
-            });
-            return () => unsubscribe();
-        }, [needsShiftsData, startDate, endDate]);
+            if (!areShiftsConfirmed || rawCloudShifts.length === 0) return;
+            try {
+                const existingCache = JSON.parse(localStorage.getItem('solaris_shifts_report_cache_v1') || '[]');
+                const cacheMap = new Map((Array.isArray(existingCache) ? existingCache : []).filter(s => s?.id).map(s => [s.id, s]));
+                rawCloudShifts.forEach(s => cacheMap.set(s.id, {
+                    ...(cacheMap.get(s.id) || {}),
+                    ...s,
+                    startTime: safeToDate(s.startTime)?.toISOString() || s.startTime,
+                    endTime: safeToDate(s.endTime)?.toISOString() || s.endTime
+                }));
+                localStorage.setItem('solaris_shifts_report_cache_v1', JSON.stringify(Array.from(cacheMap.values()).slice(0, 200)));
+            } catch (e) {}
+        }, [areShiftsConfirmed, rawCloudShifts]);
 
         // 0ms Shop-Filtered & Override-Merged Shifts View
         const shiftsData = useMemo(() => {
             if (!needsShiftsData) return [];
             const start = parseLocalDateInput(startDate, false);
             const end = parseLocalDateInput(endDate, true);
-            return applyLocalShiftOverrides(rawCloudShifts, start, end, shiftsServerRange === `${startDate}__${endDate}`);
-        }, [needsShiftsData, shiftsServerRange, rawCloudShifts, shiftOverrideVersion, startDate, endDate, applyLocalShiftOverrides]);
+            return applyLocalShiftOverrides(rawCloudShifts, start, end, areShiftsConfirmed);
+        }, [needsShiftsData, areShiftsConfirmed, rawCloudShifts, shiftOverrideVersion, startDate, endDate, applyLocalShiftOverrides]);
+
+        const shiftsLoading = isFirstShiftLoad && shiftsData.length === 0;
 
         // --- FIXED: Bank State (TG Feed) Strict Shop Filter & Dynamic Mode (Configured Strictly in Settings → KHQR & ABA PayWay Configuration) ---
         const [hasFetchedBankStateOnce, setHasFetchedBankStateOnce] = useState(false);
@@ -22429,6 +22702,21 @@
             };
         }, [activeTab, effectiveBankStateFeedMode, isBypassFirebaseDbActive, startDate, endDate, refreshBankStateMultiSource, ensureSecretChatIdsLoaded]);
 
+        // ON-DEMAND MODE: the first fetch is a button. After that the table follows the date filter
+        const onDemandRef = useRef(null);
+        onDemandRef.current = { hasFetched: hasFetchedBankStateOnce, refresh: refreshBankStateMultiSource };
+        useEffect(() => {
+            if (activeTab !== 'bank-state' || effectiveBankStateFeedMode === 'live') return;
+            const saved = bankStateRangeCacheRef.current.get(`${startDate}__${endDate}`);
+            bankStateRequestSeqRef.current += 1; // an answer for the earlier dates is no longer wanted
+            setBankStateData(saved || []);
+            setBankStateLoading(false);
+            setBankStateBackgroundSyncing(false);
+            if (saved) setHasFetchedBankStateOnce(true);
+            // Days in the past do not change, so they are not asked for again
+            if (onDemandRef.current.hasFetched && (!saved || endDate >= getLocalDateString())) onDemandRef.current.refresh(true, !saved);
+        }, [activeTab, effectiveBankStateFeedMode, startDate, endDate]);
+
         const handlePurgeUnconfiguredChatIdsFromDb = async () => {
             if (!isAdmin) return;
             setBankStateLoading(true);
@@ -22493,54 +22781,10 @@
         useEffect(() => {
             if (!needsClearedCartsData) return;
 
-            const start = parseLocalDateInput(startDate, false);
-            const end = parseLocalDateInput(endDate, true);
-            const rangeKey = `${startDate}__${endDate}`;
-
-            const cachedCleared = clearedRangeCacheRef.current.get(rangeKey);
-            if (cachedCleared) {
-                setRawCloudClearedCarts(cachedCleared);
-                setClearedCartsLoading(false);
-            } else {
-                setRawCloudClearedCarts([]);
-                const hasLocalCleared = window.SolarisLocalSalesStore &&
-                    window.SolarisLocalSalesStore.getClearedCarts().some(c => {
-                        const dt = safeToDate(c?.timestamp || c?.createdAt);
-                        return dt && dt >= start && dt <= end;
-                    });
-                if (!hasLocalCleared) {
-                    setClearedCartsLoading(true);
-                }
-            }
-
-            const unsubLocal = window.SolarisLocalSalesStore
-                ? window.SolarisLocalSalesStore.subscribe(() => {
-                    setClearedCartsVersion(v => v + 1);
-                })
-                : () => {};
-
-            const query = db.collection('clearedCarts')
-                .where('timestamp', '>=', start)
-                .where('timestamp', '<=', end);
-
-            const unsubscribe = query.onSnapshot({ includeMetadataChanges: true }, snapshot => {
-                const cloudDocs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-                if (clearedRangeCacheRef.current.size >= 12 && !clearedRangeCacheRef.current.has(rangeKey)) {
-                    clearedRangeCacheRef.current.delete(clearedRangeCacheRef.current.keys().next().value);
-                }
-                clearedRangeCacheRef.current.set(rangeKey, cloudDocs);
-                setRawCloudClearedCarts(cloudDocs);
-                setClearedCartsLoading(false);
-            }, err => {
-                console.warn("Cleared carts sync fallback:", err?.code || err?.message);
-                setRawCloudClearedCarts(clearedRangeCacheRef.current.get(rangeKey) || []);
-                setClearedCartsLoading(false);
-            });
-            return () => {
-                unsubLocal();
-                unsubscribe();
-            };
-        }, [needsClearedCartsData, startDate, endDate]);
+            return window.SolarisLocalSalesStore?.subscribe(() => setClearedCartsVersion(v => v + 1));
+        }, [needsClearedCartsData]);
+        const { docs: rawCloudClearedCarts, isLoading: isFirstClearedLoad } =
+            useReportDocs('clearedCarts', 'timestamp', startDate, endDate, { isEnabled: needsClearedCartsData });
 
         const clearedCartsData = useMemo(() => {
             if (!needsClearedCartsData) return [];
@@ -22566,6 +22810,8 @@
             }
             return list.sort((a, b) => (safeToDate(b.timestamp || b.createdAt) || 0) - (safeToDate(a.timestamp || a.createdAt) || 0));
         }, [needsClearedCartsData, rawCloudClearedCarts, clearedCartsVersion, startDate, endDate, selectedShopId, userProfile]);
+
+        const clearedCartsLoading = isFirstClearedLoad && clearedCartsData.length === 0;
 
         // Phase 5.2.1: Auto-reset Bank Statement pagination when search/filter/range changes
         useEffect(() => {
@@ -22701,7 +22947,7 @@
                 const rawClosedTs = s.endTime || s.startTime || s.createdAt;
                 const closedDateObj = safeToDate(rawClosedTs);
                 const closedMs = closedDateObj ? closedDateObj.getTime() : 0;
-                const dateKey = closedDateObj ? closedDateObj.toLocaleDateString('en-CA') : 'unknown-date';
+                const dateKey = closedDateObj ? getLocalDateString(closedDateObj) : 'unknown-date';
                 const groupKey = `${shopId}__${dateKey}`;
 
                 if (!summaryByShopDate[groupKey]) {
@@ -23000,11 +23246,7 @@
                 if (window.SolarisLocalSalesStore) {
                     window.SolarisLocalSalesStore.deleteClearedCart(id);
                 }
-                setRawCloudClearedCarts(prev => prev.filter(c => c.id !== id));
-                const rangeKey = `${startDate}__${endDate}`;
-                if (clearedRangeCacheRef.current.has(rangeKey)) {
-                    clearedRangeCacheRef.current.set(rangeKey, clearedRangeCacheRef.current.get(rangeKey).filter(c => c.id !== id));
-                }
+                ReportCache.patch('clearedCarts', 'timestamp', id, null);
                 setClearedCartsVersion(v => v + 1);
                 if (!window.SolarisQuotaGuard?.isTripped && !window.SolarisPayWayVerifier?.isQuotaExceeded) {
                     await db.collection('clearedCarts').doc(id).delete();
@@ -23277,7 +23519,6 @@
                 if (window.SolarisLocalSalesStore) {
                     window.SolarisLocalSalesStore.recordSale({ ...sale, ...linkedSaleUpdate });
                 }
-                setRawCloudSales(prev => prev.map(s => s.id === sale.id ? { ...s, ...linkedSaleUpdate } : s));
                 SalesStore.patchSale({ ...sale, ...linkedSaleUpdate });
                 setLocalSalesVersion(v => v + 1);
                 setBankStateData(prev => prev.map(b => b.id === payment.id ? { ...b, claimedByOrderId: sale.id, claimedByInvoiceNo: sale.receiptNo } : b));
@@ -24240,7 +24481,6 @@
                 if (window.SolarisLocalSalesStore) {
                     window.SolarisLocalSalesStore.recordSale(mergedSaleForLocal);
                 }
-                setRawCloudSales(prev => prev.map(s => s.id === origSale.id ? mergedSaleForLocal : s));
                 SalesStore.patchSale(mergedSaleForLocal);
                 setLocalSalesVersion(v => v + 1);
 
@@ -24377,7 +24617,6 @@
                 }
                 SalesStore.removeSale(targetSale.id);
                 logRecordDelete('sales', targetSale.id);
-                setRawCloudSales(prev => prev.filter(s => s.id !== targetSale.id));
                 setLocalSalesVersion(v => v + 1);
                 setDeletingSale(null);
 
@@ -24851,12 +25090,9 @@
                                 <div className="grid grid-cols-2 gap-2.5 mt-2.5 pt-2.5 border-t border-slate-700/70 animate-fade-in-up">
                                     <div>
                                         <label className="block text-[11px] font-semibold text-slate-400 mb-1">Start Date</label>
-                                        <input
-                                            type="date"
+                                        <DateInput
                                             value={startDate}
-                                            onChange={e => {
-                                                const nextStart = e.target.value;
-                                                if (!nextStart) return;
+                                            onChange={(nextStart) => {
                                                 setStartDate(nextStart);
                                                 if (endDate && nextStart > endDate) setEndDate(nextStart);
                                                 setDateRangePreset('custom');
@@ -24867,12 +25103,9 @@
                                     </div>
                                     <div>
                                         <label className="block text-[11px] font-semibold text-slate-400 mb-1">End Date</label>
-                                        <input
-                                            type="date"
+                                        <DateInput
                                             value={endDate}
-                                            onChange={e => {
-                                                const nextEnd = e.target.value;
-                                                if (!nextEnd) return;
+                                            onChange={(nextEnd) => {
                                                 setEndDate(nextEnd);
                                                 if (startDate && nextEnd < startDate) setStartDate(nextEnd);
                                                 setDateRangePreset('custom');
@@ -26843,19 +27076,11 @@
                                 shiftNameFilter={shiftNameFilter}
                                 onShiftNameFilterChange={setShiftNameFilter}
                                 onOptimisticDeleteShift={(shiftId) => {
-                                    setRawCloudShifts(prev => prev.filter(s => s.id !== shiftId));
-                                    const rangeKey = `${startDate}__${endDate}`;
-                                    if (shiftsRangeCacheRef.current.has(rangeKey)) {
-                                        shiftsRangeCacheRef.current.set(rangeKey, shiftsRangeCacheRef.current.get(rangeKey).filter(s => s.id !== shiftId));
-                                    }
+                                    ReportCache.patch('shifts', 'startTime', shiftId, null);
                                     setShiftOverrideVersion(v => v + 1);
                                 }}
                                 onOptimisticUpdateShift={(shiftId, updatedFields) => {
-                                    setRawCloudShifts(prev => prev.map(s => s.id === shiftId ? { ...s, ...updatedFields } : s));
-                                    const rangeKey = `${startDate}__${endDate}`;
-                                    if (shiftsRangeCacheRef.current.has(rangeKey)) {
-                                        shiftsRangeCacheRef.current.set(rangeKey, shiftsRangeCacheRef.current.get(rangeKey).map(s => s.id === shiftId ? { ...s, ...updatedFields } : s));
-                                    }
+                                    ReportCache.patch('shifts', 'startTime', shiftId, updatedFields);
                                     setShiftOverrideVersion(v => v + 1);
                                 }}
                             />
@@ -42798,6 +43023,8 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
         );
     });
 
+    const dashboardFeedByRange = new Map(); // 'start__end' -> { at, items }: bank payments the bridge has answered
+
     const DashboardPage = ({ userProfile, setPage }) => {
         const { shops, allPOs, posLoading, allTransfers, transfersLoading } = useData();
         const localTodayKey = useLocalTodayKey();
@@ -42818,12 +43045,10 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
 
         const [tgFeedItems, setTgFeedItems] = useState([]);
         const [tgLoading, setTgLoading] = useState(false);
-        const tgFetchInFlightRef = useRef(false);
+        const tgRequestRef = useRef(0);
 
         // Phase 3A: Date-Filtered Loss & Breakage Reports State with Date-Range RAM Cache
-        const [rawLossReports, setRawLossReports] = useState([]);
-        const [lossLoading, setLossLoading] = useState(false);
-        const lossRangeCacheRef = useRef(new Map());
+        const { docs: rawLossReports, isLoading: lossLoading } = useReportDocs('lossReports', 'reportDate', startDate, endDate);
 
         // Role-scoped shops list & O(1) lookup map
         const visibleShops = useMemo(() => {
@@ -42917,9 +43142,16 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
         }, [allChannelSales, bizTypeFilter]);
 
         // 2. TG Feed Loader (0ms Local/RAM Cache + Render History + Firestore Fallback when Bypass DB is OFF)
-        const refreshDashboardTgFeed = useCallback(async (forceNetwork = false) => {
-            if (tgFetchInFlightRef.current) return;
-            tgFetchInFlightRef.current = true;
+        // mode: 'open' = new dates, 'live' = a payment arrived on this device, 'button' = the user asks for a refresh
+        const refreshDashboardTgFeed = useCallback(async (mode) => {
+            // Only the newest dates may fill the cards: a slow answer for earlier dates is ignored
+            if (mode !== 'live') tgRequestRef.current += 1;
+            const requestId = tgRequestRef.current;
+            const isStale = () => tgRequestRef.current !== requestId;
+            const rangeKey = `${startDate}__${endDate}`;
+            const saved = dashboardFeedByRange.get(rangeKey);
+            await pause(0); // right after login the shops' Telegram chat IDs are registered a moment later
+            if (isStale()) return;
 
             const startMs = parseLocalDateInput(startDate, false).getTime();
             const endMs = parseLocalDateInput(endDate, true).getTime();
@@ -42975,11 +43207,13 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                     });
                 }
 
-                const initialLocal = Array.from(mergedMap.values());
-                setTgFeedItems(initialLocal);
+                (saved?.items || []).forEach(item => { if (!mergedMap.has(item.trxId)) ingestCandidate(item, item.trxId); });
+                setTgFeedItems(Array.from(mergedMap.values()));
 
                 const isBypassDb = window.SolarisKHQREngine ? window.SolarisKHQREngine.shouldBypassFirebaseDb() : true;
-                if (forceNetwork || initialLocal.length === 0) {
+                const isPast = endDate < getLocalDateString();
+                const isFresh = saved && (isPast || Date.now() - saved.at < 2 * 60000);
+                if (mode === 'button' || (mode === 'open' && !isFresh)) {
                     setTgLoading(true);
                     const tasks = [];
 
@@ -42998,7 +43232,8 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                         );
                     }
 
-                    if (!isBypassDb && !window.SolarisPayWayVerifier?.isQuotaExceeded) {
+                    // Up to 500 reads, so once per date range
+                    if (!isBypassDb && (!saved || mode === 'button') && !window.SolarisPayWayVerifier?.isQuotaExceeded) {
                         tasks.push(
                             db.collection('aba_payments')
                                 .where('receivedAt', '>=', startMs)
@@ -43016,65 +43251,28 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                     if (tasks.length > 0) {
                         await Promise.all(tasks);
                     }
-                    setTgFeedItems(Array.from(mergedMap.values()));
+                    if (tasks.length > 0 && !isStale()) {
+                        const items = Array.from(mergedMap.values());
+                        if (dashboardFeedByRange.size >= 12) dashboardFeedByRange.delete(dashboardFeedByRange.keys().next().value);
+                        dashboardFeedByRange.set(rangeKey, { at: Date.now(), items });
+                        setTgFeedItems(items);
+                    }
                 }
             } catch (e) {
                 console.warn('Dashboard TG Feed sync warning:', e);
-            } finally {
-                tgFetchInFlightRef.current = false;
-                setTgLoading(false);
             }
+            if (mode !== 'live' && !isStale()) setTgLoading(false);
         }, [startDate, endDate, visibleShops.length]);
 
         useEffect(() => {
-            refreshDashboardTgFeed(false);
+            refreshDashboardTgFeed('open');
             const unsubVerifier = window.SolarisPayWayVerifier
-                ? window.SolarisPayWayVerifier.subscribe(() => refreshDashboardTgFeed(false))
+                ? window.SolarisPayWayVerifier.subscribe(() => refreshDashboardTgFeed('live'))
                 : () => {};
             return () => {
                 if (typeof unsubVerifier === 'function') unsubVerifier();
             };
         }, [refreshDashboardTgFeed]);
-
-        // 2B. Live Loss & Breakage Reports Loader (Date-Range Filtered + RAM Cache)
-        useEffect(() => {
-            const start = parseLocalDateInput(startDate, false);
-            const end = parseLocalDateInput(endDate, true);
-            const rangeKey = `${startDate}__${endDate}`;
-
-            const cachedLosses = lossRangeCacheRef.current.get(rangeKey);
-            if (cachedLosses) {
-                setRawLossReports(cachedLosses);
-                setLossLoading(false);
-            } else {
-                setRawLossReports([]);
-                setLossLoading(true);
-            }
-
-            const query = db.collection('lossReports')
-                .where('reportDate', '>=', start)
-                .where('reportDate', '<=', end);
-
-            const unsubLoss = query.onSnapshot({ includeMetadataChanges: true }, (snapshot) => {
-                const docs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-                if (lossRangeCacheRef.current.size >= 12 && !lossRangeCacheRef.current.has(rangeKey)) {
-                    lossRangeCacheRef.current.delete(lossRangeCacheRef.current.keys().next().value);
-                }
-                lossRangeCacheRef.current.set(rangeKey, docs);
-                setRawLossReports(docs);
-                setLossLoading(false);
-            }, async () => {
-                let fallbackDocs = lossRangeCacheRef.current.get(rangeKey) || [];
-                try {
-                    const cacheSnap = await query.get({ source: 'cache' });
-                    fallbackDocs = cacheSnap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-                } catch (e) {}
-                setRawLossReports(fallbackDocs);
-                setLossLoading(false);
-            });
-
-            return () => unsubLoss();
-        }, [startDate, endDate]);
 
         // 3. Aggregate Sale Summary + B2C Channel Metrics + TG Feed (Verify / Unverified) per Shop & Global
         const saleMetricsBundle = useMemo(() => {
@@ -43436,7 +43634,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                         <button
                             type="button"
                             disabled={tgLoading}
-                            onClick={() => refreshDashboardTgFeed(true)}
+                            onClick={() => refreshDashboardTgFeed('button')}
                             className="w-[38px] h-[38px] rounded-xl bg-sky-600/20 hover:bg-sky-600 text-sky-300 hover:text-white border border-sky-500/40 flex items-center justify-center transition active:scale-95 disabled:opacity-50 shrink-0"
                             title="Sync TG Feed (Verify / Unverified)"
                             aria-label="Sync TG Feed"
@@ -43450,12 +43648,9 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                         <div className="grid grid-cols-2 gap-2.5 mt-2.5 pt-2.5 border-t border-slate-700/80 animate-fade-in-up">
                             <div>
                                 <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">Start Date</label>
-                                <input
-                                    type="date"
+                                <DateInput
                                     value={startDate}
-                                    onChange={(e) => {
-                                        const nextStart = e.target.value;
-                                        if (!nextStart) return;
+                                    onChange={(nextStart) => {
                                         setStartDate(nextStart);
                                         if (endDate && nextStart > endDate) setEndDate(nextStart);
                                     }}
@@ -43464,12 +43659,9 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                             </div>
                             <div>
                                 <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">End Date</label>
-                                <input
-                                    type="date"
+                                <DateInput
                                     value={endDate}
-                                    onChange={(e) => {
-                                        const nextEnd = e.target.value;
-                                        if (!nextEnd) return;
+                                    onChange={(nextEnd) => {
                                         setEndDate(nextEnd);
                                         if (startDate && nextEnd < startDate) setStartDate(nextEnd);
                                     }}
@@ -43565,14 +43757,24 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
         const [isSidebarOpen, setIsSidebarOpen] = useState(false);
         const [showInstallModal, setShowInstallModal] = useState(false);
 
-        // Prepares the last 7 days of sales while the app is idle, so the reports are ready when opened
+        // Reports saved on this device are read into memory right after login
+        const canSeeSales = userProfile?.role === 'Admin' || (userProfile?.permissions || []).includes('sales-report');
+        useEffect(() => {
+            if (!canSeeSales) return;
+            ReportCache.hydrate();
+            const timer = setTimeout(() => SalesStore.warmUp(), 600);
+            return () => clearTimeout(timer);
+        }, [canSeeSales]);
+
+        // Prepares this month (at least 7 days) while the app is idle, so the reports are ready when opened
         const canPreparePurchaseLog = userProfile?.role === 'Admin' ||
             (['Shop Manager', 'Shop Supervisor'].includes(userProfile?.role) && (userProfile?.permissions || []).includes('customer-management'));
         useEffect(() => {
             if (!canPreparePurchaseLog) return;
-            SalesStore.hydrate();
             const timer = setTimeout(() => {
-                SalesStore.sync(getLocalDateString(new Date(Date.now() - 6 * 86400000)), getLocalDateString())
+                const now = new Date();
+                const from = new Date(Math.min(new Date(now.getFullYear(), now.getMonth(), 1), now - 6 * 86400000));
+                SalesStore.sync(getLocalDateString(from), getLocalDateString())
                     .catch(err => console.warn('Sales will load when a report is opened:', err?.code || err?.message));
             }, 4000);
             return () => clearTimeout(timer);
