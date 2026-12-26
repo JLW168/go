@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+    <meta name="solaris-build" content="Customer Display - Phase 9 - 26 Dec 2026">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <meta name="referrer" content="no-referrer">
@@ -478,6 +479,18 @@
             } catch (e) {
                 return 'SLR-DEV-TEMP01';
             }
+        };
+
+        // Shared with POS when both run in the same browser, so POS knows this display needs no cloud updates
+        const getBrowserId = () => {
+            try {
+                let id = localStorage.getItem('solaris_browser_id');
+                if (!id) {
+                    id = `b_${Math.random().toString(36).slice(2, 12)}`;
+                    localStorage.setItem('solaris_browser_id', id);
+                }
+                return id;
+            } catch (e) { return `t_${getOrCreateDisplayDeviceId()}`; }
         };
 
         const detectDeviceModelSummary = () => {
@@ -1016,6 +1029,7 @@
             const lastAcceptedStateRef = useRef({ seq: 0, updatedAt: 0, fp: '' });
 
             const [registryState, setRegistryState] = useState({ devices: {}, blockedDeviceIds: [], revokedDevices: {} });
+            const [registryLoaded, setRegistryLoaded] = useState(false);
 
             const [displayCurrency, setDisplayCurrency] = useState('KHR');
             const [remainingSec, setRemainingSec] = useState(120);
@@ -1374,10 +1388,15 @@
                 if (!selectedShopId || !authReady) return;
                 const docRef = db.collection('system_settings').doc(`khqr_display_${selectedShopId}`);
 
+                // POS leaves the last "paid" in the cloud. Do not show or announce an old one when this display starts.
+                let isFirstSnapshot = true;
                 const unsub = docRef.onSnapshot(snap => {
                     if (snap.exists) {
                         const data = snap.data() || {};
-                        acceptIncomingSession(data, 'Cloud Live', false);
+                        const paidMs = Number(data.paidAt || data.updatedAt) || 0;
+                        const isOldPayment = isFirstSnapshot && data.status === 'PAID' && Date.now() - paidMs > 2 * 60 * 1000;
+                        isFirstSnapshot = false;
+                        acceptIncomingSession(isOldPayment ? { ...data, status: 'IDLE' } : data, 'Cloud Live', false);
                         if (data.shopId && data.shopName) {
                             setShops(prev => {
                                 if (prev.some(s => s.id === data.shopId)) return prev;
@@ -1413,7 +1432,9 @@
             }, [selectedShopId, authReady, authUser?.uid, urlShopName, acceptIncomingSession]);
 
             // ================================================================
-            // SECURITY REGISTRY SUBSCRIPTION + 60-SECOND DEVICE HEARTBEAT
+            // SECURITY REGISTRY SUBSCRIPTION + 10-MINUTE PRESENCE
+            // The registry is read by every display, so it is written only when this device's details change.
+            // "Still on" goes to a separate document per shop, which only that shop's POS (and Inventory settings) reads.
             // ================================================================
             useEffect(() => {
                 if (!authReady) return;
@@ -1426,35 +1447,58 @@
                             revokedDevices: d.revokedDevices || {}
                         });
                     }
+                    setRegistryLoaded(true);
                 }, () => {});
                 return () => unsub();
             }, [authReady, authUser?.uid]);
 
+            const isBlockedHere = (registryState.blockedDeviceIds || []).includes(deviceId) ||
+                !!registryState.revokedDevices?.[deviceId] ||
+                registryState.devices?.[deviceId]?.status === 'REVOKED' ||
+                !!registryState.devices?.[deviceId]?.remoteLock;
+            const canReport = Boolean(selectedShopId && authReady && authUser && registryLoaded && !isBlockedHere);
+            const reportShopName = currentShopObj?.name || sessionData?.shopName || urlShopName || 'Paired Branch';
+
             useEffect(() => {
-                if (!selectedShopId || !authReady || !authUser) return;
-                const sendHeartbeat = () => {
-                    const devEntry = registryState.devices?.[deviceId] || {};
-                    const isBlocked = (registryState.blockedDeviceIds || []).includes(deviceId) || !!registryState.revokedDevices?.[deviceId];
-                    if (devEntry.status === 'REVOKED' || devEntry.remoteLock || isBlocked) return;
-                    const shopName = currentShopObj?.name || sessionData?.shopName || urlShopName || 'Paired Branch';
-                    db.collection('system_settings').doc('khqr_devices_registry').set({
-                        devices: {
-                            [deviceId]: {
-                                deviceId,
-                                shopId: selectedShopId,
-                                shopName,
-                                deviceModel: detectDeviceModelSummary(),
-                                status: 'ONLINE',
-                                lastSeenAt: Date.now()
-                            }
-                        },
-                        updatedAt: Date.now()
-                    }, { merge: true }).catch(() => {});
+                if (!canReport) return;
+                const details = { deviceId, shopId: selectedShopId, shopName: reportShopName, deviceModel: detectDeviceModelSummary() };
+                const saved = registryState.devices?.[deviceId] || {};
+                if (Object.keys(details).every(k => saved[k] === details[k])) return;
+                db.collection('system_settings').doc('khqr_devices_registry').set({
+                    devices: { [deviceId]: { ...details, status: 'ONLINE', lastSeenAt: Date.now() } },
+                    updatedAt: Date.now()
+                }, { merge: true }).catch(() => {});
+            }, [canReport, selectedShopId, deviceId, reportShopName]);
+
+            useEffect(() => {
+                if (!canReport) return;
+                const PRESENCE_MS = 10 * 60 * 1000;
+                const presenceRef = db.collection('system_settings').doc(`khqr_presence_${selectedShopId}`);
+                const browserId = getBrowserId();
+                let lastSentMs = 0;
+                const report = () => {
+                    lastSentMs = Date.now();
+                    presenceRef.set({
+                        displays: {
+                            [browserId]: { deviceId, lastSeenAt: lastSentMs, seenAt: firebase.firestore.FieldValue.serverTimestamp() }
+                        }
+                    }, { merge: true }).catch(() => { lastSentMs = 0; });
                 };
-                sendHeartbeat();
-                const hbTimer = setInterval(sendHeartbeat, 60 * 1000);
-                return () => clearInterval(hbTimer);
-            }, [selectedShopId, authReady, authUser?.uid, deviceId, currentShopObj?.name]);
+                const onWake = () => {
+                    if (document.visibilityState === 'visible' && Date.now() - lastSentMs > PRESENCE_MS / 2) report();
+                };
+                report();
+                const timer = setInterval(report, PRESENCE_MS);
+                document.addEventListener('visibilitychange', onWake);
+                window.addEventListener('online', onWake);
+                return () => {
+                    clearInterval(timer);
+                    document.removeEventListener('visibilitychange', onWake);
+                    window.removeEventListener('online', onWake);
+                    // Paired with another shop or locked: this shop's POS can stop sending
+                    presenceRef.set({ displays: { [browserId]: firebase.firestore.FieldValue.delete() } }, { merge: true }).catch(() => {});
+                };
+            }, [canReport, selectedShopId, deviceId]);
 
             const isDeviceLockedOrRevoked = useMemo(() => {
                 const blockedIds = Array.isArray(registryState.blockedDeviceIds) ? registryState.blockedDeviceIds : [];
