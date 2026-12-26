@@ -11,7 +11,7 @@
      ============================================================================ -->
 <html lang="en">
     <head>
-    <meta name="solaris-build" content="Inventory - Phase 9 - 26 Dec 2026">
+    <meta name="solaris-build" content="Inventory - Phase 10 - 27 Dec 2026">
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
         <title>Purchase Order System</title>
@@ -129,6 +129,8 @@
         <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
         <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
         <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+        <link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin>
+        <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
         <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
         <link rel="preconnect" href="https://fonts.googleapis.com">
         <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -1672,7 +1674,7 @@
                         // Terminate Firestore client cleanly before deleting its IndexedDB persistence
                         if (typeof firebase !== 'undefined' && firebase.firestore) {
                             try {
-                                const fs = firebase.firestore();
+                                const fs = firebase.app('solaris-inventory').firestore();
                                 if (typeof fs.terminate === 'function') {
                                     await Promise.race([fs.terminate(), new Promise(r => setTimeout(r, 1200))]);
                                 }
@@ -1690,6 +1692,8 @@
                                     if (!d?.name) return;
                                     // In Clean mode keep firebaseLocalStorageDb if present; in Hard mode wipe all DBs
                                     if (!isHard && d.name === 'firebaseLocalStorageDb') return;
+                                    // Offline sales of POS on this device may still be waiting there
+                                    if (d.name.startsWith('firestore/') && !d.name.startsWith('firestore/solaris-inventory/')) return;
                                     dbNamesToDelete.add(d.name);
                                 });
                             } catch (e) {}
@@ -1770,7 +1774,7 @@
                     }
 
                     if (typeof firebase !== 'undefined' && firebase.firestore) {
-                        await firebase.firestore().collection('system').doc('config').set({
+                        await firebase.app('solaris-inventory').firestore().collection('system').doc('config').set({
                             cachePurgeCommand: payload
                         }, { merge: true });
                     }
@@ -1878,9 +1882,23 @@
 };
 
         
-    const app = firebase.initializeApp(firebaseConfig);
-    const auth = firebase.auth();
-    const db = firebase.firestore();
+    // Every page on this website address shares one saved login per Firebase app name. With its own name, this app is
+    // no longer signed out, or signed in as somebody else, by the Customer Display, the B2C shop or another app.
+    const SOLARIS_APP_NAME = 'solaris-inventory';
+    const app = firebase.initializeApp(firebaseConfig, SOLARIS_APP_NAME);
+    const auth = app.auth();
+    const db = app.firestore();
+
+    // On phones, tablets and Safari, Firebase waits for files from apis.google.com (popup sign-in) before any login.
+    // Popup sign-in is not used here, so they start the way a PC does. Private fields, checked with Firebase 9.22.2.
+    function skipPopupSignIn(firebaseAuth) {
+        const popupSignIn = firebaseAuth._delegate?._popupRedirectResolver;
+        if (popupSignIn) Object.defineProperty(popupSignIn, '_shouldInitProactively', { value: false, configurable: true });
+    }
+    skipPopupSignIn(auth);
+
+    // Closing the browser asks for a fresh login
+    auth.setPersistence(firebase.auth.Auth.Persistence.SESSION).catch(() => {});
 
     // Sends the signed-in Firebase login to the payment listener (`?token=` avoids a CORS preflight on every poll)
     window.SolarisListenerAuth = (() => {
@@ -2234,6 +2252,246 @@
         } catch (e) {}
     })();
 
+    // ========================================================================
+    // LOGIN: one place for sign-in, clear messages, and loading the staff profile
+    // ========================================================================
+    const pause = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+    const withDeadline = (promise, ms) => Promise.race([
+        promise,
+        pause(ms).then(() => { throw Object.assign(new Error('No answer in time'), { code: 'timeout' }); })
+    ]);
+
+    window.SolarisLogin = {
+        status: '',             // shown on the Sign In button while waiting
+        isFreshLogin: false,    // signed in with a password in this page, so the inactivity check does not apply
+        onStatus: null,
+        _warmedAtMs: 0,
+
+        setStatus(text) {
+            this.status = text;
+            this.onStatus?.(text);
+        },
+
+        // Opens the connections to Google while the user is still typing
+        warmUp() {
+            if (Date.now() - this._warmedAtMs < 30000) return;
+            this._warmedAtMs = Date.now();
+            ['https://identitytoolkit.googleapis.com/', 'https://firestore.googleapis.com/'].forEach(url => {
+                fetch(url, { mode: 'no-cors', credentials: 'omit', cache: 'no-store' }).catch(() => {});
+            });
+        },
+
+        messageFor(code) {
+            switch (String(code || '').replace('auth/', '')) {
+                case 'wrong-password':
+                case 'user-not-found':
+                case 'invalid-credential':
+                case 'invalid-login-credentials':
+                    return 'Wrong email or password. Please check both and try again.';
+                case 'invalid-email':
+                    return 'This email address is not written correctly.';
+                case 'user-disabled':
+                    return 'This login is disabled in Firebase. Please contact an Administrator.';
+                case 'too-many-requests':
+                    return 'Too many tries, so Google has paused this login for a while. A correct password is refused too. Please wait about 15 minutes, then try again.';
+                case 'network-request-failed':
+                case 'timeout':
+                    return 'No answer from Google, so your password was not checked. Please check the internet and try again.';
+                case 'profile-unreachable':
+                    return 'Your email and password are correct, but your staff profile could not be loaded. Please check the internet and try again.';
+                case 'permission-denied':
+                    return 'Your email and password are correct, but the database refused to open your staff profile. Please contact an Administrator.';
+                case 'resource-exhausted':
+                    return 'Your email and password are correct, but the daily database limit is used up. Please try again later.';
+                case 'link-refused':
+                    return 'Your email and password are correct, but your new staff profile must be confirmed again. Please ask an Administrator to open it in Settings and press Update, then log in within 7 days.';
+                case 'no-profile':
+                    return 'Access denied: this login has no staff profile. Please ask an Administrator to add you in Settings.';
+                default:
+                    return `Login is not possible right now (${code || 'unknown error'}). Please try again.`;
+            }
+        },
+
+        // Returns { ok: true } or { ok: false, code, message }
+        async signIn(email, password) {
+            const slowTimer = setTimeout(() => this.setStatus('Slow internet, still trying...'), 7000);
+            this.setStatus('Checking password...');
+            this.isFreshLogin = true; // set first: the profile starts loading before the sign-in call returns
+            try {
+                for (let attempt = 1; ; attempt++) {
+                    try {
+                        await withDeadline(auth.signInWithEmailAndPassword(email.trim(), password), 20000);
+                        this.setStatus('Loading your profile...');
+                        this.finishOldVersion(email.trim(), password);
+                        return { ok: true };
+                    } catch (e) {
+                        if (e?.name === 'QuotaExceededError' && attempt === 1) {
+                            // No space left to save the login: keep it in memory, for as long as this page is open
+                            await auth.setPersistence(firebase.auth.Auth.Persistence.NONE);
+                            continue;
+                        }
+                        const code = e?.code || '';
+                        const isLostOnTheWay = ['auth/network-request-failed', 'auth/internal-error', 'timeout'].includes(code);
+                        if (!isLostOnTheWay || attempt === 3) {
+                            this.isFreshLogin = false;
+                            this.setStatus('');
+                            return { ok: false, code, message: this.messageFor(code) };
+                        }
+                        await pause(attempt * 700);
+                    }
+                }
+            } finally {
+                clearTimeout(slowTimer);
+            }
+        },
+
+        fromRestValue(v) {
+            if ('stringValue' in v) return v.stringValue;
+            if ('booleanValue' in v) return v.booleanValue;
+            if ('integerValue' in v) return Number(v.integerValue);
+            if ('doubleValue' in v) return Number(v.doubleValue);
+            if ('timestampValue' in v) return firebase.firestore.Timestamp.fromDate(new Date(v.timestampValue));
+            if ('arrayValue' in v) return (v.arrayValue.values || []).map(x => this.fromRestValue(x));
+            if ('mapValue' in v) return this.fromRestFields(v.mapValue.fields);
+            return null;
+        },
+        fromRestFields(fields) {
+            return Object.fromEntries(Object.entries(fields || {}).map(([key, value]) => [key, this.fromRestValue(value)]));
+        },
+
+        // One plain web request. The normal database connection needs several round trips before its first answer
+        async readProfileFast(user) {
+            const idToken = await user.getIdToken();
+            const res = await fetch(
+                `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/(default)/documents/users/${encodeURIComponent(user.uid)}`,
+                { headers: { Authorization: `Bearer ${idToken}` }, cache: 'no-store' }
+            );
+            if (res.status === 404) return null;
+            if (!res.ok) {
+                const code = { 403: 'permission-denied', 429: 'resource-exhausted' }[res.status] || `http-${res.status}`;
+                throw Object.assign(new Error(`Profile request answered ${res.status}`), { code });
+            }
+            return this.fromRestFields((await res.json()).fields);
+        },
+        async readProfileNormal(user) {
+            const snap = await db.collection('users').doc(user.uid).get({ source: 'server' });
+            return snap.exists ? (snap.data() || {}) : null;
+        },
+
+        async readProfileSaved(user) {
+            const snap = await db.collection('users').doc(user.uid).get({ source: 'cache' }).catch(() => null);
+            return snap?.exists ? { id: user.uid, data: snap.data() || {} } : null;
+        },
+
+        // Returns { id, data }, or null when this login has no staff profile. Throws { code } when it cannot be known
+        async loadProfile(user) {
+            // Someone already signed in who opens the page without internet continues with the copy on this device
+            const canUseSaved = !this.isFreshLogin;
+            if (canUseSaved && navigator.onLine === false) {
+                const saved = await this.readProfileSaved(user);
+                if (saved) return saved;
+            }
+            let lastCode = '';
+            for (let attempt = 0; attempt < 2; attempt++) {
+                if (attempt > 0) await pause(1000);
+                // The normal connection starts only when the fast request is late or fails, to save a read
+                const fast = this.readProfileFast(user);
+                const isFastLate = Promise.race([fast.then(() => false, () => true), pause(2500).then(() => true)]);
+                const normal = isFastLate.then(isLate => (isLate ? this.readProfileNormal(user) : fast));
+                try {
+                    const data = await withDeadline(Promise.any([fast, normal]), 12000);
+                    return data ? { id: user.uid, data } : await this.linkPendingProfile(user);
+                } catch (e) {
+                    lastCode = (e?.errors || [e]).map(x => x?.code)
+                        .find(c => ['resource-exhausted', 'permission-denied', 'link-refused'].includes(c)) || '';
+                    if (lastCode === 'link-refused') break;
+                }
+            }
+            const saved = canUseSaved && !lastCode ? await this.readProfileSaved(user) : null;
+            if (saved) return saved;
+            throw Object.assign(new Error('Staff profile not loaded'), { code: lastCode || 'profile-unreachable' });
+        },
+
+        // An Admin can prepare a profile for a login that already exists. It is moved to the login's own ID once.
+        async linkPendingProfile(user) {
+            const users = db.collection('users');
+            const found = await withDeadline(Promise.all([
+                users.where('uid', '==', user.uid).limit(1).get({ source: 'server' }),
+                users.where('email', '==', String(user.email || '').toLowerCase()).limit(5).get({ source: 'server' })
+            ]), 10000).catch(e => {
+                if (e?.code === 'permission-denied') return [];
+                throw e;
+            });
+            const pending = found.flatMap(snap => snap.docs).find(doc => doc.data().uid === user.uid || doc.data().pendingUidLink === true);
+            if (!pending) return null;
+            const data = { ...pending.data(), uid: user.uid, pendingUidLink: false, linkedFrom: pending.id };
+            const batch = db.batch();
+            batch.set(users.doc(user.uid), data);
+            batch.delete(pending.ref);
+            await batch.commit().catch(e => { throw Object.assign(e, { code: e?.code === 'permission-denied' ? 'link-refused' : e?.code }); });
+            return { id: user.uid, data };
+        },
+
+        // Until 26 Dec 2026 every page on this website address shared one unnamed Firebase login and offline database.
+        // Work saved offline by that version is sent first. Runs once per device and app.
+        OLD_VERSION_KEY: `${SOLARIS_APP_NAME}_old_version_finished`,
+        async finishOldVersion(email = '', password = '') {
+            if (this._isFinishingOld) return;
+            this._isFinishingOld = true;
+            let old = null;
+            try {
+                if (localStorage.getItem(this.OLD_VERSION_KEY)) return;
+                const unsent = await this.countOldUnsentWrites();
+                old = firebase.initializeApp(firebaseConfig);
+                const oldAuth = old.auth();
+                skipPopupSignIn(oldAuth);
+                let user = await new Promise(resolve => { const stop = oldAuth.onAuthStateChanged(u => { resolve(u); setTimeout(() => stop()); }); });
+                // POS kept its login on the device for good; the B2C shop and the Customer Display must not go on using it
+                let mustSignOut = SOLARIS_APP_NAME === 'solaris-pos' && Boolean(user && !user.isAnonymous);
+                if (unsent > 0) {
+                    if ((!user || user.isAnonymous) && password) {
+                        user = (await oldAuth.signInWithEmailAndPassword(email, password)).user;
+                        mustSignOut = true;
+                    }
+                    if (!user || user.isAnonymous) return; // tried again after the next sign-in
+                    const oldDb = old.firestore();
+                    await oldDb.enablePersistence({ synchronizeTabs: true });
+                    await withDeadline(oldDb.waitForPendingWrites(), 60000);
+                    if (await this.countOldUnsentWrites() > 0) return; // saved by another user of this device
+                }
+                if (mustSignOut) await oldAuth.signOut();
+                localStorage.setItem(this.OLD_VERSION_KEY, '1');
+            } catch (e) {
+                console.info('Old version not finished yet, trying again later:', e?.code || e?.message);
+                setTimeout(() => this.finishOldVersion(), 5 * 60000);
+            } finally {
+                this._isFinishingOld = false;
+                if (old) old.delete().catch(() => {});
+            }
+        },
+        async countOldUnsentWrites() {
+            const name = `firestore/[DEFAULT]/${firebaseConfig.projectId}/main`;
+            const existing = await indexedDB.databases();
+            if (!existing.some(d => d.name === name)) return 0;
+            const idb = await new Promise((resolve, reject) => {
+                const req = indexedDB.open(name);
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = req.onblocked = () => reject(req.error || new Error('blocked'));
+            });
+            try {
+                if (!idb.objectStoreNames.contains('mutations')) return 0;
+                return await new Promise((resolve, reject) => {
+                    const req = idb.transaction('mutations').objectStore('mutations').count();
+                    req.onsuccess = () => resolve(req.result);
+                    req.onerror = () => reject(req.error);
+                });
+            } finally {
+                idb.close();
+            }
+        }
+    };
+    setTimeout(() => window.SolarisLogin.finishOldVersion(), 8000);
+
     // Session Security Constants (Enforces fresh login when browser/tab is closed or inactive > 30 mins)
     const AUTH_SESSION_ACTIVE_KEY = 'solaris_auth_session_active_v1';
     const AUTH_LAST_ACTIVE_TS_KEY = 'solaris_auth_last_active_ts_v1';
@@ -2241,6 +2499,7 @@
 
     //Safe Sign-Out helper that cleans up active listeners, RAM Settings caches, and session markers before signing out
     window.safeSignOut = async () => {
+        SolarisLogin.isFreshLogin = false;
         try {
             sessionStorage.removeItem(AUTH_SESSION_ACTIVE_KEY);
             localStorage.removeItem(AUTH_LAST_ACTIVE_TS_KEY);
@@ -9560,21 +9819,21 @@
             } catch (e) {}
         }, []);
 
+        const [statusText, setStatusText] = useState('');
+        useEffect(() => {
+            SolarisLogin.warmUp();
+            SolarisLogin.onStatus = setStatusText;
+            return () => { SolarisLogin.onStatus = null; };
+        }, []);
+
         const handleLogin = async (e) => {
             e.preventDefault();
             if (!email || !password) { setError("Please enter both email and password."); return; }
             setLoading(true); setError('');
             if (onClearBlockedMessage) onClearBlockedMessage();
-
-            try {
-                // Enforce SESSION persistence so closing the browser/app requires a fresh login
-                await auth.setPersistence(firebase.auth.Auth.Persistence.SESSION);
-                sessionStorage.setItem(AUTH_SESSION_ACTIVE_KEY, '1');
-                localStorage.setItem(AUTH_LAST_ACTIVE_TS_KEY, String(Date.now()));
-                await auth.signInWithEmailAndPassword(email, password);
-            } catch (err) {
-                sessionStorage.removeItem(AUTH_SESSION_ACTIVE_KEY);
-                setError("Failed to login. Please check your credentials.");
+            const result = await SolarisLogin.signIn(email, password);
+            if (!result.ok) {
+                setError(result.message);
                 setLoading(false);
             }
         };
@@ -9611,6 +9870,7 @@
                                     required 
                                     value={email} 
                                     onChange={(e) => setEmail(e.target.value)} 
+                                    onFocus={() => SolarisLogin.warmUp()}
                                     className="w-full bg-slate-950/50 text-white pl-11 pr-4 py-3.5 rounded-xl border border-slate-700/50 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition-all placeholder:text-slate-600" 
                                     placeholder="Enter your email" 
                                 />
@@ -9627,6 +9887,7 @@
                                     required 
                                     value={password} 
                                     onChange={(e) => setPassword(e.target.value)} 
+                                    onFocus={() => SolarisLogin.warmUp()}
                                     className="w-full bg-slate-950/50 text-white pl-11 pr-12 py-3.5 rounded-xl border border-slate-700/50 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition-all placeholder:text-slate-600" 
                                     placeholder="••••••••" 
                                 />
@@ -9645,7 +9906,12 @@
                                 disabled={loading} 
                                 className="w-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold py-3.5 rounded-xl transition-all shadow-[0_0_20px_rgba(79,70,229,0.3)] hover:shadow-[0_0_25px_rgba(79,70,229,0.5)] active:scale-[0.98] disabled:opacity-70 disabled:active:scale-100 flex items-center justify-center gap-2"
                             >
-                                {loading ? <div className="loader w-5 h-5 border-white/30 border-t-white"></div> : (
+                                {loading ? (
+                                    <>
+                                        <div className="loader w-5 h-5 border-white/30 border-t-white"></div>
+                                        <span className="text-sm">{statusText}</span>
+                                    </>
+                                ) : (
                                     <>
                                         <span>Secure Sign In</span>
                                         <i className="fas fa-arrow-right text-sm"></i>
@@ -41086,6 +41352,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                 }
             }
 
+            const ADMIN_AFTER_FIRST_LOGIN = 'Without a new password, please create this user as Staff or Shop Manager. After their first login, change the role to Admin.';
             setIsSubmitting(true);
             try {
                 let targetUid = formData.uid || editId || '';
@@ -41134,11 +41401,13 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
 
                 if (targetUid) {
                     payload.uid = targetUid;
-                    payload.pendingUidLink = false;
+                    payload.pendingUidLink = Boolean(editId && users.find(u => u?.id === editId)?.pendingUidLink);
+                    if (payload.pendingUidLink && payload.role === 'Admin') throw new Error(ADMIN_AFTER_FIRST_LOGIN);
                     await db.collection('users').doc(targetUid).set(payload, { merge: true });
                 } else if (editId) {
                     await db.collection('users').doc(editId).set(payload, { merge: true });
                 } else {
+                    if (payload.role === 'Admin') throw new Error(ADMIN_AFTER_FIRST_LOGIN);
                     const newRef = db.collection('users').doc();
                     payload.uid = newRef.id;
                     payload.pendingUidLink = true;
@@ -41147,7 +41416,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                 }
 
                 resetForm();
-                setModal({ type: 'message', data: { title: 'Success', message: `User ${editId ? 'updated' : 'created'} successfully.` } });
+                setModal({ type: 'message', data: { title: 'Success', message: `User ${editId ? 'updated' : 'created'} successfully.${payload.pendingUidLink ? ' Please ask them to log in within 7 days, to connect their old login.' : ''}` } });
             } catch (err) {
                 setModal({ type: 'message', data: { title: 'Error', message: err?.message || 'Failed to save user.', isError: true } });
             } finally {
@@ -43406,62 +43675,17 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                     const isSessionFlagged = sessionStorage.getItem(AUTH_SESSION_ACTIVE_KEY) === '1';
                     const isInactiveTooLong = lastActiveTs > 0 && (Date.now() - lastActiveTs > MAX_INACTIVITY_MS);
 
-                    if (!isSessionFlagged && isInactiveTooLong) {
+                    if (!SolarisLogin.isFreshLogin && !isSessionFlagged && isInactiveTooLong) {
                         await window.safeSignOut();
                         setAuthState({ loading: false, userProfile: null });
                         return;
                     }
 
                     try {
-                        // 1. Direct lookup by UID document ID first (fastest & avoids missing docs without a `uid` field)
-                        let matchedDocId = null;
-                        let matchedData = null;
-
-                        const directSnap = await db.collection("users").doc(firebaseUser.uid).get();
-                        if (directSnap.exists) {
-                            matchedDocId = directSnap.id;
-                            matchedData = directSnap.data() || {};
-                        } else {
-                            let querySnapshot = await db.collection("users").where("uid", "==", firebaseUser.uid).get();
-
-                            // Fallback 1: Match by email (exact or lowercase) if the user was migrated from a previous project
-                            if (querySnapshot.empty && firebaseUser.email) {
-                                const rawEmail = firebaseUser.email.trim();
-                                const lowerEmail = rawEmail.toLowerCase();
-                                let emailSnap = await db.collection("users").where("email", "==", lowerEmail).get();
-                                if (emailSnap.empty && rawEmail !== lowerEmail) {
-                                    emailSnap = await db.collection("users").where("email", "==", rawEmail).get();
-                                }
-                                if (!emailSnap.empty) {
-                                    const matchedDoc = emailSnap.docs[0];
-                                    const rawMatchedData = matchedDoc.data() || {};
-                                    // Phase 3 Security Hardening: Never migrate or write a Disactive/Inactive profile to `users/{uid}`
-                                    if (rawMatchedData.status === 'Disactive' || rawMatchedData.status === 'Inactive') {
-                                        matchedDocId = matchedDoc.id;
-                                        matchedData = rawMatchedData;
-                                    } else {
-                                        const migratedData = {
-                                            ...rawMatchedData,
-                                            uid: firebaseUser.uid,
-                                            email: lowerEmail,
-                                            pendingUidLink: false
-                                        };
-                                        await db.collection("users").doc(firebaseUser.uid).set(migratedData, { merge: true });
-                                        if (matchedDoc.id !== firebaseUser.uid) {
-                                            try { await db.collection("users").doc(matchedDoc.id).delete(); } catch (e) {}
-                                        }
-                                        matchedDocId = firebaseUser.uid;
-                                        matchedData = migratedData;
-                                    }
-                                }
-                            }
-
-                            if (!matchedData && !querySnapshot.empty) {
-                                const userDoc = querySnapshot.docs[0];
-                                matchedDocId = userDoc.id;
-                                matchedData = userDoc.data() || {};
-                            }
-                        }
+                        const found = await SolarisLogin.loadProfile(firebaseUser);
+                        if (auth.currentUser?.uid !== firebaseUser.uid) return; // signed out while waiting
+                        const matchedDocId = found?.id || null;
+                        const matchedData = found?.data || null;
 
                         if (matchedData) {
                             const resolvedPhoto = String(matchedData.photoUrl || matchedData.photoURL || matchedData.avatarUrl || firebaseUser.photoURL || '').trim();
@@ -43480,19 +43704,10 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                                 return;
                             }
                             
-                            // Auto-migrate to UID as document ID if it isn't already to satisfy Firestore Security Rules
-                            if (matchedDocId !== firebaseUser.uid) {
-                                try {
-                                    const { id: _stripLegacyId, ...migratedProfilePayload } = profileObj;
-                                    await db.collection("users").doc(firebaseUser.uid).set(migratedProfilePayload, { merge: true });
-                                    await db.collection("users").doc(matchedDocId).delete();
-                                    profileObj.id = firebaseUser.uid;
-                                } catch (e) {
-                                    console.warn("Migration failed, proceeding with old ID");
-                                }
-                            }
-
-                            localStorage.setItem(AUTH_LAST_ACTIVE_TS_KEY, String(Date.now()));
+                            try { // a full device storage must not stop the login
+                                sessionStorage.setItem(AUTH_SESSION_ACTIVE_KEY, '1');
+                                localStorage.setItem(AUTH_LAST_ACTIVE_TS_KEY, String(Date.now()));
+                            } catch (e) {}
                             setAuthBlockedMsg('');
                             setAuthState({ loading: false, userProfile: profileObj });
                         } else {
@@ -43537,11 +43752,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                         if (isQuotaErr && window.SolarisPayWayVerifier) {
                             window.SolarisPayWayVerifier.isQuotaExceeded = true;
                         }
-                        setAuthBlockedMsg(
-                            isQuotaErr
-                                ? 'Unable to verify your account right now because the database quota was reached. Please try again shortly.'
-                                : 'Unable to verify your account permissions due to a network or permission error. Please check your connection and try again.'
-                        );
+                        setAuthBlockedMsg(SolarisLogin.messageFor(error?.code));
                         await window.safeSignOut();
                         setAuthState({ loading: false, userProfile: null });
                     }
