@@ -11,7 +11,7 @@
      ============================================================================ -->
 <html lang="en">
     <head>
-    <meta name="solaris-build" content="Inventory - Phase 16 - 27 Dec 2026">
+    <meta name="solaris-build" content="Inventory - Phase 17 - 27 Dec 2026">
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
         <title>Purchase Order System</title>
@@ -2730,7 +2730,7 @@
             const refusedOwners = new Set();
             for (const row of rows.sort((a, b) => a.batchId - b.batchId)) {
                 if (refusedOwners.has(row.userId)) continue;
-                const newRecord = row.mutations.find(w => /^(sales|productMovement)\//.test(this._pathOf(w)) && (w.updateTransforms || []).some(t => t.fieldPath === 'timestamp'));
+                const newRecord = row.mutations.find(w => /^(sales|productMovement)\//.test(this._pathOf(w)) && (w.updateTransforms || []).some(t => t.fieldPath === 'arrivedAt' || t.fieldPath === 'timestamp'));
                 if (newRecord) {
                     const known = await this._request(`/${this._pathOf(newRecord)}?mask.fieldPaths=timestamp`);
                     if (known.status === 200) { await this._remove([row]); continue; } // had arrived, only the answer got lost
@@ -11988,6 +11988,7 @@
             const since = new Date(sinceMs);
             return {
                 edited: ['sales', [['updatedAt', '>', since]]],
+                arrived: ['sales', [['arrivedAt', '>', since]]], // also sales of earlier days that a POS sends late
                 voided: ['sales', [['voidedAt', '>', since]]],
                 partVoided: ['sales', [['lastVoidedAt', '>', since]]],
                 exchanged: ['sales', [['voidCreditRedeemedAt', '>', since]]],
@@ -11999,10 +12000,10 @@
             if (!this.changesSince) { this.changesSince = startedAt; return; } // nothing saved yet
             if ((this._isLive() && this.changesSince >= this._live.sinceMs) || startedAt - this._lastChangeCheck < 20000) return;
             const q = this._changeQueries(this.changesSince - this.OVERLAP_MS);
-            const [edited, voided, partVoided, exchanged, orders] = await Promise.all(
-                [q.edited, q.voided, q.partVoided, q.exchanged, q.orders].map(query => this._get(query))
+            const [arrived, edited, voided, partVoided, exchanged, orders] = await Promise.all(
+                [q.arrived, q.edited, q.voided, q.partVoided, q.exchanged, q.orders].map(query => this._get(query))
             );
-            const changedDays = await this._merge([...edited, ...voided, ...partVoided, ...exchanged], orders);
+            const changedDays = await this._merge([...arrived, ...edited, ...voided, ...partVoided, ...exchanged], orders);
             this.changesSince = startedAt;
             this._lastChangeCheck = startedAt;
             await this._save(changedDays);
@@ -12124,7 +12125,7 @@
         },
 
         // --- Live updates while a report is open ---
-        _isLive() { return Boolean(this._live) && this._live.ok.size === 6 && Array.from(this._live.ok.values()).every(Boolean); },
+        _isLive() { return Boolean(this._live) && this._live.ok.size === 7 && Array.from(this._live.ok.values()).every(Boolean); },
         useLive() {
             this._liveUsers += 1;
             clearTimeout(this._liveTimer);
