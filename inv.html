@@ -11,7 +11,7 @@
      ============================================================================ -->
 <html lang="en">
     <head>
-    <meta name="solaris-build" content="Inventory - Phase 13 - 27 Dec 2026">
+    <meta name="solaris-build" content="Inventory - Phase 14 - 27 Dec 2026">
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
         <title>Purchase Order System</title>
@@ -35971,7 +35971,7 @@
                     {activeTab === 'sys-config' && <SystemConfiguration userProfile={userProfile} />}
                     {activeTab === 'shops' && <ShopManagement />}
                     {activeTab === 'users' && <UserManagement userProfile={userProfile} />}
-                    {activeTab === 'devices' && <DeviceManagement />}
+                    {activeTab === 'devices' && <DeviceManagement userProfile={userProfile} />}
                     {activeTab === 'receipt-template' && <ReceiptTemplateSettings userProfile={userProfile} />}
                     {activeTab === 'khqr-payment' && <KHQRPaymentSettingsView shops={shops} currentAdminRecord={userProfile} />}
                     {activeTab === 'khqr-display-security' && <KHQRDisplaySecurityManager shops={shops} currentAdminRecord={userProfile} />}
@@ -39777,8 +39777,26 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
     };
 
     // --- NEW: Device Management Component ---
-    const DeviceManagement = () => {
-        const { devices, shops, currentDeviceId, setLocalDevice, systemConfig } = useData();
+    const DeviceManagement = ({ userProfile }) => {
+        const { devices: allDevices, shops, currentDeviceId, setLocalDevice, systemConfig } = useData();
+        const isAdmin = userProfile?.role === 'Admin';
+        const canKickOut = isAdmin || userProfile?.role === 'Shop Manager';
+        const [shopFilter, setShopFilter] = useState('');
+        const [statusFilter, setStatusFilter] = useState('');
+        const myShops = useMemo(
+            () => shops.filter(s => isAdmin || (userProfile?.assignedShops || []).includes(s.id)),
+            [shops, isAdmin, userProfile?.assignedShops]
+        );
+        const devices = useMemo(
+            () => allDevices
+                .filter(d => isAdmin || myShops.some(s => s.id === d.shopId))
+                .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), undefined, { numeric: true })),
+            [allDevices, isAdmin, myShops]
+        );
+        const shownDevices = devices.filter(d =>
+            (!shopFilter || d.shopId === shopFilter)
+            && (!statusFilter || (statusFilter === 'used') === Boolean(d.linkId))
+        );
         const [formData, setFormData] = useState({ name: '', shopId: '', code: '' });
         const [editId, setEditId] = useState(null);
         const [modal, setModal] = useState({ type: null, data: null });
@@ -39787,7 +39805,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
 
         const isPosLocked = systemConfig?.requireRegisteredTerminal === true;
         const linkedCount = devices.filter(d => d.linkId).length;
-        const [confirmAction, setConfirmAction] = useState(null); // 'lock' | 'unlock' | a terminal to release
+        const [confirmAction, setConfirmAction] = useState(null); // 'lock' | 'unlock' | a terminal to kick out
         const [isSaving, setIsSaving] = useState(false);
 
         const runConfirmedAction = async () => {
@@ -39801,7 +39819,11 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                     const removed = firebase.firestore.FieldValue.delete();
                     const batch = db.batch();
                     batch.update(db.collection('devices').doc(action.id), {
-                        linkId: removed, linkedAt: removed, linkedByUid: removed, linkedByName: removed, linkedBrowser: removed
+                        linkId: removed, linkedAt: removed, linkedByUid: removed, linkedByName: removed, linkedBrowser: removed,
+                        lastUsedAt: removed, lastUsedByUid: removed, lastUsedByName: removed,
+                        releasedAt: firebase.firestore.FieldValue.serverTimestamp(),
+                        releasedByUid: userProfile?.uid || auth.currentUser?.uid || '',
+                        releasedByName: userProfile?.name || userProfile?.email || 'Administrator'
                     });
                     batch.delete(db.collection('device_links').doc(action.id));
                     await batch.commit();
@@ -39811,7 +39833,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                 setModal({ type: 'message', data: {
                     title: 'Not Saved',
                     message: err?.code === 'permission-denied'
-                        ? 'The database did not allow this. Only an Admin can do it, and the newest database rules must be published.'
+                        ? 'The database did not allow this. Please check your role and shops, and that the newest database rules are published.'
                         : 'Please check the internet connection and try again.',
                     isError: true
                 } });
@@ -39879,12 +39901,14 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                 />
 
                 <ConfirmationModal
-                    title={confirmAction === 'lock' ? 'Lock POS' : confirmAction === 'unlock' ? 'Unlock POS' : 'Release Terminal'}
+                    title={confirmAction === 'lock' ? 'Lock POS' : confirmAction === 'unlock' ? 'Unlock POS' : 'Kick Out'}
                     message={confirmAction === 'lock'
                         ? `POS will open only on terminals in this list. ${linkedCount} of ${devices.length} are linked now. On every other POS device, the cashier must choose a free terminal before selling.`
                         : confirmAction === 'unlock'
                             ? 'Every staff login will be able to open POS on any device again.'
-                            : `Release "${confirmAction?.name}"? POS will close on the device that uses it now, and another device can take this terminal. Sales that are not in the cloud yet stay on that device.`}
+                            : `Kick out the device on "${confirmAction?.name}"? ${isPosLocked
+                                ? 'POS closes on that device at once and the terminal becomes free. An open shift stays open. If you do not know this person, set the account to Disactive in User & Permissions first.'
+                                : 'The terminal becomes free. The POS lock is off, so POS stays open on that device.'}`}
                     show={Boolean(confirmAction)}
                     onConfirm={runConfirmedAction}
                     onCancel={() => setConfirmAction(null)}
@@ -39909,19 +39933,19 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                                 {isPosLocked && linkedCount < devices.length && (
                                     <p className="text-xs text-amber-300 mt-1">
                                         <i className="fas fa-exclamation-triangle mr-1"></i>
-                                        {devices.length - linkedCount} free: the next device that signs in can take {devices.length - linkedCount === 1 ? 'it' : 'one'}. Delete terminals you do not need.
+                                        {devices.length - linkedCount} free: the next device that signs in can take {devices.length - linkedCount === 1 ? 'it' : 'one'}.{isAdmin ? ' Delete terminals you do not need.' : ''}
                                     </p>
                                 )}
                             </div>
                         </div>
-                        <button
+                        {isAdmin && <button
                             type="button"
                             disabled={isSaving || (!isPosLocked && devices.length === 0)}
                             onClick={() => setConfirmAction(isPosLocked ? 'unlock' : 'lock')}
                             className={`min-h-[42px] px-5 rounded-xl text-sm font-bold text-white transition shrink-0 disabled:opacity-50 ${isPosLocked ? 'bg-slate-600 hover:bg-slate-500' : 'bg-emerald-600 hover:bg-emerald-700'}`}
                         >
                             {isPosLocked ? 'Turn off' : 'Turn on POS lock'}
-                        </button>
+                        </button>}
                     </div>
                 </Card>
 
@@ -40045,65 +40069,86 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                 )}
 
                 {/* Registered Devices Table */}
-                <TableCard title={`Registered Devices & Terminals (${devices.length})`}>
-                    <div className="mb-4 pb-4 border-b border-slate-700 flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3">
-                        <p className="text-xs sm:text-sm text-slate-400">
-                            Register POS counter terminals and assign each terminal to a specific shop branch.
-                        </p>
-                        <button
-                            type="button"
-                            onClick={handleAddNew}
-                            className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 px-4 rounded-xl transition flex items-center justify-center gap-2 shrink-0 shadow-lg shadow-blue-900/20 text-sm"
+                <TableCard title={`Registered Devices & Terminals (${shownDevices.length === devices.length ? devices.length : `${shownDevices.length} of ${devices.length}`})`}>
+                    <div className="mb-4 pb-4 border-b border-slate-700 grid grid-cols-2 lg:flex lg:items-center gap-3">
+                        <select
+                            aria-label="Filter by shop"
+                            value={shopFilter}
+                            onChange={(e) => setShopFilter(e.target.value)}
+                            className="w-full lg:w-56 min-h-[42px] px-3 rounded-xl bg-slate-900 text-slate-200 border border-slate-700 text-sm font-semibold outline-none focus:border-blue-500"
                         >
-                            <i className="fas fa-plus"></i> Add New Device
-                        </button>
+                            <option value="">All Shops</option>
+                            {myShops.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                        </select>
+                        <select
+                            aria-label="Filter by status"
+                            value={statusFilter}
+                            onChange={(e) => setStatusFilter(e.target.value)}
+                            className="w-full lg:w-48 min-h-[42px] px-3 rounded-xl bg-slate-900 text-slate-200 border border-slate-700 text-sm font-semibold outline-none focus:border-blue-500"
+                        >
+                            <option value="">All Status</option>
+                            <option value="used">In use ({linkedCount})</option>
+                            <option value="free">Free ({devices.length - linkedCount})</option>
+                        </select>
+                        {isAdmin && (
+                            <button
+                                type="button"
+                                onClick={handleAddNew}
+                                className="col-span-2 lg:ml-auto min-h-[42px] bg-blue-600 hover:bg-blue-700 text-white font-bold px-4 rounded-xl transition flex items-center justify-center gap-2 shrink-0 shadow-lg shadow-blue-900/20 text-sm"
+                            >
+                                <i className="fas fa-plus"></i> Add New Device
+                            </button>
+                        )}
                     </div>
-                    {devices.length === 0 ? (
-                        <p className="text-center p-6 text-slate-400">No devices registered yet.</p>
+                    {!isPosLocked && devices.length > 0 && (
+                        <p className="mb-4 text-xs sm:text-sm text-amber-300">
+                            <i className="fas fa-info-circle mr-1.5"></i>The status changes by itself only while the POS lock is on.
+                        </p>
+                    )}
+                    {shownDevices.length === 0 ? (
+                        <p className="text-center p-6 text-slate-400">{devices.length === 0 ? 'No devices registered yet.' : 'No terminal matches this filter.'}</p>
                     ) : (
                         <div className="overflow-x-auto -mx-2 sm:mx-0">
-                            <table className="min-w-full divide-y divide-slate-700 whitespace-nowrap">
+                            <table className="min-w-full divide-y divide-slate-700">
                                 <thead className="bg-slate-900/50">
                                     <tr>
-                                        <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Terminal Name</th>
-                                        <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">POS Device</th>
-                                        <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Code</th>
-                                        <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Assigned Shop</th>
-                                        {!isPosLocked && <th className="px-4 py-3 text-center text-xs font-semibold text-slate-400 uppercase">This Browser</th>}
-                                        <th className="px-4 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Actions</th>
+                                        <th className="px-2 sm:px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Terminal Name</th>
+                                        <th className="hidden sm:table-cell px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Code</th>
+                                        <th className="hidden sm:table-cell px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Assigned Shop</th>
+                                        <th className="px-2 sm:px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Status</th>
+                                        {!isPosLocked && <th className="hidden sm:table-cell px-4 py-3 text-center text-xs font-semibold text-slate-400 uppercase">This Browser</th>}
+                                        <th className="px-2 sm:px-4 py-3 text-right text-xs font-semibold text-slate-400 uppercase">Actions</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-700">
-                                    {devices.map(dev => {
+                                    {shownDevices.map(dev => {
                                         const sName = shops.find(s => s.id === dev.shopId)?.name || 'Unknown Shop';
                                         const isCurrent = currentDeviceId === dev.id;
+                                        const linkedAt = safeToDate(dev.linkedAt);
+                                        const lastUsedAt = safeToDate(dev.lastUsedAt);
+                                        const isNewerUse = Boolean(lastUsedAt && (!linkedAt || lastUsedAt > linkedAt));
+                                        const usedAt = isNewerUse ? lastUsedAt : linkedAt;
                                         return (
-                                            <tr key={dev.id} className="hover:bg-slate-700/50 transition-colors">
-                                                <td className="px-4 py-3 text-sm font-bold text-slate-200">{dev.name}</td>
-                                                <td className="px-4 py-3 text-sm">
+                                            <tr key={dev.id} className="hover:bg-slate-700/50 transition-colors align-top sm:align-middle">
+                                                <td className="px-2 sm:px-4 py-3 text-sm font-bold text-slate-200">
+                                                    {dev.name}
+                                                    <div className="sm:hidden text-xs font-normal text-slate-400 mt-0.5">{sName}{dev.code ? ` (${dev.code})` : ''}</div>
+                                                </td>
+                                                <td className="hidden sm:table-cell px-4 py-3 text-sm font-mono text-slate-400 whitespace-nowrap">{dev.code || '-'}</td>
+                                                <td className="hidden sm:table-cell px-4 py-3 text-sm text-slate-300">{sName}</td>
+                                                <td className="px-2 sm:px-4 py-3 text-sm">
                                                     {dev.linkId ? (
-                                                        <div className="flex items-center gap-3">
-                                                            <div>
-                                                                <div className="font-bold text-emerald-400"><i className="fas fa-link mr-1.5"></i>{dev.linkedBrowser || 'Linked'}</div>
-                                                                <div className="text-xs text-slate-400">by {dev.linkedByName || '-'}{safeToDate(dev.linkedAt) ? `, ${safeFormatDateTime(dev.linkedAt)}` : ''}</div>
-                                                            </div>
-                                                            <button
-                                                                type="button"
-                                                                disabled={isSaving}
-                                                                onClick={() => setConfirmAction(dev)}
-                                                                className="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-red-600 text-slate-200 hover:text-white text-xs font-bold border border-slate-600 transition disabled:opacity-50"
-                                                            >
-                                                                Release
-                                                            </button>
-                                                        </div>
+                                                        <React.Fragment>
+                                                            <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 whitespace-nowrap">In use</span>
+                                                            <div className="text-xs text-slate-300 mt-1"><span className="block sm:inline font-semibold">{(isNewerUse ? dev.lastUsedByName : dev.linkedByName) || '-'}</span>{usedAt && <span className="block sm:inline sm:ml-2">{safeFormatDateTime(usedAt)}</span>}</div>
+                                                            <div className="text-xs text-slate-400">{dev.linkedBrowser || ''}</div>
+                                                        </React.Fragment>
                                                     ) : (
-                                                        <span className="text-slate-400">Free</span>
+                                                        <span className="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-700 text-slate-300 border border-slate-600">Free</span>
                                                     )}
                                                 </td>
-                                                <td className="px-4 py-3 text-sm font-mono text-slate-400">{dev.code || '-'}</td>
-                                                <td className="px-4 py-3 text-sm text-slate-300">{sName}</td>
                                                 {!isPosLocked && (
-                                                <td className="px-4 py-3 text-center">
+                                                <td className="hidden sm:table-cell px-4 py-3 text-center whitespace-nowrap">
                                                     {isCurrent ? (
                                                         <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
                                                             <i className="fas fa-check-circle mr-1"></i> Active
@@ -40119,13 +40164,34 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                                                     )}
                                                 </td>
                                                 )}
-                                                <td className="px-4 py-3 text-center space-x-3">
-                                                    <button type="button" onClick={() => handleEdit(dev)} className="p-1.5 text-blue-400 hover:text-blue-300 hover:bg-blue-900/30 rounded-lg transition" title="Edit Device">
-                                                        <i className="fas fa-edit"></i>
-                                                    </button>
-                                                    <button type="button" onClick={() => setModal({ type: 'confirmDelete', data: dev.id })} className="p-1.5 text-red-500 hover:text-red-400 hover:bg-red-900/30 rounded-lg transition" title="Delete Device">
-                                                        <i className="fas fa-trash"></i>
-                                                    </button>
+                                                <td className="px-2 sm:px-4 py-3">
+                                                    <div className="flex flex-wrap sm:flex-nowrap items-center justify-end gap-1.5">
+                                                        {canKickOut && dev.linkId && (
+                                                            <button
+                                                                type="button"
+                                                                disabled={isSaving}
+                                                                onClick={() => setConfirmAction(dev)}
+                                                                className="min-h-[36px] px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold whitespace-nowrap transition disabled:opacity-50"
+                                                            >
+                                                                <i className="fas fa-sign-out-alt mr-1.5"></i>Kick out
+                                                            </button>
+                                                        )}
+                                                        {!isPosLocked && (
+                                                            <button type="button" disabled={isCurrent} onClick={() => setLocalDevice(dev.id)} className="sm:hidden min-h-[36px] px-3 rounded-lg bg-slate-700 text-slate-200 border border-slate-600 text-xs font-bold whitespace-nowrap">
+                                                                {isCurrent ? 'This device' : 'Use Here'}
+                                                            </button>
+                                                        )}
+                                                        {isAdmin && (
+                                                            <React.Fragment>
+                                                                <button type="button" onClick={() => handleEdit(dev)} className="w-9 h-9 text-blue-400 hover:text-blue-300 hover:bg-blue-900/30 rounded-lg transition" title="Edit Device">
+                                                                    <i className="fas fa-edit"></i>
+                                                                </button>
+                                                                <button type="button" onClick={() => setModal({ type: 'confirmDelete', data: dev.id })} className="w-9 h-9 text-red-500 hover:text-red-400 hover:bg-red-900/30 rounded-lg transition" title="Delete Device">
+                                                                    <i className="fas fa-trash"></i>
+                                                                </button>
+                                                            </React.Fragment>
+                                                        )}
+                                                    </div>
                                                 </td>
                                             </tr>
                                         );
