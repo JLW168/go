@@ -11,7 +11,7 @@
      ============================================================================ -->
 <html lang="en">
     <head>
-    <meta name="solaris-build" content="Inventory - Phase 14 - 27 Dec 2026">
+    <meta name="solaris-build" content="Inventory - Phase 16 - 27 Dec 2026">
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
         <title>Purchase Order System</title>
@@ -2542,6 +2542,216 @@
         }
     };
 
+    // ========================================================================
+    // OUTBOX: watches the saves that have not reached the cloud yet
+    // Firestore keeps unsent saves in one line on this device and sends them in order. On a weak connection an upload can
+    // hang, and the library waits up to 10 minutes before it tries again, while everything behind it waits too.
+    // ========================================================================
+    // Firebase reconnects by itself. Calling enableNetwork() while it is doing that opens the upload line twice, and then the
+    // library stops with "INTERNAL ASSERTION FAILED": nothing is sent or received until the page is loaded again.
+    // Nothing in this app closes the network except `reconnect` below, so every other call has nothing to do.
+    const openFirestoreNetwork = db.enableNetwork.bind(db);
+    db.enableNetwork = () => Promise.resolve();
+
+    window.SolarisOutbox = {
+        DB_NAME: `firestore/${SOLARIS_APP_NAME}/${firebaseConfig.projectId}/main`,
+        CHECK_MS: 5000,
+        PATIENCE_MS: 20000,
+        unsent: 0,          // saves of the person who is signed in
+        oldestMs: 0,
+        unsentOfOthers: 0,  // saves of people who signed out before the internet came back
+        isUnreachable: false,
+        isMemoryOnly: false,
+        _firstId: null,
+        _firstSinceMs: 0,
+        _repairs: 0,
+        _isChecking: false,
+        _othersAfterMs: 0,
+        _listeners: new Set(),
+
+        subscribe(fn) { this._listeners.add(fn); return () => this._listeners.delete(fn); },
+        getState() {
+            return {
+                unsent: this.unsent, unsentOfOthers: this.unsentOfOthers, oldestUnsentMs: this.oldestMs,
+                isUnreachable: this.isUnreachable, isMemoryOnly: this.isMemoryOnly
+            };
+        },
+        _publish(next) {
+            const before = JSON.stringify(this.getState());
+            Object.assign(this, next);
+            if (JSON.stringify(this.getState()) !== before) this._listeners.forEach(fn => { try { fn(); } catch (e) {} });
+        },
+
+        // The library's own list. It is only read here, except for finished saves of other people and old catalog uploads
+        async _withQueue(mode, work) {
+            const idb = await new Promise((resolve, reject) => {
+                const req = indexedDB.open(this.DB_NAME);
+                req.onupgradeneeded = () => req.transaction.abort(); // does not exist yet: leave that to the library
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error);
+            });
+            try {
+                const stores = ['mutations', 'documentMutations', 'documentOverlays'];
+                if (!stores.every(name => idb.objectStoreNames.contains(name))) return null;
+                return await new Promise((resolve, reject) => {
+                    const tx = idb.transaction(stores, mode);
+                    const result = work(...stores.map(name => tx.objectStore(name)));
+                    tx.oncomplete = () => resolve(result?.result);
+                    tx.onerror = tx.onabort = () => reject(tx.error);
+                });
+            } finally {
+                idb.close();
+            }
+        },
+        async readQueue() {
+            const count = await this._withQueue('readonly', mutations => mutations.count()).catch(() => 0);
+            if (!count) return [];
+            return (await this._withQueue('readonly', mutations => mutations.getAll()).catch(() => [])) || [];
+        },
+        // Takes a save out of the line, with its entries in the two lists that point to it
+        _remove(rows) {
+            const ids = new Set(rows.map(r => r.batchId));
+            return this._withQueue('readwrite', (mutations, pointers, overlays) => {
+                ids.forEach(id => mutations.delete(id));
+                pointers.openCursor().onsuccess = (e) => {
+                    const cursor = e.target.result;
+                    if (!cursor) return;
+                    if (ids.has(cursor.key[2])) cursor.delete();
+                    cursor.continue();
+                };
+                overlays.openCursor().onsuccess = (e) => {
+                    const cursor = e.target.result;
+                    if (!cursor) return;
+                    if (ids.has(cursor.value.largestBatchId)) cursor.delete();
+                    cursor.continue();
+                };
+            });
+        },
+        _pathOf(write) { return String(write.update?.name || write.delete || write.verify || '').split('/documents/')[1] || ''; },
+
+        // Versions before 27 Dec 2026 put the large online catalog into this line, in front of the sales.
+        // Started before the library opens its database. The catalog is published again later
+        async removeOldCatalogUploads() {
+            try {
+                const rows = (await this.readQueue()).filter(r => r.mutations.length > 0 && r.mutations.every(w => this._pathOf(w).startsWith('b2c_catalog/')));
+                if (rows.length > 0) await this._remove(rows);
+            } catch (e) {}
+        },
+
+        async _request(path, options = {}, timeoutMs = 10000) {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+            try {
+                const token = await Promise.race([
+                    auth.currentUser.getIdToken(),
+                    new Promise((_, reject) => ctrl.signal.addEventListener('abort', () => reject(new Error('timeout'))))
+                ]);
+                return await fetch(`https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents${path}`, {
+                    ...options,
+                    headers: { Authorization: `Bearer ${token}`, ...(options.body ? { 'Content-Type': 'application/json' } : {}) },
+                    cache: 'no-store',
+                    signal: options.signal || ctrl.signal
+                });
+            } finally {
+                clearTimeout(timer);
+            }
+        },
+        async canReachCloud() {
+            if (navigator.onLine === false || !auth.currentUser) return false;
+            try {
+                return (await this._request('/system/config?mask.fieldPaths=appName')).status < 500;
+            } catch (e) {
+                return false;
+            }
+        },
+        // Closes the hanging connection and opens a new one. Unsent saves stay in the line and go out again
+        async reconnect() {
+            if (window.SolarisQuotaGuard?.isTripped) return;
+            await db.disableNetwork();
+            await openFirestoreNetwork();
+        },
+        // The cashier asks for it: do not wait for the automatic check
+        async pushNow() {
+            await this.check();
+            if (this.unsent > 0 && Date.now() - this._firstSinceMs > 4000 && await this.canReachCloud()) {
+                this._firstSinceMs = Date.now();
+                await this.reconnect();
+            }
+            this._othersAfterMs = 0;
+        },
+
+        async check() {
+            if (this._isChecking) return;
+            this._isChecking = true;
+            try {
+                const uid = auth.currentUser?.uid || '';
+                const rows = await this.readQueue();
+                const mine = rows.filter(r => r.userId === uid);
+                const others = rows.filter(r => r.userId !== uid);
+                const now = Date.now();
+                if (this._firstId !== (mine[0]?.batchId ?? null)) {
+                    this._firstId = mine[0]?.batchId ?? null; // the line moves
+                    this._firstSinceMs = now;
+                    this._repairs = 0;
+                }
+                this._publish({
+                    unsent: mine.length,
+                    oldestMs: rows.reduce((min, r) => Math.min(min, r.localWriteTimeMs), Infinity) === Infinity ? 0 : Math.min(...rows.map(r => r.localWriteTimeMs)),
+                    unsentOfOthers: others.length,
+                    ...(rows.length === 0 ? { isUnreachable: false } : {})
+                });
+                if (!uid) return;
+                if (mine.length > 0) {
+                    // A large save needs time on a slow line (counted with 4 KB per second); each repair waits longer
+                    const needsMs = JSON.stringify(mine[0].mutations).length / 4;
+                    const patienceMs = Math.min(300000, (this.PATIENCE_MS + needsMs) * 2 ** this._repairs);
+                    if (now - this._firstSinceMs < patienceMs) return;
+                    const isReachable = await this.canReachCloud();
+                    this._publish({ isUnreachable: !isReachable });
+                    if (!isReachable) return;
+                    console.info(`Cloud connection was hanging with ${mine.length} unsent saves. Connecting again.`);
+                    this._repairs += 1;
+                    this._firstSinceMs = Date.now();
+                    await this.reconnect();
+                } else if (others.length > 0 && now > this._othersAfterMs) {
+                    this._othersAfterMs = now + 60000;
+                    await this._sendForOthers(others);
+                }
+            } catch (e) {
+                console.warn('Unsent saves could not be checked:', e?.message);
+            } finally {
+                this._isChecking = false;
+            }
+        },
+
+        // The library sends saves only while their owner is signed in. After a change of cashier the next person sends them:
+        // the same saves, in the same order. What the database refuses stays here for its owner.
+        async _sendForOthers(rows) {
+            const refusedOwners = new Set();
+            for (const row of rows.sort((a, b) => a.batchId - b.batchId)) {
+                if (refusedOwners.has(row.userId)) continue;
+                const newRecord = row.mutations.find(w => /^(sales|productMovement)\//.test(this._pathOf(w)) && (w.updateTransforms || []).some(t => t.fieldPath === 'timestamp'));
+                if (newRecord) {
+                    const known = await this._request(`/${this._pathOf(newRecord)}?mask.fieldPaths=timestamp`);
+                    if (known.status === 200) { await this._remove([row]); continue; } // had arrived, only the answer got lost
+                    if (known.status !== 404) return;
+                }
+                const res = await this._request(':commit', { method: 'POST', body: JSON.stringify({ writes: row.mutations }) }, 45000);
+                if (res.ok) await this._remove([row]);
+                else if (res.status >= 400 && res.status < 500 && res.status !== 429) refusedOwners.add(row.userId);
+                else return;
+            }
+            const left = (await this.readQueue()).filter(r => r.userId !== auth.currentUser?.uid).length;
+            this._publish({ unsentOfOthers: left });
+        },
+
+        start() {
+            setInterval(() => this.check(), this.CHECK_MS);
+            window.addEventListener('online', () => { this._othersAfterMs = 0; setTimeout(() => this.check(), 1500); });
+        }
+    };
+    window.SolarisOutbox.removeOldCatalogUploads();
+
     // FIX: Use experimentalAutoDetectLongPolling instead of forcing useFetchStreams: false with experimentalForceLongPolling: true.
     // Combining experimentalForceLongPolling: true + useFetchStreams: false in Firebase v9.22.2 causes
     // "FirebaseError: the first request in a stream cannot contain writes" when submitting POs or Transfers!
@@ -2558,6 +2768,7 @@
             console.warn("Firestore persistence is not supported by this browser.");
         }
     });
+    window.SolarisOutbox.start();
 
     // ============================================================================
     // PHASE 1: SOLARIS KHQR & ABA PAYWAY GLOBAL ENGINES (Compat SDK Bridge)
@@ -5291,6 +5502,7 @@
         _metaReadMs: 0,
         _isBusy: false,
         _isStopped: false,
+        _pausedUntilMs: 0,
         _photoHashes: new Map(),
 
         start() {
@@ -5349,6 +5561,7 @@
 
         async check() {
             if (this._isBusy || this._isStopped || !auth.currentUser || navigator.onLine === false) return;
+            if (Date.now() < this._pausedUntilMs || this.isLineBusy()) return;
             this._isBusy = true;
             try {
                 let local = this.readLocalCatalog();
@@ -5413,6 +5626,39 @@
             }
         },
 
+        // Sales come first, and a slow line is not used for photos: another device can publish the catalog
+        isLineBusy() {
+            const line = navigator.connection;
+            return window.SolarisOutbox.unsent > 0 || window.SolarisOutbox.isUnreachable
+                || line?.saveData === true || /2g|3g/.test(line?.effectiveType || '');
+        },
+        // Uploads apart from the line of saves, so it can never hold up a sale, and stops as soon as one is waiting
+        async upload(docId, fields) {
+            const ctrl = new AbortController();
+            const startedAt = Date.now();
+            const watch = setInterval(() => {
+                if (window.SolarisOutbox.unsent > 0 || Date.now() - startedAt > 45000) ctrl.abort();
+            }, 1000);
+            const toValue = (v) => (typeof v === 'string' ? { stringValue: v }
+                : Array.isArray(v) ? { arrayValue: { values: v.map(toValue) } } : { integerValue: String(Math.round(v)) });
+            try {
+                const res = await window.SolarisOutbox._request(`/b2c_catalog/${docId}`, {
+                    method: 'PATCH',
+                    signal: ctrl.signal,
+                    body: JSON.stringify({ fields: Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, toValue(v)])) })
+                }, 60000);
+                if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { code: res.status === 403 ? 'permission-denied' : 'upload-failed' });
+            } catch (e) {
+                if (ctrl.signal.aborted) {
+                    this._pausedUntilMs = Date.now() + 30 * 60 * 1000;
+                    throw new Error('stopped, the internet is slow or a sale is waiting');
+                }
+                throw e;
+            } finally {
+                clearInterval(watch);
+            }
+        },
+
         async writeChunks(kind, chunks, toDoc) {
             const previous = this._meta?.[kind] || [];
             const hashes = [];
@@ -5420,7 +5666,7 @@
                 const { hash, json } = toDoc(chunks[i].entries);
                 hashes.push(hash);
                 if (previous[i] !== hash || previous.length !== chunks.length) {
-                    await db.collection('b2c_catalog').doc(`${kind}_${i}`).set({ hash, json: json() });
+                    await this.upload(`${kind}_${i}`, { hash, json: json() });
                 }
                 await new Promise(r => setTimeout(r)); // keep the screen responsive
             }
@@ -5465,7 +5711,7 @@
                 data,
                 images
             };
-            await db.collection('b2c_catalog').doc('meta').set(meta);
+            await this.upload('meta', meta);
             this._meta = meta;
             this._metaReadMs = Date.now();
         }
@@ -11457,6 +11703,9 @@
         _live: null,                       // { sinceMs, ok: Map(listener -> up to date?), unsubs }
         _liveUsers: 0,
         _liveTimer: null,
+        _liveDocs: new Map(),              // received while listening: id -> { at, collection, doc }
+        _isSlowLine: false,
+        _reloading: null,
 
         subscribe(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); },
         notify() { this.version += 1; this.listeners.forEach(fn => { try { fn(); } catch (e) {} }); },
@@ -11556,8 +11805,10 @@
                 this.savedAt = meta.result.savedAt;
                 const shown = this.days;
                 this.days = new Map();
-                await this._loadDays(ids);
+                this._reloading = this._loadDays(ids); // new sales wait for this moment
+                await this._reloading;
                 shown.forEach((rec, id) => { if (!this.days.has(id)) this.days.set(id, rec); }); // not saved by the other tab
+                this._reloading = null;
             } catch (e) {}
         },
         forgetMemory() {
@@ -11668,6 +11919,7 @@
             try {
                 docs = await this._getFast(collection, conditions);
             } catch (e) {
+                if (e?.code === 'timeout') throw e; // the line is slow, the normal way would be slower
                 console.info(`Fast reading of ${collection} not possible, using the normal way:`, e?.message);
             }
             if (!docs) {
@@ -11682,7 +11934,11 @@
             const OPS = { '>': 'GREATER_THAN', '>=': 'GREATER_THAN_OR_EQUAL', '<=': 'LESS_THAN_OR_EQUAL' };
             const toValue = (v) => (v instanceof Date ? { timestampValue: v.toISOString() } : { integerValue: String(v) });
             const ctrl = new AbortController();
-            const timer = setTimeout(() => ctrl.abort(), 20000);
+            // Gives up when nothing arrives for 25 seconds, not while a slow answer is still coming in
+            let timer = null;
+            const waitOn = () => { clearTimeout(timer); timer = setTimeout(() => ctrl.abort(), 25000); };
+            waitOn();
+            const startedAt = Date.now();
             try {
                 const res = await fetch(
                     `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(firebaseConfig.projectId)}/databases/(default)/documents:runQuery`,
@@ -11704,10 +11960,22 @@
                     }
                 );
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                return (await res.json()).filter(row => row.document).map(({ document: d }) => ({
+                const decoder = new TextDecoder();
+                const reader = res.body.getReader();
+                let text = '';
+                for (let part = await reader.read(); !part.done; part = await reader.read()) {
+                    waitOn();
+                    text += decoder.decode(part.value, { stream: true });
+                }
+                if (Date.now() - startedAt > 4000) this._isSlowLine = true;
+                return JSON.parse(text + decoder.decode()).filter(row => row.document).map(({ document: d }) => ({
                     id: d.name.split('/').pop(),
                     ...SolarisLogin.fromRestFields(d.fields)
                 }));
+            } catch (e) {
+                if (!ctrl.signal.aborted) throw e;
+                this._isSlowLine = true;
+                throw Object.assign(new Error('No answer in time'), { code: 'timeout' });
             } finally {
                 clearTimeout(timer);
             }
@@ -11729,7 +11997,7 @@
         async _syncChanges() {
             const startedAt = Date.now();
             if (!this.changesSince) { this.changesSince = startedAt; return; } // nothing saved yet
-            if (this._isLive() || startedAt - this._lastChangeCheck < 20000) return;
+            if ((this._isLive() && this.changesSince >= this._live.sinceMs) || startedAt - this._lastChangeCheck < 20000) return;
             const q = this._changeQueries(this.changesSince - this.OVERLAP_MS);
             const [edited, voided, partVoided, exchanged, orders] = await Promise.all(
                 [q.edited, q.voided, q.partVoided, q.exchanged, q.orders].map(query => this._get(query))
@@ -11752,6 +12020,9 @@
                 this.days.set(id, { id, sales: [], orders: [], until: 0, verifiedAt: startedAt });
             });
             await this._merge(sales, orders);
+            // New sales that came in while this answer was on its way
+            const recent = Array.from(this._liveDocs.values()).filter(d => d.at >= startedAt);
+            await this._merge(recent.filter(d => d.collection === 'sales').map(d => d.doc), recent.filter(d => d.collection !== 'sales').map(d => d.doc));
             [...replaceDays, ...touchDays].forEach(id => {
                 const rec = this.days.get(id);
                 this.days.set(id, { ...rec, until: Math.min(startedAt, parseLocalDateInput(id, true).getTime()) });
@@ -11776,14 +12047,17 @@
             const total = (kind) => recs.reduce((sum, r) => sum + r[kind].length, 0);
             if (sales !== total('sales') || orders !== total('orders')) {
                 if (segment.replaceDays.length === 1) return [segment];
-                const singleDays = segment.replaceDays.map(id => ({
-                    from: parseLocalDateInput(id, false).getTime(), to: parseLocalDateInput(id, true).getTime(), replaceDays: [id], touchDays: []
-                }));
-                return (await Promise.all(singleDays.map(day => this._verify(day)))).flat();
+                return (await Promise.all(this._singleDays(segment).map(day => this._verify(day)))).flat();
             }
             recs.forEach(r => this.days.set(r.id, { ...r, verifiedAt: Date.now() }));
             await this._save(segment.replaceDays);
             return [];
+        },
+        _singleDays(segment) {
+            if (segment.replaceDays.length <= 1) return [segment];
+            return segment.replaceDays.map(id => ({
+                from: parseLocalDateInput(id, false).getTime(), to: parseLocalDateInput(id, true).getTime(), replaceDays: [id], touchDays: []
+            }));
         },
         _plan(startDate, endDate, force) {
             const now = Date.now();
@@ -11793,7 +12067,8 @@
                 const start = parseLocalDateInput(id, false).getTime();
                 const prev = list[list.length - 1];
                 const dayAfter = parseLocalDateInput(id, true).getTime() + 1;
-                if (prev && prev.replaceDays.length > 0 && prev.replaceDays.length < this.CHUNK_DAYS && prev.from === dayAfter) {
+                // Today comes alone and first
+                if (prev && prev.replaceDays.length > 0 && prev.replaceDays.length < this.CHUNK_DAYS && prev.from === dayAfter && prev.replaceDays[0] !== getLocalDateString()) {
                     prev.from = start;
                     prev.replaceDays.push(id);
                 } else {
@@ -11829,7 +12104,10 @@
                     if (this._reads >= this.READ_LIMIT) return { isTruncated: true };
                     if (!isStillNeeded() || this.uid !== uid) return { isTruncated: false };
                     if (download.length > 0) {
-                        await Promise.all(download.splice(0, 5).map(segment => this._syncSegment(segment)));
+                        // On a slow line one day at a time: every finished day is saved and counts
+                        if (this._isSlowLine) download.splice(0, 1, ...this._singleDays(download[0]));
+                        const isToday = download[0].to >= Date.now();
+                        await Promise.all(download.splice(0, this._isSlowLine || isToday ? 1 : 5).map(segment => this._syncSegment(segment)));
                     } else {
                         await changes;
                         if (changesError) break;
@@ -11850,7 +12128,8 @@
         useLive() {
             this._liveUsers += 1;
             clearTimeout(this._liveTimer);
-            this._queue = this._queue.then(() => { if (this._liveUsers > 0 && !this._live && this.uid) this._startLive(); }).catch(() => {});
+            // Does not wait for older days: on a slow line these can take minutes
+            this.hydrate().then(() => { if (this._liveUsers > 0 && !this._live && this.uid) this._startLive(); }).catch(() => {});
             return () => {
                 this._liveUsers -= 1;
                 if (this._liveUsers === 0) this._liveTimer = setTimeout(() => this._stopLive(), this.KEEP_LIVE_MS);
@@ -11872,6 +12151,7 @@
                         if (change.type === 'removed') this._recheck(collection, change.doc.id);
                         else docs.push({ id: change.doc.id, ...change.doc.data() });
                     });
+                    docs.forEach(doc => this._liveDocs.set(doc.id, { at: Date.now(), collection, doc }));
                     if (docs.length > 0) this._applyLive(collection === 'sales' ? docs : [], collection === 'sales' ? [] : docs);
                 }, (err) => {
                     console.warn('Live sales paused, retrying:', err?.code || err?.message);
@@ -11882,7 +12162,8 @@
             });
         },
         _applyLive(sales, orders) {
-            this._queue = this._queue.then(async () => {
+            this._liveQueue = (this._liveQueue || Promise.resolve()).then(async () => {
+                await this._reloading;
                 const today = getLocalDateString();
                 await this._loadDays([today]);
                 if (!this.days.has(today)) {
@@ -11898,6 +12179,8 @@
         // Everything up to now has arrived, so the next visit starts from here
         _stampLive() {
             if (!this._isLive()) return;
+            // Changes from before listening began are not checked yet: the next check must still start there
+            if (this.changesSince && this.changesSince < this._live.sinceMs) return;
             const now = Date.now();
             this.changesSince = now;
             const rec = this.days.get(getLocalDateString());
@@ -11909,6 +12192,7 @@
             this._stampLive();
             this._live.unsubs.forEach(unsub => unsub());
             this._live = null;
+            this._liveDocs.clear();
             if (this.uid) this._save([getLocalDateString()]);
         },
         // Left a listener: deleted, or an edit was refused and rolled back. One read tells which.
@@ -12056,6 +12340,7 @@
         const [version, setVersion] = useState(0);
         const rangeKey = `${startDate}__${endDate}`;
         const [answeredRange, setAnsweredRange] = useState('');
+        const [attempt, setAttempt] = useState(0);
 
         useEffect(() => {
             if (!isEnabled) return;
@@ -12066,11 +12351,12 @@
         useEffect(() => {
             if (!isEnabled) return;
             setAnsweredRange('');
+            let retryTimer = null;
             let query = db.collection(collection)
                 .where(field, '>=', parseLocalDateInput(startDate, false))
                 .where(field, '<=', parseLocalDateInput(endDate, true));
             if (newestOnly) query = query.orderBy(field, 'desc').limit(newestOnly);
-            return query.onSnapshot({ includeMetadataChanges: true }, (snap) => {
+            const stop = query.onSnapshot({ includeMetadataChanges: true }, (snap) => {
                 const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
                 const isAnswer = !snap.metadata.fromCache;
                 const isCut = newestOnly > 0 && docs.length === newestOnly;
@@ -12079,8 +12365,11 @@
             }, (err) => {
                 console.warn(`${collection}: showing the copy saved on this device:`, err?.code || err?.message);
                 setAnsweredRange(`${rangeKey}__failed`);
+                // After an error the library stops listening for good, so start again
+                retryTimer = setTimeout(() => setAttempt(n => n + 1), 20000);
             });
-        }, [isEnabled, collection, field, startDate, endDate, newestOnly]);
+            return () => { stop(); clearTimeout(retryTimer); };
+        }, [isEnabled, collection, field, startDate, endDate, newestOnly, attempt]);
 
         const saved = useMemo(() => ReportCache.read(collection, field, startDate, endDate), [collection, field, startDate, endDate, version]);
         return {
@@ -12103,15 +12392,18 @@
         useEffect(() => {
             if (!isEnabled) return;
             let active = true;
+            let retryTimer = null;
             setStatus({ isSyncing: true, hasError: false, isTruncated: false, rangeKey });
             SalesStore.showSaved(startDate, endDate).catch(() => {});
             SalesStore.sync(startDate, endDate, { force: request.force, isStillNeeded: () => active })
                 .then(result => { if (active) setStatus({ isSyncing: false, hasError: false, isTruncated: result.isTruncated, rangeKey }); })
                 .catch(err => {
                     console.warn('Sales could not be updated:', err?.code || err?.message);
-                    if (active) setStatus({ isSyncing: false, hasError: true, isTruncated: false, rangeKey });
+                    if (!active) return;
+                    setStatus({ isSyncing: false, hasError: true, isTruncated: false, rangeKey });
+                    retryTimer = setTimeout(() => setRequest(prev => ({ id: prev.id + 1, force: false })), 15000);
                 });
-            return () => { active = false; };
+            return () => { active = false; clearTimeout(retryTimer); };
         }, [startDate, endDate, isEnabled, request]);
         useEffect(() => (isEnabled ? SalesStore.useLive() : undefined), [isEnabled]);
 
