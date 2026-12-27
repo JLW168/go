@@ -11,7 +11,7 @@
      ============================================================================ -->
 <html lang="en">
     <head>
-    <meta name="solaris-build" content="Inventory - Phase 11 - 27 Dec 2026">
+    <meta name="solaris-build" content="Inventory - Phase 12 - 27 Dec 2026">
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
         <title>Purchase Order System</title>
@@ -9748,11 +9748,27 @@
         <h3 className="text-xl md:text-2xl font-semibold text-slate-100 mb-4 md:mb-6 border-b border-slate-600 pb-4">{children}</h3>
     ));
 
-    const TableCard = memo(({ title, children }) => (
+    // Drop list with an icon on the left. Two of them fit side by side on a phone
+    const FilterSelect = ({ icon, className = '', children, ...props }) => (
+        <div className={`relative min-w-0 ${className}`}>
+            <i className={`fas ${icon} absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 text-xs pointer-events-none`}></i>
+            <select
+                {...props}
+                className="w-full bg-slate-700 text-white pl-7 sm:pl-8 pr-5 sm:pr-7 py-2 rounded-xl border border-slate-600 focus:border-blue-500 text-xs sm:text-sm font-semibold outline-none appearance-none cursor-pointer truncate h-[42px]"
+            >
+                {children}
+            </select>
+            <i className="fas fa-chevron-down text-slate-400 absolute right-2 sm:right-3 top-1/2 -translate-y-1/2 text-[10px] pointer-events-none"></i>
+        </div>
+    );
+
+    // `toolbar` stays in place while the table is swiped sideways
+    const TableCard = memo(({ title, toolbar, children }) => (
         <Card>
-            <div className="flex flex-col md:flex-row justify-between md:items-center mb-4">
-                <h4 className="text-lg md:text-xl font-semibold text-slate-200 mb-4 md:mb-0">{title}</h4>
+            <div className={`flex flex-col md:flex-row justify-between md:items-center ${toolbar ? 'mb-3 md:mb-4' : 'mb-4'}`}>
+                <h4 className={`text-lg md:text-xl font-semibold text-slate-200 ${toolbar ? '' : 'mb-4 md:mb-0'}`}>{title}</h4>
             </div>
+            {toolbar}
             <div className="overflow-x-auto">
                 {children}
             </div>
@@ -13796,55 +13812,55 @@
 
                 {/* Top Sub-Navigation Tabs */}
                 <Card className="p-2 sm:p-3">
-                    <div className="flex flex-wrap gap-2">
+                    <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2">
                         <button
                             type="button"
                             onClick={() => setActiveTab('customers')}
-                            className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 transition ${
+                            className={`min-w-0 px-3 sm:px-4 py-2.5 sm:py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 transition ${
                                 activeTab === 'customers'
                                     ? 'bg-blue-600 text-white shadow'
                                     : 'bg-slate-900/60 text-slate-400 hover:text-white hover:bg-slate-800'
                             }`}
                         >
                             <i className="fas fa-users"></i>
-                            <span>Customer Directory ({enrichedCustomers.length})</span>
+                            <span className="truncate"><span className="hidden sm:inline">Customer </span>Directory ({enrichedCustomers.length})</span>
                         </button>
                         <button
                             type="button"
                             onClick={() => setActiveTab('loyalty')}
-                            className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 transition ${
+                            className={`min-w-0 px-3 sm:px-4 py-2.5 sm:py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 transition ${
                                 activeTab === 'loyalty'
                                     ? 'bg-amber-500 text-slate-950 font-black shadow'
                                     : 'bg-slate-900/60 text-slate-400 hover:text-white hover:bg-slate-800'
                             }`}
                         >
                             <i className="fas fa-crown"></i>
-                            <span>Loyalty Program ({(loyaltyRules || []).length})</span>
+                            <span className="truncate">Loyalty<span className="hidden sm:inline"> Program</span> ({(loyaltyRules || []).length})</span>
                         </button>
                         <button
                             type="button"
                             onClick={() => setActiveTab('redeem-report')}
-                            className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 transition ${
+                            className={`min-w-0 px-3 sm:px-4 py-2.5 sm:py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 transition ${
                                 activeTab === 'redeem-report'
                                     ? 'bg-pink-600 text-white shadow'
                                     : 'bg-slate-900/60 text-slate-400 hover:text-white hover:bg-slate-800'
                             }`}
                         >
                             <i className="fas fa-gift"></i>
-                            <span>Redeem &amp; Expiration Report</span>
+                            <span className="truncate">Redeem<span className="hidden sm:inline"> &amp; Expiration</span> Report</span>
                         </button>
                         {canViewPurchaseLog && (
                             <button
                                 type="button"
                                 onClick={() => setActiveTab('purchase-log')}
-                                className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 transition ${
+                                className={`min-w-0 px-3 sm:px-4 py-2.5 sm:py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 transition ${
                                     activeTab === 'purchase-log'
                                         ? 'bg-emerald-600 text-white shadow'
                                         : 'bg-slate-900/60 text-slate-400 hover:text-white hover:bg-slate-800'
                                 }`}
                             >
                                 <i className="fas fa-shoe-prints"></i>
-                                <span>Purchase Log</span>
+                                <span className="truncate">Purchase Log</span>
                             </button>
                         )}
                     </div>
@@ -13855,54 +13871,62 @@
                 {activeTab === 'purchase-log' && canViewPurchaseLog ? (
                     <CustomerPurchaseLog customers={customers} customersLoading={customersLoading} shops={shops} isAdmin={isAdminUser} canSeeShop={canSeeShop} />
                 ) : activeTab === 'customers' ? (
-                    <TableCard title={`Customer Directory (${filteredCustomers.length})`}>
-                        <div className="mb-4 pb-4 border-b border-slate-700 flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-3">
-                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 flex-1">
-                                <div className="relative">
+                    <TableCard
+                        title={`Customer Directory (${filteredCustomers.length})`}
+                        toolbar={(
+                        <div className="mb-4 pb-4 border-b border-slate-700 flex flex-col lg:flex-row justify-between items-stretch lg:items-center gap-2.5 lg:gap-3">
+                            {/* Phone: Shop | Source, then Status | Search */}
+                            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 flex-1 min-w-0">
+                                <FilterSelect
+                                    icon="fa-store text-orange-400"
+                                    aria-label="Shop"
+                                    value={custShopFilter}
+                                    onChange={e => setCustShopFilter(e.target.value)}
+                                >
+                                    <option value="All">All Shops</option>
+                                    {(shops || []).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                                </FilterSelect>
+                                <FilterSelect
+                                    icon="fa-layer-group text-cyan-400"
+                                    aria-label="Source"
+                                    value={custSourceFilter}
+                                    onChange={e => setCustSourceFilter(e.target.value)}
+                                >
+                                    <option value="All">All Sources ({customerDirectoryCounts.total})</option>
+                                    <option value="B2C">B2C ({customerDirectoryCounts.b2c})</option>
+                                    <option value="Local">Local ({customerDirectoryCounts.local})</option>
+                                </FilterSelect>
+                                <FilterSelect
+                                    icon="fa-user-check text-emerald-400"
+                                    aria-label="Status"
+                                    value={custStatusFilter}
+                                    onChange={e => setCustStatusFilter(e.target.value)}
+                                >
+                                    <option value="All">All Status ({customerDirectoryCounts.total})</option>
+                                    <option value="active">Active ({customerDirectoryCounts.active})</option>
+                                    <option value="inactive">Inactive ({customerDirectoryCounts.inactive})</option>
+                                </FilterSelect>
+                                <div className="relative min-w-0 sm:order-first">
                                     <input
                                         type="text"
                                         value={custSearch}
                                         onChange={e => setCustSearch(e.target.value)}
-                                        placeholder="Search name, phone, note, Telegram..."
-                                        className="w-full bg-slate-700 text-white pl-9 pr-8 py-2 rounded-xl border border-slate-600 focus:border-blue-500 outline-none text-xs sm:text-sm h-[40px]"
+                                        placeholder="Name or phone"
+                                        title="Search name, phone, note or Telegram"
+                                        className="w-full bg-slate-700 text-white pl-8 pr-9 py-2 rounded-xl border border-slate-600 focus:border-blue-500 outline-none text-xs sm:text-sm h-[42px]"
                                     />
                                     <i className="fas fa-search absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
                                     {custSearch && (
                                         <button
                                             type="button"
                                             onClick={() => setCustSearch('')}
-                                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                                            aria-label="Clear search"
+                                            className="absolute inset-y-0 right-0 px-3 text-slate-400 hover:text-white"
                                         >
                                             <i className="fas fa-times-circle text-xs"></i>
                                         </button>
                                     )}
                                 </div>
-                                <select
-                                    value={custShopFilter}
-                                    onChange={e => setCustShopFilter(e.target.value)}
-                                    className="bg-slate-700 text-white px-3 py-2 rounded-xl border border-slate-600 text-xs sm:text-sm outline-none h-[40px]"
-                                >
-                                    <option value="All">All Shops</option>
-                                    {(shops || []).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-                                </select>
-                                <select
-                                    value={custSourceFilter}
-                                    onChange={e => setCustSourceFilter(e.target.value)}
-                                    className="bg-slate-700 text-white px-3 py-2 rounded-xl border border-slate-600 text-xs sm:text-sm outline-none h-[40px]"
-                                >
-                                    <option value="All">All Sources ({customerDirectoryCounts.total})</option>
-                                    <option value="B2C">B2C ({customerDirectoryCounts.b2c})</option>
-                                    <option value="Local">Local ({customerDirectoryCounts.local})</option>
-                                </select>
-                                <select
-                                    value={custStatusFilter}
-                                    onChange={e => setCustStatusFilter(e.target.value)}
-                                    className="bg-slate-700 text-white px-3 py-2 rounded-xl border border-slate-600 text-xs sm:text-sm outline-none h-[40px]"
-                                >
-                                    <option value="All">All Status ({customerDirectoryCounts.total})</option>
-                                    <option value="active">Active ({customerDirectoryCounts.active})</option>
-                                    <option value="inactive">Inactive ({customerDirectoryCounts.inactive})</option>
-                                </select>
                             </div>
                             <div className="flex items-center gap-2 shrink-0">
                                 {hasActiveCustomerFilters && (
@@ -13914,7 +13938,7 @@
                                             setCustSourceFilter('All');
                                             setCustStatusFilter('All');
                                         }}
-                                        className="bg-slate-700 hover:bg-slate-600 text-slate-200 font-bold py-2 px-3 rounded-xl text-xs sm:text-sm h-[40px] transition"
+                                        className="bg-slate-700 hover:bg-slate-600 text-slate-200 font-bold py-2 px-3 rounded-xl text-xs sm:text-sm h-[42px] transition"
                                         title="Reset all filters"
                                     >
                                         Reset
@@ -13927,14 +13951,15 @@
                                         setCustForm(defaultCustomerForm);
                                         setShowCustomerModal(true);
                                     }}
-                                    className="flex-1 lg:flex-none bg-blue-600 hover:bg-blue-500 text-white font-bold py-2 px-4 rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg h-[40px] shrink-0"
+                                    className="flex-1 lg:flex-none bg-blue-600 hover:bg-blue-500 text-white font-bold py-2 px-4 rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg h-[42px] shrink-0"
                                 >
                                     <i className="fas fa-user-plus"></i>
                                     <span>Add New Customer</span>
                                 </button>
                             </div>
                         </div>
-
+                        )}
+                    >
                         {customersLoading ? (
                             <div className="flex justify-center p-8"><div className="loader"></div></div>
                         ) : filteredCustomers.length === 0 ? (
@@ -18563,23 +18588,23 @@
                 
                 {renderModalForView(liveViewReqTransfer, setViewReqTransfer, allActiveTransfers)}
 
-                <Card className="p-2.5 md:p-4">
-                    <div className="grid grid-cols-3 gap-2 md:gap-4">
+                <Card className="p-2 md:p-4">
+                    <div className="grid grid-cols-3 gap-1.5 md:gap-4">
                         
                         {/* 1. Purchase Order Control (First) */}
-                        <div className={`flex flex-row items-center gap-2.5 p-2 md:p-3 rounded-lg border transition-all duration-200 ${isPOActive ? 'bg-purple-500/10 border-purple-500/50 shadow-md shadow-purple-900/20' : 'bg-slate-800/50 border-slate-700 hover:bg-slate-800'}`}>
+                        <div className={`flex flex-row items-center gap-2.5 p-1.5 md:p-3 rounded-lg border transition-all duration-200 ${isPOActive ? 'bg-purple-500/10 border-purple-500/50 shadow-md shadow-purple-900/20' : 'bg-slate-800/50 border-slate-700 hover:bg-slate-800'}`}>
                             <div className={`p-2 rounded-lg hidden md:flex items-center justify-center w-9 h-9 shrink-0 ${isPOActive ? 'bg-purple-500 text-white shadow-inner' : 'bg-slate-700 text-slate-400'}`}>
                                 <i className="fas fa-shopping-cart text-sm"></i>
                             </div>
                             <div className="flex-1 w-full min-w-0">
-                                <label className={`block text-[10px] md:text-xs font-bold uppercase tracking-wider mb-1 truncate ${isPOActive ? 'text-purple-300' : 'text-slate-400'}`}>
-                                    <i className="fas fa-shopping-cart mr-1 md:hidden"></i>Purchase Order
+                                <label className={`block text-[10px] md:text-xs font-bold uppercase tracking-tight md:tracking-wider mb-1 truncate ${isPOActive ? 'text-purple-300' : 'text-slate-400'}`}>
+                                    <i className="fas fa-shopping-cart mr-1 md:hidden"></i>Purchase<span className="hidden md:inline"> Order</span>
                                 </label>
                                 <div className="relative">
                                     <select 
                                         value={isPOActive ? activeTab : ''} 
                                         onChange={(e) => handleTabChange(e.target.value)} 
-                                        className={`w-full pl-2 md:pl-3 pr-6 md:pr-8 py-1.5 rounded-md border text-xs md:text-sm font-medium outline-none appearance-none cursor-pointer transition-colors ${isPOActive ? 'bg-slate-900 text-purple-100 border-purple-500/50 focus:ring-1 focus:ring-purple-500' : 'bg-slate-700 text-slate-300 border-slate-600 hover:border-slate-500'}`}
+                                        className={`w-full pl-1 md:pl-3 pr-3.5 md:pr-8 py-2 md:py-1.5 rounded-md border text-[11px] md:text-sm truncate font-medium outline-none appearance-none cursor-pointer transition-colors ${isPOActive ? 'bg-slate-900 text-purple-100 border-purple-500/50 focus:ring-1 focus:ring-purple-500' : 'bg-slate-700 text-slate-300 border-slate-600 hover:border-slate-500'}`}
                                     >
                                         {!isPOActive && <option value="" disabled>Select...</option>}
                                         <option value="create-po">Create PO</option>
@@ -18593,27 +18618,27 @@
                                         <option value="loss-breakage">Loss & Breakage</option>
                                         <option value="waste-analytics">Waste Analytics (AI)</option>
                                     </select>
-                                    <div className={`absolute inset-y-0 right-0 flex items-center px-1.5 md:px-2 pointer-events-none ${isPOActive ? 'text-purple-400' : 'text-slate-400'}`}>
-                                        <i className="fas fa-chevron-down text-[10px]"></i>
+                                    <div className={`absolute inset-y-0 right-0 flex items-center px-1 md:px-2 pointer-events-none ${isPOActive ? 'text-purple-400' : 'text-slate-400'}`}>
+                                        <i className="fas fa-chevron-down text-[8px] md:text-[10px]"></i>
                                     </div>
                                 </div>
                             </div>
                         </div>
 
                         {/* 2. Internal Transfer Control (Middle) */}
-                        <div className={`flex flex-row items-center gap-2.5 p-2 md:p-3 rounded-lg border transition-all duration-200 ${isTransferActive ? 'bg-blue-500/10 border-blue-500/50 shadow-md shadow-blue-900/20' : 'bg-slate-800/50 border-slate-700 hover:bg-slate-800'}`}>
+                        <div className={`flex flex-row items-center gap-2.5 p-1.5 md:p-3 rounded-lg border transition-all duration-200 ${isTransferActive ? 'bg-blue-500/10 border-blue-500/50 shadow-md shadow-blue-900/20' : 'bg-slate-800/50 border-slate-700 hover:bg-slate-800'}`}>
                             <div className={`p-2 rounded-lg hidden md:flex items-center justify-center w-9 h-9 shrink-0 ${isTransferActive ? 'bg-blue-500 text-white shadow-inner' : 'bg-slate-700 text-slate-400'}`}>
                                 <i className="fas fa-exchange-alt text-sm"></i>
                             </div>
                             <div className="flex-1 w-full min-w-0">
-                                <label className={`block text-[10px] md:text-xs font-bold uppercase tracking-wider mb-1 truncate ${isTransferActive ? 'text-blue-300' : 'text-slate-400'}`}>
+                                <label className={`block text-[10px] md:text-xs font-bold uppercase tracking-tight md:tracking-wider mb-1 truncate ${isTransferActive ? 'text-blue-300' : 'text-slate-400'}`}>
                                     <i className="fas fa-exchange-alt mr-1 md:hidden"></i>Transfer
                                 </label>
                                 <div className="relative">
                                     <select 
                                         value={isTransferActive ? activeTab : ''} 
                                         onChange={(e) => handleTabChange(e.target.value)} 
-                                        className={`w-full pl-2 md:pl-3 pr-6 md:pr-8 py-1.5 rounded-md border text-xs md:text-sm font-medium outline-none appearance-none cursor-pointer transition-colors ${isTransferActive ? 'bg-slate-900 text-blue-100 border-blue-500/50 focus:ring-1 focus:ring-blue-500' : 'bg-slate-700 text-slate-300 border-slate-600 hover:border-slate-500'}`}
+                                        className={`w-full pl-1 md:pl-3 pr-3.5 md:pr-8 py-2 md:py-1.5 rounded-md border text-[11px] md:text-sm truncate font-medium outline-none appearance-none cursor-pointer transition-colors ${isTransferActive ? 'bg-slate-900 text-blue-100 border-blue-500/50 focus:ring-1 focus:ring-blue-500' : 'bg-slate-700 text-slate-300 border-slate-600 hover:border-slate-500'}`}
                                     >
                                         {!isTransferActive && <option value="" disabled>Select...</option>}
                                         <option value="internal-transfer">New Request</option>
@@ -18621,27 +18646,27 @@
                                         <option value="active-transfer">Active Transfers</option>
                                         <option value="transfer-report">Transfer Log</option>
                                     </select>
-                                    <div className={`absolute inset-y-0 right-0 flex items-center px-1.5 md:px-2 pointer-events-none ${isTransferActive ? 'text-blue-400' : 'text-slate-400'}`}>
-                                        <i className="fas fa-chevron-down text-[10px]"></i>
+                                    <div className={`absolute inset-y-0 right-0 flex items-center px-1 md:px-2 pointer-events-none ${isTransferActive ? 'text-blue-400' : 'text-slate-400'}`}>
+                                        <i className="fas fa-chevron-down text-[8px] md:text-[10px]"></i>
                                     </div>
                                 </div>
                             </div>
                         </div>
 
                         {/* 3. Production Control (Last) */}
-                        <div className={`flex flex-row items-center gap-2.5 p-2 md:p-3 rounded-lg border transition-all duration-200 ${isProductionActive ? 'bg-emerald-500/10 border-emerald-500/50 shadow-md shadow-emerald-900/20' : 'bg-slate-800/50 border-slate-700 hover:bg-slate-800'}`}>
+                        <div className={`flex flex-row items-center gap-2.5 p-1.5 md:p-3 rounded-lg border transition-all duration-200 ${isProductionActive ? 'bg-emerald-500/10 border-emerald-500/50 shadow-md shadow-emerald-900/20' : 'bg-slate-800/50 border-slate-700 hover:bg-slate-800'}`}>
                             <div className={`p-2 rounded-lg hidden md:flex items-center justify-center w-9 h-9 shrink-0 ${isProductionActive ? 'bg-emerald-500 text-white shadow-inner' : 'bg-slate-700 text-slate-400'}`}>
                                 <i className="fas fa-boxes text-sm"></i>
                             </div>
                             <div className="flex-1 w-full min-w-0">
-                                <label className={`block text-[10px] md:text-xs font-bold uppercase tracking-wider mb-1 truncate ${isProductionActive ? 'text-emerald-300' : 'text-slate-400'}`}>
+                                <label className={`block text-[10px] md:text-xs font-bold uppercase tracking-tight md:tracking-wider mb-1 truncate ${isProductionActive ? 'text-emerald-300' : 'text-slate-400'}`}>
                                     <i className="fas fa-boxes mr-1 md:hidden"></i>Production
                                 </label>
                                 <div className="relative">
                                     <select 
                                         value={isProductionActive ? activeTab : ''} 
                                         onChange={(e) => handleTabChange(e.target.value)} 
-                                        className={`w-full pl-2 md:pl-3 pr-6 md:pr-8 py-1.5 rounded-md border text-xs md:text-sm font-medium outline-none appearance-none cursor-pointer transition-colors ${isProductionActive ? 'bg-slate-900 text-emerald-100 border-emerald-500/50 focus:ring-1 focus:ring-emerald-500' : 'bg-slate-700 text-slate-300 border-slate-600 hover:border-slate-500'}`}
+                                        className={`w-full pl-1 md:pl-3 pr-3.5 md:pr-8 py-2 md:py-1.5 rounded-md border text-[11px] md:text-sm truncate font-medium outline-none appearance-none cursor-pointer transition-colors ${isProductionActive ? 'bg-slate-900 text-emerald-100 border-emerald-500/50 focus:ring-1 focus:ring-emerald-500' : 'bg-slate-700 text-slate-300 border-slate-600 hover:border-slate-500'}`}
                                     >
                                         {!isProductionActive && <option value="" disabled>Select...</option>}
                                         <option value="product-list">Product List</option>
@@ -18650,8 +18675,8 @@
                                         <option value="vendor-list">Vendor List</option>
                                         <option value="adjust-stock-log">Adjust Stock Log</option>
                                     </select>
-                                    <div className={`absolute inset-y-0 right-0 flex items-center px-1.5 md:px-2 pointer-events-none ${isProductionActive ? 'text-emerald-400' : 'text-slate-400'}`}>
-                                        <i className="fas fa-chevron-down text-[10px]"></i>
+                                    <div className={`absolute inset-y-0 right-0 flex items-center px-1 md:px-2 pointer-events-none ${isProductionActive ? 'text-emerald-400' : 'text-slate-400'}`}>
+                                        <i className="fas fa-chevron-down text-[8px] md:text-[10px]"></i>
                                     </div>
                                 </div>
                             </div>
@@ -25000,192 +25025,196 @@
 
                 {/* Filters & Report Type Selector */}
                 <Card className="p-3 sm:p-5">
-                    <div className="space-y-3 sm:space-y-4">
-                        {/* 1. Date Range Droplist Filter + Export Icon on the Same Line */}
-                        <div>
-                            <label className="block text-xs sm:text-sm font-medium text-slate-300 mb-1.5">
-                                <i className="fas fa-calendar-alt text-blue-400 mr-1.5"></i>Date Range Filter
+                    {/* Phone: Shop | Date + Excel, then Report Type | Biz Type. Computer: Date on top, then Shop | Biz Type | Report Type */}
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-2.5 gap-y-3 sm:gap-4">
+                        <div className="min-w-0 sm:order-3">
+                            <label className="block text-xs sm:text-sm font-medium text-slate-300 mb-1.5 truncate">
+                                <i className="fas fa-store-alt text-orange-400 mr-1.5"></i>Filter by Shop
                             </label>
-                            <div className="flex items-center gap-2">
-                                <div className="relative flex-1 min-w-0">
-                                    <select
-                                        value={dateRangePreset}
-                                        onChange={e => setDateRange(e.target.value)}
-                                        className="w-full bg-slate-700 text-slate-100 pl-3 pr-8 py-2.5 text-xs sm:text-sm border border-slate-600 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none cursor-pointer font-semibold appearance-none h-[42px]"
-                                    >
-                                        <option value="today">📅 Today ({formatLocalDateDisplay(localTodayKey)})</option>
-                                        <option value="yesterday">⏮️ Yesterday</option>
-                                        <option value="thisWeek">📆 This Week</option>
-                                        <option value="lastWeek">⏪ Last Week</option>
-                                        <option value="thisMonth">🗓️ This Month</option>
-                                        <option value="lastMonth">📁 Last Month</option>
-                                        <option value="monthYear">
-                                            🗂️ Specific Month / Year{dateRangePreset === 'monthYear' ? ` (${new Date(parseInt(yearFilter, 10) || new Date().getFullYear(), parseInt(monthFilter, 10) || 0, 1).toLocaleString('default', { month: 'short', year: 'numeric' })})` : ''}
-                                        </option>
-                                        <option value="custom">⚙️ Custom Date Range ({startDate} to {endDate})</option>
-                                    </select>
-                                    <div className="absolute inset-y-0 right-0 flex items-center px-3 pointer-events-none text-slate-400">
-                                        <i className="fas fa-chevron-down text-xs"></i>
-                                    </div>
-                                </div>
-
-                                {activeTab === 'bank-state' && isAdmin && (
-                                    <button 
-                                        type="button"
-                                        onClick={() => setModal({ type: 'confirmBulkDeleteBankState' })}
-                                        className="bg-red-600 hover:bg-red-700 text-white font-bold px-3 sm:px-4 rounded-xl flex items-center justify-center gap-1.5 transition shrink-0 h-[42px] shadow-md shadow-red-900/20 disabled:opacity-50"
-                                        title="Delete displayed transactions in this date range to free up Firebase quota"
-                                        disabled={filteredBankStateData.length === 0}
-                                    >
-                                        <i className="fas fa-trash-alt text-sm"></i>
-                                        <span className="hidden md:inline text-xs sm:text-sm">Delete ({filteredBankStateData.length})</span>
-                                    </button>
-                                )}
-
-                                <button 
-                                    type="button"
-                                    onClick={handleExport} 
-                                    className="bg-green-600 hover:bg-green-700 text-white font-bold px-3.5 sm:px-4 rounded-xl flex items-center justify-center gap-2 transition shrink-0 h-[42px] shadow-md shadow-green-900/20"
-                                    title="Download current report as Excel"
+                            <div className="relative">
+                                <select
+                                    value={selectedShopId}
+                                    onChange={e => setSelectedShopId(e.target.value)}
+                                    className="w-full bg-slate-700 text-slate-100 pl-2.5 sm:pl-3 pr-6 sm:pr-8 py-2.5 text-xs sm:text-sm border border-slate-600 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none cursor-pointer font-medium appearance-none truncate h-[42px]"
                                 >
-                                    <i className="fas fa-file-excel text-base"></i>
-                                    <span className="hidden sm:inline text-xs sm:text-sm">Export</span>
-                                </button>
-                            </div>
-
-                            {/* Conditional Specific Month / Year Pickers */}
-                            {dateRangePreset === 'monthYear' && (
-                                <div className="grid grid-cols-2 gap-2.5 mt-2.5 pt-2.5 border-t border-slate-700/70 animate-fade-in-up">
-                                    <div>
-                                        <label className="block text-[11px] font-semibold text-slate-400 mb-1">Month</label>
-                                        <select
-                                            value={monthFilter}
-                                            onChange={e => setMonthFilter(e.target.value)}
-                                            className="w-full bg-slate-700 text-slate-100 px-3 py-2 text-xs sm:text-sm border border-slate-600 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none h-[38px]"
-                                        >
-                                            {Array.from({ length: 12 }, (_, i) => (
-                                                <option key={i} value={String(i)}>
-                                                    {new Date(2024, i, 1).toLocaleString('default', { month: 'long' })}
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </div>
-                                    <div>
-                                        <label className="block text-[11px] font-semibold text-slate-400 mb-1">Year</label>
-                                        <select
-                                            value={yearFilter}
-                                            onChange={e => setYearFilter(e.target.value)}
-                                            className="w-full bg-slate-700 text-slate-100 px-3 py-2 text-xs sm:text-sm border border-slate-600 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none h-[38px]"
-                                        >
-                                            {Array.from({ length: 6 }, (_, i) => new Date().getFullYear() - i).map(y => (
-                                                <option key={y} value={String(y)}>{y}</option>
-                                            ))}
-                                        </select>
-                                    </div>
-                                </div>
-                            )}
-
-                            {/* Custom Start & End Date Inputs (Shown when Custom is selected, or quick inline date range) */}
-                            {dateRangePreset === 'custom' && (
-                                <div className="grid grid-cols-2 gap-2.5 mt-2.5 pt-2.5 border-t border-slate-700/70 animate-fade-in-up">
-                                    <div>
-                                        <label className="block text-[11px] font-semibold text-slate-400 mb-1">Start Date</label>
-                                        <DateInput
-                                            value={startDate}
-                                            onChange={(nextStart) => {
-                                                setStartDate(nextStart);
-                                                if (endDate && nextStart > endDate) setEndDate(nextStart);
-                                                setDateRangePreset('custom');
-                                            }}
-                                            className="bg-slate-700 text-slate-100 px-3 py-2 text-xs sm:text-sm border border-slate-600 rounded-xl w-full focus:ring-2 focus:ring-blue-500 outline-none"
-                                            style={{ colorScheme: 'dark' }}
-                                        />
-                                    </div>
-                                    <div>
-                                        <label className="block text-[11px] font-semibold text-slate-400 mb-1">End Date</label>
-                                        <DateInput
-                                            value={endDate}
-                                            onChange={(nextEnd) => {
-                                                setEndDate(nextEnd);
-                                                if (startDate && nextEnd < startDate) setStartDate(nextEnd);
-                                                setDateRangePreset('custom');
-                                            }}
-                                            className="bg-slate-700 text-slate-100 px-3 py-2 text-xs sm:text-sm border border-slate-600 rounded-xl w-full focus:ring-2 focus:ring-blue-500 outline-none"
-                                            style={{ colorScheme: 'dark' }}
-                                        />
-                                    </div>
-                                </div>
-                            )}
-                        </div>
-
-                        {/* 2. Three-Column Grid: Filter by Shop, Biz Type & Report Type */}
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-4 pt-1">
-                            <div className="min-w-0">
-                                <label className="block text-xs sm:text-sm font-medium text-slate-300 mb-1.5 truncate">
-                                    <i className="fas fa-store-alt text-orange-400 mr-1.5"></i>Filter by Shop
-                                </label>
-                                <div className="relative">
-                                    <select
-                                        value={selectedShopId}
-                                        onChange={e => setSelectedShopId(e.target.value)}
-                                        className="w-full bg-slate-700 text-slate-100 pl-3 pr-8 py-2.5 text-xs sm:text-sm border border-slate-600 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none cursor-pointer font-medium appearance-none truncate h-[42px]"
-                                    >
-                                        <option value="">All Shops</option>
-                                        {shops.filter(s => userProfile.role === 'Admin' || (userProfile.assignedShops || []).includes(s.id))
-                                              .map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-                                    </select>
-                                    <div className="absolute inset-y-0 right-0 flex items-center px-2.5 pointer-events-none text-slate-400">
-                                        <i className="fas fa-chevron-down text-xs"></i>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div className="min-w-0">
-                                <label className="block text-xs sm:text-sm font-medium text-slate-300 mb-1.5 truncate">
-                                    <i className="fas fa-layer-group text-cyan-400 mr-1.5"></i>Biz Type
-                                </label>
-                                <div className="relative">
-                                    <select
-                                        value={bizTypeFilter}
-                                        onChange={e => setBizTypeFilter(e.target.value)}
-                                        className="w-full bg-slate-700 text-slate-100 pl-3 pr-8 py-2.5 text-xs sm:text-sm border border-slate-600 rounded-xl focus:ring-2 focus:ring-cyan-500 outline-none cursor-pointer font-semibold appearance-none truncate h-[42px]"
-                                        title="Filter all Sale Report tabs by Biz Type (Local POS vs B2C Online)"
-                                    >
-                                        <option value="ALL">🌐 All Biz ({bizTypeCounts.all})</option>
-                                        <option value="Local">🏪 Local POS ({bizTypeCounts.local})</option>
-                                        <option value="B2C">🛍️ B2C Online ({bizTypeCounts.b2c})</option>
-                                    </select>
-                                    <div className="absolute inset-y-0 right-0 flex items-center px-2.5 pointer-events-none text-slate-400">
-                                        <i className="fas fa-chevron-down text-xs"></i>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div className="min-w-0">
-                                <label className="block text-xs sm:text-sm font-medium text-slate-300 mb-1.5 truncate">
-                                    <i className="fas fa-chart-pie text-purple-400 mr-1.5"></i>Report Type
-                                </label>
-                                <div className="relative">
-                                    <select 
-                                        value={activeTab} 
-                                        onChange={e => setActiveTab(e.target.value)} 
-                                        className="w-full bg-slate-700 text-slate-100 pl-3 pr-8 py-2.5 text-xs sm:text-sm border border-slate-600 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none cursor-pointer font-medium appearance-none truncate h-[42px]"
-                                    >
-                                        <option value="summary">📊 Sale Summary</option>
-                                        <option value="details">🧾 Sale Detail Report</option>
-                                        <option value="products">📦 Sale By Product</option>
-                                        <option value="cashier">👤 Sale By Cashier</option>
-                                        <option value="shifts">⏰ Shift Report</option>
-                                        <option value="cash-drop">💰 CDR</option>
-                                        <option value="bank-state">🏦 Bank Statement (TG Feed)</option>
-                                        <option value="cleared-carts">🗑️ Cleared Carts Log</option>
-                                    </select>
-                                    <div className="absolute inset-y-0 right-0 flex items-center px-2.5 pointer-events-none text-slate-400">
-                                        <i className="fas fa-chevron-down text-xs"></i>
-                                    </div>
+                                    <option value="">All Shops</option>
+                                    {shops.filter(s => userProfile.role === 'Admin' || (userProfile.assignedShops || []).includes(s.id))
+                                          .map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                                </select>
+                                <div className="absolute inset-y-0 right-0 flex items-center px-2.5 pointer-events-none text-slate-400">
+                                    <i className="fas fa-chevron-down text-xs"></i>
                                 </div>
                             </div>
                         </div>
+
+                        <div className="min-w-0 sm:order-1 sm:col-span-3">
+                            <label className="block text-xs sm:text-sm font-medium text-slate-300 mb-1.5 truncate">
+                                <i className="fas fa-calendar-alt text-blue-400 mr-1.5"></i>Date Range
+                            </label>
+                            <div className="flex items-center gap-1.5 sm:gap-2">
+                            <div className="relative flex-1 min-w-0">
+                                <select
+                                    value={dateRangePreset}
+                                    onChange={e => setDateRange(e.target.value)}
+                                    className="w-full bg-slate-700 text-slate-100 pl-2 sm:pl-3 pr-5 sm:pr-8 py-2.5 text-xs sm:text-sm border border-slate-600 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none cursor-pointer font-semibold appearance-none truncate h-[42px]"
+                                >
+                                    <option value="today">Today</option>
+                                    <option value="yesterday">Yesterday</option>
+                                    <option value="thisWeek">This Week</option>
+                                    <option value="lastWeek">Last Week</option>
+                                    <option value="thisMonth">This Month</option>
+                                    <option value="lastMonth">Last Month</option>
+                                    <option value="monthYear">
+                                        Month / Year
+                                    </option>
+                                    <option value="custom">Custom</option>
+                                </select>
+                                <div className="absolute inset-y-0 right-0 flex items-center px-1.5 sm:px-3 pointer-events-none text-slate-400">
+                                    <i className="fas fa-chevron-down text-xs"></i>
+                                </div>
+                            </div>
+
+                            <button 
+                                type="button"
+                                onClick={handleExport} 
+                                className="bg-green-600 hover:bg-green-700 text-white font-bold w-9 sm:w-auto sm:px-4 rounded-xl flex items-center justify-center gap-2 transition shrink-0 h-[42px] shadow-md shadow-green-900/20"
+                                title="Download current report as Excel"
+                                aria-label="Download as Excel"
+                            >
+                                <i className="fas fa-file-excel text-base"></i>
+                                <span className="hidden sm:inline text-xs sm:text-sm">Export</span>
+                            </button>
+                            </div>
+                        </div>
+
+                        {/* Conditional Specific Month / Year Pickers */}
+                        {dateRangePreset === 'monthYear' && (
+                            <div className="col-span-2 sm:col-span-3 sm:order-2 grid grid-cols-2 gap-2.5 p-2.5 rounded-xl bg-slate-900/40 border border-slate-700/70 animate-fade-in-up">
+                                <div>
+                                    <label className="block text-[11px] font-semibold text-slate-400 mb-1">Month</label>
+                                    <select
+                                        value={monthFilter}
+                                        onChange={e => setMonthFilter(e.target.value)}
+                                        className="w-full bg-slate-700 text-slate-100 px-3 py-2 text-xs sm:text-sm border border-slate-600 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none h-[38px]"
+                                    >
+                                        {Array.from({ length: 12 }, (_, i) => (
+                                            <option key={i} value={String(i)}>
+                                                {new Date(2024, i, 1).toLocaleString('default', { month: 'long' })}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="block text-[11px] font-semibold text-slate-400 mb-1">Year</label>
+                                    <select
+                                        value={yearFilter}
+                                        onChange={e => setYearFilter(e.target.value)}
+                                        className="w-full bg-slate-700 text-slate-100 px-3 py-2 text-xs sm:text-sm border border-slate-600 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none h-[38px]"
+                                    >
+                                        {Array.from({ length: 6 }, (_, i) => new Date().getFullYear() - i).map(y => (
+                                            <option key={y} value={String(y)}>{y}</option>
+                                        ))}
+                                    </select>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Custom Start & End Date Inputs (Shown when Custom is selected, or quick inline date range) */}
+                        {dateRangePreset === 'custom' && (
+                            <div className="col-span-2 sm:col-span-3 sm:order-2 grid grid-cols-2 gap-2.5 p-2.5 rounded-xl bg-slate-900/40 border border-slate-700/70 animate-fade-in-up">
+                                <div>
+                                    <label className="block text-[11px] font-semibold text-slate-400 mb-1">Start Date</label>
+                                    <DateInput
+                                        value={startDate}
+                                        onChange={(nextStart) => {
+                                            setStartDate(nextStart);
+                                            if (endDate && nextStart > endDate) setEndDate(nextStart);
+                                            setDateRangePreset('custom');
+                                        }}
+                                        className="bg-slate-700 text-slate-100 px-3 py-2 text-xs sm:text-sm border border-slate-600 rounded-xl w-full min-w-0 focus:ring-2 focus:ring-blue-500 outline-none h-[38px]"
+                                        style={{ colorScheme: 'dark' }}
+                                    />
+                                </div>
+                                <div>
+                                    <label className="block text-[11px] font-semibold text-slate-400 mb-1">End Date</label>
+                                    <DateInput
+                                        value={endDate}
+                                        onChange={(nextEnd) => {
+                                            setEndDate(nextEnd);
+                                            if (startDate && nextEnd < startDate) setStartDate(nextEnd);
+                                            setDateRangePreset('custom');
+                                        }}
+                                        className="bg-slate-700 text-slate-100 px-3 py-2 text-xs sm:text-sm border border-slate-600 rounded-xl w-full min-w-0 focus:ring-2 focus:ring-blue-500 outline-none h-[38px]"
+                                        style={{ colorScheme: 'dark' }}
+                                    />
+                                </div>
+                            </div>
+                        )}
+
+                        <div className="min-w-0 sm:order-5">
+                            <label className="block text-xs sm:text-sm font-medium text-slate-300 mb-1.5 truncate">
+                                <i className="fas fa-chart-pie text-purple-400 mr-1.5"></i>Report Type
+                            </label>
+                            <div className="relative">
+                                <select 
+                                    value={activeTab} 
+                                    onChange={e => setActiveTab(e.target.value)} 
+                                    className="w-full bg-slate-700 text-slate-100 pl-2.5 sm:pl-3 pr-6 sm:pr-8 py-2.5 text-xs sm:text-sm border border-slate-600 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none cursor-pointer font-medium appearance-none truncate h-[42px]"
+                                >
+                                    <option value="summary">Sale Summary</option>
+                                    <option value="details">Sale Detail Report</option>
+                                    <option value="products">Sale By Product</option>
+                                    <option value="cashier">Sale By Cashier</option>
+                                    <option value="shifts">Shift Report</option>
+                                    <option value="cash-drop">CDR</option>
+                                    <option value="bank-state">Bank Statement</option>
+                                    <option value="cleared-carts">Cleared Carts Log</option>
+                                </select>
+                                <div className="absolute inset-y-0 right-0 flex items-center px-2.5 pointer-events-none text-slate-400">
+                                    <i className="fas fa-chevron-down text-xs"></i>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div className="min-w-0 sm:order-4">
+                            <label className="block text-xs sm:text-sm font-medium text-slate-300 mb-1.5 truncate">
+                                <i className="fas fa-layer-group text-cyan-400 mr-1.5"></i>Biz Type
+                            </label>
+                            <div className="relative">
+                                <select
+                                    value={bizTypeFilter}
+                                    onChange={e => setBizTypeFilter(e.target.value)}
+                                    className="w-full bg-slate-700 text-slate-100 pl-2.5 sm:pl-3 pr-6 sm:pr-8 py-2.5 text-xs sm:text-sm border border-slate-600 rounded-xl focus:ring-2 focus:ring-cyan-500 outline-none cursor-pointer font-semibold appearance-none truncate h-[42px]"
+                                    title="Filter all Sale Report tabs by Biz Type (Local POS vs B2C Online)"
+                                >
+                                    <option value="ALL">All Biz ({bizTypeCounts.all})</option>
+                                    <option value="Local">Local POS ({bizTypeCounts.local})</option>
+                                    <option value="B2C">B2C Online ({bizTypeCounts.b2c})</option>
+                                </select>
+                                <div className="absolute inset-y-0 right-0 flex items-center px-2.5 pointer-events-none text-slate-400">
+                                    <i className="fas fa-chevron-down text-xs"></i>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="mt-3 flex items-center justify-between gap-2 min-h-[20px] text-[11px] sm:text-xs text-slate-400">
+                        <span className="truncate">
+                            <i className="far fa-calendar-check mr-1.5"></i>
+                            {formatLocalDateDisplay(startDate)}{endDate !== startDate && ` to ${formatLocalDateDisplay(endDate)}`}
+                        </span>
+                        {activeTab === 'bank-state' && isAdmin && (
+                            <button
+                                type="button"
+                                onClick={() => setModal({ type: 'confirmBulkDeleteBankState' })}
+                                className="bg-red-600 hover:bg-red-700 text-white font-bold px-3 h-9 rounded-lg flex items-center gap-1.5 transition shrink-0 disabled:opacity-50"
+                                title="Delete displayed transactions in this date range to free up Firebase quota"
+                                disabled={filteredBankStateData.length === 0}
+                            >
+                                <i className="fas fa-trash-alt"></i>
+                                <span>Delete ({filteredBankStateData.length})</span>
+                            </button>
+                        )}
                     </div>
                 </Card>
 
@@ -30900,15 +30929,16 @@
                 {/* 1. Search by Product Name, Code, or Barcode */}
                 <div className="min-w-0">
                     <label className="block text-xs sm:text-sm font-medium text-slate-300 mb-1.5 truncate">
-                        <i className="fas fa-search text-blue-400 mr-1.5"></i>Search by Product Name / Code
+                        <i className="fas fa-search text-blue-400 mr-1.5"></i><span className="hidden sm:inline">Search by </span>Product Name / Code
                     </label>
                     <div className="relative">
                         <input 
                             type="text" 
-                            placeholder="Search by product name, code, or barcode..." 
+                            placeholder="Name or code"
+                            title="Search by product name, code or barcode" 
                             value={searchTerm} 
                             onChange={(e) => setSearchTerm(e.target.value)} 
-                            className="w-full bg-slate-700 text-slate-100 pl-9 pr-8 py-2 text-xs sm:text-sm border border-slate-600 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none h-[40px]"
+                            className="w-full bg-slate-700 text-slate-100 pl-8 sm:pl-9 pr-7 sm:pr-8 py-2 text-xs sm:text-sm border border-slate-600 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none h-[42px]"
                         />
                         <i className="fas fa-search absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
                         {searchTerm && (
@@ -30935,12 +30965,13 @@
                                     : selectedCatVendor?.type === 'category'
                                         ? 'fa-tags text-emerald-400'
                                         : 'fa-filter text-emerald-400'
-                        } mr-1.5`}></i>Search by Vendor or Category
+                        } mr-1.5`}></i><span className="hidden sm:inline">Search by </span>Vendor / Category
                     </label>
                     <div className="relative">
                         <input
                             type="text"
-                            placeholder="Search vendor, main or sub category..."
+                            placeholder="Type a name"
+                            title="Search vendor, main or sub category"
                             value={catVendorSearch}
                             onFocus={() => setIsDropdownOpen(true)}
                             onBlur={() => setTimeout(() => setIsDropdownOpen(false), 180)}
@@ -30949,7 +30980,7 @@
                                 setSelectedCatVendor(null);
                                 setIsDropdownOpen(true);
                             }}
-                            className="w-full bg-slate-700 text-slate-100 pl-9 pr-8 py-2 text-xs sm:text-sm border border-slate-600 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none h-[40px]"
+                            className="w-full bg-slate-700 text-slate-100 pl-8 sm:pl-9 pr-7 sm:pr-8 py-2 text-xs sm:text-sm border border-slate-600 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none h-[42px]"
                             autoComplete="off"
                         />
                         <i className="fas fa-filter absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
@@ -31077,7 +31108,7 @@
         ].filter(Boolean).join('\n');
 
         return (
-            <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-end gap-2.5 sm:gap-2 min-w-0">
                 {/* Phase 4: Sync Diagnostics & 1-Click Cloud Parity Verification Strip */}
                 <div className={`flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold ${
                     hasDrift
@@ -31096,7 +31127,7 @@
                                     : 'bg-rose-400'
                     }`}></span>
 
-                    <span className="text-slate-300 whitespace-nowrap flex items-center gap-1" title={parityTooltip}>
+                    <span className="text-slate-300 whitespace-nowrap flex items-center gap-1 mr-auto sm:mr-0" title={parityTooltip}>
                         {pendingWrites > 0 || isQueueBusy ? (
                             <span className="text-blue-300 font-bold">
                                 {isQueueBusy ? 'Flushing Queue...' : `Saving (${pendingWrites})...`}
@@ -31150,7 +31181,7 @@
                         onClick={handleDeltaSyncClick}
                         disabled={isDeltaBusy || isFullSyncing}
                         title="Instant Delta Sync (Pull only latest Cloud updates + check delete tombstones)"
-                        className="ml-0.5 w-6 h-6 rounded-lg bg-slate-800 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-slate-600 flex items-center justify-center transition active:scale-95 disabled:opacity-50"
+                        className="ml-0.5 w-9 h-8 sm:w-6 sm:h-6 rounded-lg bg-slate-800 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-slate-600 flex items-center justify-center transition active:scale-95 disabled:opacity-50"
                     >
                         <i className={`fas ${isDeltaBusy ? 'fa-spinner fa-spin text-amber-300' : 'fa-bolt'} text-[10px]`}></i>
                     </button>
@@ -31161,7 +31192,7 @@
                         onClick={handleForceSyncClick}
                         disabled={isFullSyncing}
                         title="Verify & Reconcile with Cloud Database (Flushes pending queue, purges ghost items & restores any missing products)"
-                        className={`h-6 px-2 rounded-lg border flex items-center justify-center gap-1 text-[10px] font-black transition active:scale-95 disabled:opacity-50 ${
+                        className={`h-8 sm:h-6 px-3 sm:px-2 rounded-lg border flex items-center justify-center gap-1 text-[10px] font-black transition active:scale-95 disabled:opacity-50 ${
                             hasDrift
                                 ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-300 shadow-sm'
                                 : 'bg-slate-800 hover:bg-blue-600 text-slate-200 hover:text-white border-slate-600'
@@ -31173,13 +31204,13 @@
                 </div>
 
                 {/* Compact Icon-Only Action Buttons */}
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 w-full sm:w-auto">
                     <button
                         type="button"
                         onClick={onAddNew}
                         disabled={isGeneratingCode}
                         title="Add Product"
-                        className="w-10 h-10 bg-blue-600 hover:bg-blue-500 text-white rounded-xl flex items-center justify-center shadow-md shadow-blue-900/30 transition active:scale-95 disabled:bg-blue-800 disabled:cursor-wait"
+                        className="flex-1 sm:flex-none sm:w-10 h-10 bg-blue-600 hover:bg-blue-500 text-white rounded-xl flex items-center justify-center shadow-md shadow-blue-900/30 transition active:scale-95 disabled:bg-blue-800 disabled:cursor-wait"
                     >
                         {isGeneratingCode ? <div className="loader w-4 h-4"></div> : <i className="fas fa-plus text-sm"></i>}
                     </button>
@@ -31189,7 +31220,7 @@
                             type="button"
                             onClick={onBatchStock}
                             title="Batch Stock Update (Stock Take)"
-                            className="w-10 h-10 bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/40 rounded-xl flex items-center justify-center transition active:scale-95"
+                            className="flex-1 sm:flex-none sm:w-10 h-10 bg-amber-500/20 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/40 rounded-xl flex items-center justify-center transition active:scale-95"
                         >
                             <i className="fas fa-boxes-stacked text-sm"></i>
                         </button>
@@ -31199,7 +31230,7 @@
                         type="button"
                         onClick={onTemplate}
                         title="Download Import Template"
-                        className="w-10 h-10 bg-cyan-600/20 hover:bg-cyan-600 text-cyan-300 hover:text-white border border-cyan-500/40 rounded-xl flex items-center justify-center transition active:scale-95"
+                        className="flex-1 sm:flex-none sm:w-10 h-10 bg-cyan-600/20 hover:bg-cyan-600 text-cyan-300 hover:text-white border border-cyan-500/40 rounded-xl flex items-center justify-center transition active:scale-95"
                     >
                         <i className="fas fa-download text-sm"></i>
                     </button>
@@ -31210,7 +31241,7 @@
                         onClick={() => fileInputRef.current.click()}
                         disabled={isImporting}
                         title="Import Products from Excel"
-                        className="w-10 h-10 bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/40 rounded-xl flex items-center justify-center transition active:scale-95 disabled:opacity-50"
+                        className="flex-1 sm:flex-none sm:w-10 h-10 bg-indigo-600/20 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/40 rounded-xl flex items-center justify-center transition active:scale-95 disabled:opacity-50"
                     >
                         {isImporting ? <div className="loader w-4 h-4"></div> : <i className="fas fa-upload text-sm"></i>}
                     </button>
@@ -31219,7 +31250,7 @@
                         type="button"
                         onClick={onExport}
                         title="Export Products to Excel"
-                        className="w-10 h-10 bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 rounded-xl flex items-center justify-center transition active:scale-95"
+                        className="flex-1 sm:flex-none sm:w-10 h-10 bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 rounded-xl flex items-center justify-center transition active:scale-95"
                     >
                         <i className="fas fa-file-excel text-sm"></i>
                     </button>
@@ -31234,7 +31265,7 @@
                                     ? `Clear Ghost Products (${detectedGhostCount} detected)`
                                     : 'Scan & Clear Ghost Products (Cloud + Local)'
                             }
-                            className={`relative w-10 h-10 rounded-xl border flex items-center justify-center transition active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed ${
+                            className={`relative flex-1 sm:flex-none sm:w-10 h-10 rounded-xl border flex items-center justify-center transition active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed ${
                                 detectedGhostCount > 0
                                     ? 'bg-amber-500/25 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border-amber-400/70 shadow-md shadow-amber-900/30'
                                     : 'bg-purple-600/20 hover:bg-purple-600 text-purple-300 hover:text-white border-purple-500/40'
@@ -31254,7 +31285,7 @@
                             type="button"
                             onClick={onDeleteAll}
                             title="Delete All Products"
-                            className="w-10 h-10 bg-red-600/20 hover:bg-red-600 text-red-400 hover:text-white border border-red-500/40 rounded-xl flex items-center justify-center transition active:scale-95"
+                            className="flex-1 sm:flex-none sm:w-10 h-10 bg-red-600/20 hover:bg-red-600 text-red-400 hover:text-white border border-red-500/40 rounded-xl flex items-center justify-center transition active:scale-95"
                         >
                             <i className="fas fa-trash-alt text-sm"></i>
                         </button>
@@ -33422,15 +33453,15 @@
                     <ProductFilters onFilterChange={handleFilterChange} />
 
                     {/* Phase 3.2: 4-Column Filter Grid (Shop View | Stock Status | Margin Filter | Clickable Negative Alert) */}
-                    <div className="pt-3 border-t border-slate-700/70 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3 items-center">
+                    <div className="pt-3 border-t border-slate-700/70 grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3 items-center">
                         {/* Column 1: All Shop View Filter */}
                         <div className="relative min-w-0">
-                            <i className="fas fa-store text-cyan-400 absolute left-3 top-1/2 -translate-y-1/2 text-xs pointer-events-none"></i>
+                            <i className="fas fa-store text-cyan-400 absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 text-xs pointer-events-none"></i>
                             <select
                                 value={focusedShopId}
                                 onChange={(e) => setFocusedShopId(e.target.value)}
                                 disabled={managedShops.length === 0}
-                                className="w-full bg-slate-900 text-slate-100 pl-8 pr-8 py-2 rounded-xl border border-slate-600 focus:ring-2 focus:ring-cyan-500 outline-none text-xs font-bold appearance-none cursor-pointer h-[40px] disabled:opacity-50"
+                                className="w-full bg-slate-900 text-slate-100 pl-7 sm:pl-8 pr-5 sm:pr-8 py-2 rounded-xl border border-slate-600 focus:ring-2 focus:ring-cyan-500 outline-none text-[11px] sm:text-xs font-bold appearance-none cursor-pointer truncate h-[42px] disabled:opacity-50"
                                 title="Select Shop View"
                             >
                                 <option value="ALL">
@@ -33442,7 +33473,7 @@
                                     </option>
                                 ))}
                             </select>
-                            <i className="fas fa-chevron-down text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 text-[10px] pointer-events-none"></i>
+                            <i className="fas fa-chevron-down text-slate-400 absolute right-2 sm:right-3 top-1/2 -translate-y-1/2 text-[10px] pointer-events-none"></i>
                         </div>
 
                         {/* Column 2: Shop-Aware Stock Status Filter */}
@@ -33457,11 +33488,11 @@
                                             : stockStatusFilter === 'UNASSIGNED'
                                                 ? 'fa-eye-slash text-slate-400'
                                                 : 'fa-boxes text-emerald-400'
-                            } absolute left-3 top-1/2 -translate-y-1/2 text-xs pointer-events-none`}></i>
+                            } absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 text-xs pointer-events-none`}></i>
                             <select
                                 value={stockStatusFilter}
                                 onChange={(e) => setStockStatusFilter(e.target.value)}
-                                className={`w-full bg-slate-900 pl-8 pr-8 py-2 rounded-xl border text-xs font-bold appearance-none cursor-pointer outline-none h-[40px] transition ${
+                                className={`w-full bg-slate-900 pl-7 sm:pl-8 pr-5 sm:pr-8 py-2 rounded-xl border text-[11px] sm:text-xs font-bold appearance-none cursor-pointer outline-none truncate h-[42px] transition ${
                                     stockStatusFilter === 'IN_STOCK'
                                         ? 'text-emerald-300 border-emerald-500/50 focus:ring-2 focus:ring-emerald-500'
                                         : stockStatusFilter === 'LOW_STOCK'
@@ -33480,7 +33511,7 @@
                                 <option value="OUT_OF_STOCK">Out of Stock (0) — {stockStatusCounts.outOfStock}</option>
                                 <option value="UNASSIGNED">Unassigned / Hidden — {stockStatusCounts.unassigned}</option>
                             </select>
-                            <i className="fas fa-chevron-down text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 text-[10px] pointer-events-none"></i>
+                            <i className="fas fa-chevron-down text-slate-400 absolute right-2 sm:right-3 top-1/2 -translate-y-1/2 text-[10px] pointer-events-none"></i>
                         </div>
 
                         {/* Column 3: All Margin Drop List Filter */}
@@ -33493,11 +33524,11 @@
                                         : marginFilter === 'NEGATIVE'
                                             ? 'fa-exclamation-circle text-red-400'
                                             : 'fa-filter text-blue-400'
-                            } absolute left-3 top-1/2 -translate-y-1/2 text-xs pointer-events-none`}></i>
+                            } absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 text-xs pointer-events-none`}></i>
                             <select
                                 value={marginFilter}
                                 onChange={(e) => setMarginFilter(e.target.value)}
-                                className={`w-full bg-slate-900 pl-8 pr-8 py-2 rounded-xl border text-xs font-bold appearance-none cursor-pointer outline-none h-[40px] transition ${
+                                className={`w-full bg-slate-900 pl-7 sm:pl-8 pr-5 sm:pr-8 py-2 rounded-xl border text-[11px] sm:text-xs font-bold appearance-none cursor-pointer outline-none truncate h-[42px] transition ${
                                     marginFilter === 'UPPER'
                                         ? 'text-emerald-300 border-emerald-500/50 focus:ring-2 focus:ring-emerald-500'
                                         : marginFilter === 'UNDER'
@@ -33513,14 +33544,14 @@
                                 <option value="UNDER">Under Margin (&lt; {activeShopMarginLabel.label}) — {marginFilterCounts.under}</option>
                                 <option value="NEGATIVE">Negative Margin (&lt; 0%) — {marginFilterCounts.negative}</option>
                             </select>
-                            <i className="fas fa-chevron-down text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 text-[10px] pointer-events-none"></i>
+                            <i className="fas fa-chevron-down text-slate-400 absolute right-2 sm:right-3 top-1/2 -translate-y-1/2 text-[10px] pointer-events-none"></i>
                         </div>
 
                         {/* Column 4: Clickable {n} Negative Alert Button */}
                         <button
                             type="button"
                             onClick={() => setMarginFilter(prev => (prev === 'NEGATIVE' ? 'ALL' : 'NEGATIVE'))}
-                            className={`w-full h-[40px] px-3.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 transition active:scale-[0.98] ${
+                            className={`w-full min-w-0 h-[42px] px-2 sm:px-3.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 sm:gap-2 transition active:scale-[0.98] ${
                                 marginFilter === 'NEGATIVE'
                                     ? 'bg-red-600 hover:bg-red-500 text-white border-red-400 shadow-lg shadow-red-900/40'
                                     : marginFilterCounts.negative > 0
@@ -33536,7 +33567,7 @@
                                         ? 'fa-exclamation-triangle animate-pulse'
                                         : 'fa-check-circle text-emerald-400'
                             } text-xs`}></i>
-                            <span className="font-mono truncate">
+                            <span className="truncate">
                                 {marginFilterCounts.negative} Negative Alert
                             </span>
                         </button>
@@ -40839,22 +40870,27 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                     </Modal>
                 )}
 
-                <TableCard title={`Shop & Location Management (${filteredShops.length})`}>
-                    <div className="mb-4 pb-4 border-b border-slate-700 flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3">
-                        <div className="relative flex-1 sm:max-w-sm">
+                <TableCard
+                    title={`Shop & Location Management (${filteredShops.length})`}
+                    toolbar={(
+                    <div className="mb-4 pb-4 border-b border-slate-700 grid grid-cols-2 sm:flex sm:justify-between sm:items-center gap-2.5 sm:gap-3">
+                        <div className="relative min-w-0 sm:flex-1 sm:max-w-sm">
                             <input
                                 type="text"
-                                placeholder="Search shop name, code, contact, or location..."
+                                placeholder="Search shop"
+                                title="Search shop name, code, contact or location"
                                 value={searchTerm}
                                 onChange={e => setSearchTerm(e.target.value)}
-                                className="w-full bg-slate-700 text-white pl-9 pr-3 py-2 rounded-xl border border-slate-600 focus:border-blue-500 outline-none text-sm"
+                                className="w-full bg-slate-700 text-white pl-8 pr-3 py-2 rounded-xl border border-slate-600 focus:border-blue-500 outline-none text-xs sm:text-sm h-[42px]"
                             />
                             <i className="fas fa-search absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs"></i>
                         </div>
-                        <button type="button" onClick={handleAddNew} className="bg-blue-600 hover:bg-blue-500 text-white font-bold py-2 px-4 rounded-xl text-sm flex items-center justify-center gap-2 shadow-lg shrink-0">
+                        <button type="button" onClick={handleAddNew} className="bg-blue-600 hover:bg-blue-500 text-white font-bold px-3 sm:px-4 rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg min-w-0 sm:shrink-0 h-[42px]">
                             <i className="fas fa-plus"></i> Add New Shop
                         </button>
                     </div>
+                    )}
+                >
                     {loading ? <p className="text-center p-4">Loading...</p> : filteredShops.length === 0 ? <p className="text-center p-4 text-slate-400">No shops found.</p> : (
                         <div className="overflow-x-auto">
                             <table className="min-w-full divide-y divide-slate-700 whitespace-nowrap">
