@@ -11,7 +11,7 @@
      ============================================================================ -->
 <html lang="en">
     <head>
-    <meta name="solaris-build" content="Inventory - Phase 12 - 27 Dec 2026">
+    <meta name="solaris-build" content="Inventory - Phase 13 - 27 Dec 2026">
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
         <title>Purchase Order System</title>
@@ -1613,6 +1613,8 @@
                     // 2. Wipe localStorage & sessionStorage (preserving reload-loop guard + active login in Clean mode)
                     this.renderProgressOverlay({ title: overlayTitle, step: 'Wiping localStorage & session caches...', percent: 42, mode });
                     try {
+                        // Which POS terminal this device is (no login data). Without it the cashier would be locked out of POS
+                        const preservedTerminalLink = localStorage.getItem('solaris_pos_terminal_link_v1');
                         const preservedDeviceId = !isHard ? localStorage.getItem('pos_deviceId') : null;
                         const preservedLastActive = !isHard ? localStorage.getItem('solaris_auth_last_active_ts_v1') : null;
                         const preservedAuthSession = !isHard ? sessionStorage.getItem('solaris_auth_session_active_v1') : null;
@@ -1636,6 +1638,7 @@
                         // Always stamp reload-loop protection marker
                         localStorage.setItem(this.LAST_PURGE_ID_KEY, finalCmdId);
                         localStorage.setItem(this.LAST_PURGE_TS_KEY, String(Date.now()));
+                        if (preservedTerminalLink) localStorage.setItem('solaris_pos_terminal_link_v1', preservedTerminalLink);
 
                         if (!isHard) {
                             if (preservedDeviceId) localStorage.setItem('pos_deviceId', preservedDeviceId);
@@ -39775,12 +39778,46 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
 
     // --- NEW: Device Management Component ---
     const DeviceManagement = () => {
-        const { devices, shops, currentDeviceId, setLocalDevice } = useData();
+        const { devices, shops, currentDeviceId, setLocalDevice, systemConfig } = useData();
         const [formData, setFormData] = useState({ name: '', shopId: '', code: '' });
         const [editId, setEditId] = useState(null);
         const [modal, setModal] = useState({ type: null, data: null });
         const [showDeviceModal, setShowDeviceModal] = useState(false);
         const [showDisconnectConfirm, setShowDisconnectConfirm] = useState(false);
+
+        const isPosLocked = systemConfig?.requireRegisteredTerminal === true;
+        const linkedCount = devices.filter(d => d.linkId).length;
+        const [confirmAction, setConfirmAction] = useState(null); // 'lock' | 'unlock' | a terminal to release
+        const [isSaving, setIsSaving] = useState(false);
+
+        const runConfirmedAction = async () => {
+            const action = confirmAction;
+            setConfirmAction(null);
+            setIsSaving(true);
+            try {
+                if (action === 'lock' || action === 'unlock') {
+                    await db.collection('system').doc('config').set({ requireRegisteredTerminal: action === 'lock' }, { merge: true });
+                } else {
+                    const removed = firebase.firestore.FieldValue.delete();
+                    const batch = db.batch();
+                    batch.update(db.collection('devices').doc(action.id), {
+                        linkId: removed, linkedAt: removed, linkedByUid: removed, linkedByName: removed, linkedBrowser: removed
+                    });
+                    batch.delete(db.collection('device_links').doc(action.id));
+                    await batch.commit();
+                }
+            } catch (err) {
+                console.warn('Terminal setting not saved:', err?.code || err?.message);
+                setModal({ type: 'message', data: {
+                    title: 'Not Saved',
+                    message: err?.code === 'permission-denied'
+                        ? 'The database did not allow this. Only an Admin can do it, and the newest database rules must be published.'
+                        : 'Please check the internet connection and try again.',
+                    isError: true
+                } });
+            }
+            setIsSaving(false);
+        };
 
         const activeDevice = devices.find(d => d.id === currentDeviceId);
         const activeShopName = activeDevice ? shops.find(s => s.id === activeDevice.shopId)?.name : '';
@@ -39816,7 +39853,10 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
 
         const handleDelete = async (id) => {
             try {
-                await db.collection('devices').doc(id).delete();
+                const batch = db.batch();
+                batch.delete(db.collection('devices').doc(id));
+                if (devices.find(d => d.id === id)?.linkId) batch.delete(db.collection('device_links').doc(id));
+                await batch.commit();
                 setModal({ type: 'message', data: { title: 'Success', message: 'Device deleted.' } });
             } catch (err) {
                 setModal({ type: 'message', data: { title: 'Error', message: 'Failed to delete device.', isError: true } });
@@ -39826,7 +39866,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
         return (
             <div className="space-y-6">
                 <MessageModal {...modal.data} show={modal.type === 'message'} onClose={() => setModal({ type: null })} />
-                <ConfirmationModal title="Delete Device" message="Are you sure?" show={modal.type === 'confirmDelete'} onConfirm={() => {handleDelete(modal.data); setModal({type: null})}} onCancel={() => setModal({ type: null })} />
+                <ConfirmationModal title="Delete Device" message={devices.find(d => d.id === modal.data)?.linkId ? 'A POS device uses this terminal now. Delete it? POS will close on that device.' : 'Are you sure?'} show={modal.type === 'confirmDelete'} onConfirm={() => {handleDelete(modal.data); setModal({type: null})}} onCancel={() => setModal({ type: null })} />
                 <ConfirmationModal
                     title="Disconnect Terminal"
                     message="Disconnect this terminal? You will need to re-initialize it to use POS."
@@ -39838,7 +39878,55 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                     onCancel={() => setShowDisconnectConfirm(false)}
                 />
 
-                {/* Terminal Identity Card */}
+                <ConfirmationModal
+                    title={confirmAction === 'lock' ? 'Lock POS' : confirmAction === 'unlock' ? 'Unlock POS' : 'Release Terminal'}
+                    message={confirmAction === 'lock'
+                        ? `POS will open only on terminals in this list. ${linkedCount} of ${devices.length} are linked now. On every other POS device, the cashier must choose a free terminal before selling.`
+                        : confirmAction === 'unlock'
+                            ? 'Every staff login will be able to open POS on any device again.'
+                            : `Release "${confirmAction?.name}"? POS will close on the device that uses it now, and another device can take this terminal. Sales that are not in the cloud yet stay on that device.`}
+                    show={Boolean(confirmAction)}
+                    onConfirm={runConfirmedAction}
+                    onCancel={() => setConfirmAction(null)}
+                />
+
+                {/* POS lock */}
+                <Card>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div className="flex items-start gap-3 min-w-0">
+                            <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${isPosLocked ? 'bg-emerald-600 text-white' : 'bg-slate-700 text-slate-300'}`}>
+                                <i className={`fas ${isPosLocked ? 'fa-lock' : 'fa-lock-open'}`}></i>
+                            </div>
+                            <div className="min-w-0">
+                                <h3 className="text-base sm:text-lg font-bold text-slate-200">
+                                    POS lock: {isPosLocked ? <span className="text-emerald-400">On</span> : <span className="text-amber-400">Off</span>}
+                                </h3>
+                                <p className="text-xs sm:text-sm text-slate-400 mt-1">
+                                    {isPosLocked
+                                        ? `POS opens only on registered terminals. ${linkedCount} of ${devices.length} are in use.`
+                                        : 'Any staff login can open POS on any device. Turn on the lock to allow only the terminals in this list.'}
+                                </p>
+                                {isPosLocked && linkedCount < devices.length && (
+                                    <p className="text-xs text-amber-300 mt-1">
+                                        <i className="fas fa-exclamation-triangle mr-1"></i>
+                                        {devices.length - linkedCount} free: the next device that signs in can take {devices.length - linkedCount === 1 ? 'it' : 'one'}. Delete terminals you do not need.
+                                    </p>
+                                )}
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            disabled={isSaving || (!isPosLocked && devices.length === 0)}
+                            onClick={() => setConfirmAction(isPosLocked ? 'unlock' : 'lock')}
+                            className={`min-h-[42px] px-5 rounded-xl text-sm font-bold text-white transition shrink-0 disabled:opacity-50 ${isPosLocked ? 'bg-slate-600 hover:bg-slate-500' : 'bg-emerald-600 hover:bg-emerald-700'}`}
+                        >
+                            {isPosLocked ? 'Turn off' : 'Turn on POS lock'}
+                        </button>
+                    </div>
+                </Card>
+
+                {/* Terminal Identity Card. With the lock on, a terminal is chosen in POS itself */}
+                {!isPosLocked && (
                 <Card>
                     <h3 className="text-xl font-bold text-slate-200 mb-4 flex items-center gap-2">
                         <i className="fas fa-desktop text-cyan-400"></i> Terminal Identity
@@ -39892,6 +39980,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                         )}
                     </div>
                 </Card>
+                )}
 
                 {/* Add / Edit Device Modal */}
                 {showDeviceModal && (
@@ -39977,9 +40066,10 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                                 <thead className="bg-slate-900/50">
                                     <tr>
                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Terminal Name</th>
+                                        <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">POS Device</th>
                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Code</th>
                                         <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Assigned Shop</th>
-                                        <th className="px-4 py-3 text-center text-xs font-semibold text-slate-400 uppercase">This Browser</th>
+                                        {!isPosLocked && <th className="px-4 py-3 text-center text-xs font-semibold text-slate-400 uppercase">This Browser</th>}
                                         <th className="px-4 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Actions</th>
                                     </tr>
                                 </thead>
@@ -39990,8 +40080,29 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                                         return (
                                             <tr key={dev.id} className="hover:bg-slate-700/50 transition-colors">
                                                 <td className="px-4 py-3 text-sm font-bold text-slate-200">{dev.name}</td>
+                                                <td className="px-4 py-3 text-sm">
+                                                    {dev.linkId ? (
+                                                        <div className="flex items-center gap-3">
+                                                            <div>
+                                                                <div className="font-bold text-emerald-400"><i className="fas fa-link mr-1.5"></i>{dev.linkedBrowser || 'Linked'}</div>
+                                                                <div className="text-xs text-slate-400">by {dev.linkedByName || '-'}{safeToDate(dev.linkedAt) ? `, ${safeFormatDateTime(dev.linkedAt)}` : ''}</div>
+                                                            </div>
+                                                            <button
+                                                                type="button"
+                                                                disabled={isSaving}
+                                                                onClick={() => setConfirmAction(dev)}
+                                                                className="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-red-600 text-slate-200 hover:text-white text-xs font-bold border border-slate-600 transition disabled:opacity-50"
+                                                            >
+                                                                Release
+                                                            </button>
+                                                        </div>
+                                                    ) : (
+                                                        <span className="text-slate-400">Free</span>
+                                                    )}
+                                                </td>
                                                 <td className="px-4 py-3 text-sm font-mono text-slate-400">{dev.code || '-'}</td>
                                                 <td className="px-4 py-3 text-sm text-slate-300">{sName}</td>
+                                                {!isPosLocked && (
                                                 <td className="px-4 py-3 text-center">
                                                     {isCurrent ? (
                                                         <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
@@ -40007,6 +40118,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                                                         </button>
                                                     )}
                                                 </td>
+                                                )}
                                                 <td className="px-4 py-3 text-center space-x-3">
                                                     <button type="button" onClick={() => handleEdit(dev)} className="p-1.5 text-blue-400 hover:text-blue-300 hover:bg-blue-900/30 rounded-lg transition" title="Edit Device">
                                                         <i className="fas fa-edit"></i>
