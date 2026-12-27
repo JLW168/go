@@ -11,7 +11,7 @@
      ============================================================================ -->
 <html lang="en">
     <head>
-    <meta name="solaris-build" content="Inventory - Phase 17 - 27 Dec 2026">
+    <meta name="solaris-build" content="Inventory - Phase 19 - 27 Dec 2026">
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
         <title>Purchase Order System</title>
@@ -9262,6 +9262,62 @@
             normalizedMethod: 'Cash',
             badgeLabel: 'Cash'
         };
+    };
+
+    // Says in the Bank Statement why a payment has no receipt
+    const describeBankReason = (reason) => {
+        const no = reason?.sale?.receiptNo;
+        return {
+            match: [`Receipt found: ${no}`, 'text-emerald-300'],
+            cash: [`Saved as Cash? ${no}`, 'text-sky-300'],
+            twice: [`Paid twice? ${no}`, 'text-rose-300'],
+            void: [reason?.sale?.linkedReplacementReceiptNo ? `Credit used on ${reason.sale.linkedReplacementReceiptNo}` : 'Credit not used yet', 'text-slate-300'],
+            reserved: ['Sale was not saved', 'text-rose-300'],
+            none: ['No receipt', 'text-rose-300']
+        }[reason?.type] || ['', ''];
+    };
+    const BankReasonTag = ({ reason }) => {
+        const [text, color] = describeBankReason(reason);
+        return text && <span className={`mt-1 text-[11px] font-bold whitespace-nowrap ${color}`}>{text}</span>;
+    };
+
+    const BankReasonBox = ({ payment, reason, canCorrectCash, isBusy, onUseCash }) => {
+        const [isAsking, setIsAsking] = useState(false);
+        if (!reason) return null;
+        const { type, sale } = reason;
+        const receipt = sale ? <strong className="text-white">{sale.receiptNo}</strong> : null;
+        const when = sale ? safeFormatDateTime(sale.timestamp || sale.createdAt) : '';
+        const isGood = type === 'match';
+        return (
+            <div className={`rounded-xl border p-3 text-sm leading-relaxed ${isGood ? 'bg-emerald-950/40 border-emerald-500/40 text-slate-200' : 'bg-amber-950/30 border-amber-500/40 text-slate-200'}`}>
+                {type === 'loading' && 'Comparing this payment with the receipts...'}
+                {type === 'match' && <>Receipt {receipt} has the same amount ({when}). Check it and press Link.</>}
+                {type === 'void' && (sale.voidCreditRedeemed
+                    ? <>This is the money of receipt {receipt}, which was voided. The customer used the credit on receipt <strong className="text-white">{sale.linkedReplacementReceiptNo || '-'}</strong>. Nothing to link.</>
+                    : <>This is the money of receipt {receipt} ({when}), which was voided{sale.voidedBy ? ` by ${sale.voidedBy}` : ''}. The credit was not used for a new receipt yet.</>)}
+                {type === 'twice' && <>The same customer paid the same amount for receipt {receipt} ({when}). The customer may have paid twice.</>}
+                {type === 'reserved' && <>POS accepted this payment, but its sale was never saved. The page was probably closed or lost the internet at that moment. No receipt of this amount is free.</>}
+                {type === 'none' && <>No receipt of this amount in this shop on these days. The money came without a finished sale in POS: a QR paid without a bill, a bill that was cancelled, or a receipt that was deleted.</>}
+                {type === 'cash' && (
+                    <div className="space-y-3">
+                        <div>Receipt {receipt} ({when}, {sale.cashierName || 'cashier'}) has the same amount but was saved as <strong className="text-white">Cash</strong>. The customer probably paid by KHQR.</div>
+                        {!canCorrectCash ? (
+                            <div className="text-slate-300">A Shop Manager or Admin can correct it here.</div>
+                        ) : isAsking ? (
+                            <div className="space-y-2">
+                                <div>The receipt changes from Cash to KHQR, and ៛{khrFormatter.format(getSalePaymentBreakdown(sale).cashAmount)} moves from Cash to Bank in its shift. Check with the cashier first.</div>
+                                <div className="flex gap-2">
+                                    <button type="button" disabled={isBusy} onClick={() => setIsAsking(false)} className="flex-1 min-h-[44px] rounded-lg bg-slate-700 hover:bg-slate-600 text-white font-bold">Back</button>
+                                    <button type="button" disabled={isBusy} onClick={() => onUseCash(sale)} className="flex-1 min-h-[44px] rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold">{isBusy ? 'Saving...' : 'Change and link'}</button>
+                                </div>
+                            </div>
+                        ) : (
+                            <button type="button" onClick={() => setIsAsking(true)} className="w-full min-h-[44px] rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold">Change to KHQR and link</button>
+                        )}
+                    </div>
+                )}
+            </div>
+        );
     };
 
     // Does a bank payment carry the amount this receipt expected from the bank?
@@ -22166,7 +22222,7 @@
         //  2. Firestore IndexedDB Cache (`{ includeMetadataChanges: true }`)
         //  3. Single-Field `timestamp` Query (Eliminates Composite Index failure when filtering by `shopId` + `timestamp`!)
         //  4. Phase 1.3: Unified B2C Orders (`b2c_orders`) merge with mirror deduplication & `bizType` tagging
-        const filterAndMergeSalesForReport = useCallback((cloudDocs = [], b2cOrderDocs = [], start, end) => {
+        const filterAndMergeSalesForReport = useCallback((cloudDocs = [], b2cOrderDocs = [], start, end, isAllShops = false) => {
             const mergedMap = new Map();
 
             // 1. Load local POS sales recorded on this browser/device (skip mirrored B2C docs to avoid double-counting)
@@ -22198,6 +22254,7 @@
                 if (!s) return false;
                 const d = safeToDate(s.timestamp || s.createdAt);
                 if (!d || d < start || d > end) return false;
+                if (isAllShops) return true;
                 if (selectedShopId && selectedShopId !== 'All' && s.shopId !== selectedShopId) return false;
                 if (!selectedShopId && isNonAdmin && assigned.length > 0 && !assigned.includes(s.shopId)) return false;
                 return true;
@@ -22230,6 +22287,24 @@
             const end = parseLocalDateInput(endDate, true);
             return filterAndMergeSalesForReport(rawCloudSales, rawCloudB2cOrders, start, end);
         }, [rawCloudSales, rawCloudB2cOrders, localSalesVersion, startDate, endDate, filterAndMergeSalesForReport]);
+
+        // Bank payments are compared with the receipts of all shops, from one day before to one day after the chosen dates:
+        // a payment at 23:59 can have its receipt at 00:01, and shops can share one bank group
+        const isBankView = activeTab === 'bank-state';
+        const [bankSalesFrom, bankSalesTo] = useMemo(() => {
+            const day = (value, days) => {
+                const d = parseLocalDateInput(value, false);
+                d.setDate(d.getDate() + days);
+                return getLocalDateString(d);
+            };
+            return [day(startDate, -1), day(endDate, 1)];
+        }, [startDate, endDate]);
+        const bankRange = useSalesRange(bankSalesFrom, bankSalesTo, isBankView);
+        const isBankRangeReady = isBankView && !bankRange.isSyncing && !bankRange.hasError && bankRange.days.missing === 0;
+        const bankSales = useMemo(() => (isBankView
+            ? filterAndMergeSalesForReport(bankRange.sales, bankRange.orders, parseLocalDateInput(bankSalesFrom, false), parseLocalDateInput(bankSalesTo, true), true)
+            : allChannelSalesData
+        ), [isBankView, allChannelSalesData, bankRange.sales, bankRange.orders, bankSalesFrom, bankSalesTo, localSalesVersion, filterAndMergeSalesForReport]);
 
         // Live Global Local vs B2C counts across the selected shop & date range
         const bizTypeCounts = useMemo(() => {
@@ -22474,79 +22549,116 @@
         // against the Sale Detail Report `Reference: APV/Trx` column (`salesData` +
         // `SolarisLocalSalesStore`) to automatically judge Verified vs. Unverified!
         // ============================================================================
+        // Sales that a payment was reserved for but that are not in these dates: asked once by ID. null = never saved
+        const checkedClaimsRef = useRef(new Map());
+        const [claimsVersion, setClaimsVersion] = useState(0);
+        const getClaimId = (bankItem) => {
+            const id = String(bankItem?.claimedByOrderId || '').trim();
+            return id === 'VERIFIED_BY_VLOOKUP' ? '' : id;
+        };
+
         const saleDetailVlookupIndex = useMemo(() => {
             const byTrxId = new Map();
             const byApv = new Map();
             const byOrderId = new Map();
             const byReceiptNo = new Map();
+            const voidByTrxId = new Map();
+            const voidByOrderId = new Map();
+            const salesByTrx = new Map();
+            const seen = new Set();
 
             const registerSaleRecord = (s) => {
-                if (!s || s.status === 'void') return;
-                if (s.id) byOrderId.set(String(s.id).trim(), s);
-                if (s.receiptNo) byReceiptNo.set(String(s.receiptNo).trim().toUpperCase(), s);
+                if (!s?.id || seen.has(s.id)) return;
+                seen.add(s.id);
+                const ids = [s.id, s.posSaleId, s.b2cOrderId].filter(Boolean).map(id => String(id).trim());
                 const trx = String(s.abaTrxId || '').trim();
-                if (trx) byTrxId.set(trx, s);
-                const apv = String(s.abaApv || '').trim().toUpperCase();
-                if (apv) {
-                    if (!byApv.has(apv)) byApv.set(apv, []);
-                    const list = byApv.get(apv);
-                    if (!list.some(existing => existing.id === s.id)) {
-                        list.push(s);
-                    }
+                if (s.status === 'void') {
+                    ids.forEach(id => voidByOrderId.set(id, s));
+                    if (trx) voidByTrxId.set(trx, s);
+                    return;
                 }
+                ids.forEach(id => byOrderId.set(id, s));
+                if (s.receiptNo) byReceiptNo.set(String(s.receiptNo).trim().toUpperCase(), s);
+                if (trx) salesByTrx.set(trx, [...(salesByTrx.get(trx) || []), s]);
+                const apv = String(s.abaApv || '').trim().toUpperCase();
+                if (apv) byApv.set(apv, [...(byApv.get(apv) || []), s]);
             };
 
-            // 1. Index all active sales across all channels in the current date range
-            (allChannelSalesData || []).forEach(registerSaleRecord);
+            bankSales.forEach(registerSaleRecord);
+            // Sales of POS in this browser. An older local copy never replaces the cloud copy
+            window.SolarisLocalSalesStore?.getSales().forEach(s => { if (!isMirroredB2cSaleDoc(s)) registerSaleRecord(s); });
 
-            // 2. Also index all locally cached POS sales so cross-tab/recent sales are always VLOOKUP-able
-            if (window.SolarisLocalSalesStore) {
-                window.SolarisLocalSalesStore.getSales().forEach(registerSaleRecord);
-            }
+            // One payment belongs to one receipt: the one it was reserved for, or else the first one
+            const claimIdByTrx = new Map(bankStateData.map(b => [String(b.trxId || b.id), getClaimId(b)]));
+            const sharedPayment = new Map(); // sale ID -> the receipt that really owns its bank payment
+            const timeOf = (s) => safeToDate(s.timestamp || s.createdAt)?.getTime() || 0;
+            salesByTrx.forEach((list, trx) => {
+                const owner = list.find(s => s.id === claimIdByTrx.get(trx)) || list.reduce((a, b) => (timeOf(b) < timeOf(a) ? b : a));
+                byTrxId.set(trx, owner);
+                list.forEach(s => { if (s !== owner && s.bizType !== 'B2C') sharedPayment.set(s.id, owner); });
+            });
 
-            return { byTrxId, byApv, byOrderId, byReceiptNo };
-        }, [allChannelSalesData]);
+            return { byTrxId, byApv, byOrderId, byReceiptNo, voidByTrxId, voidByOrderId, sharedPayment };
+        }, [bankSales, bankStateData]);
 
-        // VLOOKUPs a Bank Statement item against the Sale Detail Report Reference: APV/Trx column
+        // Finds the receipt of a bank payment.
+        // state: 'verified' | 'checking' (its sale is being looked up) | 'void' (its receipt was voided) | 'reserved' (its sale was never saved) | 'open'
         const vlookupBankVerification = useCallback((bankItem) => {
-            if (!bankItem) return { isVerified: false, matchedSale: null, invoiceNo: '', orderId: '' };
+            if (!bankItem) return { isVerified: false, state: 'open', matchedSale: null, voidSale: null, invoiceNo: '', orderId: '' };
 
+            const index = saleDetailVlookupIndex;
             const trxId = String(bankItem.trxId || bankItem.id || '').trim();
             const apv = String(bankItem.apv || '').trim().toUpperCase();
-            const directOrderId = String(bankItem.claimedByOrderId || '').trim();
-            const directInvoiceNo = String(bankItem.claimedByInvoiceNo || '').trim();
+            const claimId = getClaimId(bankItem);
+            const claimedInvoiceNo = String(bankItem.claimedByInvoiceNo || '').trim();
+            // A receipt that has its own other payment, or that is a Cash receipt, is not the receipt of this payment
+            const canOwn = (s) => Boolean(s) && s.status !== 'void' && getSalePaymentBreakdown(s).hasBank && (!s.abaTrxId || String(s.abaTrxId).trim() === trxId);
 
-            let matchedSale = null;
+            let matchedSale = index.byTrxId.get(trxId) || null;
+            const checkedSale = claimId ? checkedClaimsRef.current.get(claimId) : null;
+            if (!matchedSale && canOwn(index.byOrderId.get(claimId))) matchedSale = index.byOrderId.get(claimId);
+            if (!matchedSale && canOwn(checkedSale)) matchedSale = checkedSale;
+            // By number only when no sale ID is known: two terminals can expect the same next number
+            const numbered = !claimId && claimedInvoiceNo ? index.byReceiptNo.get(claimedInvoiceNo.toUpperCase()) : null;
+            if (!matchedSale && canOwn(numbered) && doesBankAmountFitSale(bankItem, numbered)) matchedSale = numbered;
+            if (!matchedSale && apv && index.byApv.has(apv)) matchedSale = findSaleByApv(index.byApv.get(apv), bankItem);
 
-            // 1. Exact VLOOKUP by Trx ID in Sale Detail Report (`Reference: APV/Trx`)
-            if (trxId && saleDetailVlookupIndex.byTrxId.has(trxId)) {
-                matchedSale = saleDetailVlookupIndex.byTrxId.get(trxId);
-            }
-
-            // 2. VLOOKUP by Order ID or Invoice Number
-            if (!matchedSale && directOrderId && saleDetailVlookupIndex.byOrderId.has(directOrderId)) {
-                matchedSale = saleDetailVlookupIndex.byOrderId.get(directOrderId);
-            }
-            if (!matchedSale && directInvoiceNo && saleDetailVlookupIndex.byReceiptNo.has(directInvoiceNo.toUpperCase())) {
-                matchedSale = saleDetailVlookupIndex.byReceiptNo.get(directInvoiceNo.toUpperCase());
-            }
-
-            // 3. VLOOKUP by APV Code in Sale Detail Report (`Reference: APV/Trx`)
-            if (!matchedSale && apv && saleDetailVlookupIndex.byApv.has(apv)) {
-                matchedSale = findSaleByApv(saleDetailVlookupIndex.byApv.get(apv), bankItem);
-            }
-
-            const resolvedOrderId = matchedSale?.id || directOrderId || '';
-            const resolvedInvoiceNo = matchedSale?.receiptNo || directInvoiceNo || directOrderId || '';
-            const isVerified = !!(matchedSale || resolvedOrderId);
+            const voidSale = matchedSale ? null : index.voidByTrxId.get(trxId) || index.voidByOrderId.get(claimId) || (checkedSale?.status === 'void' ? checkedSale : null);
+            const isKnownClaim = Boolean(checkedSale) || checkedSale === null && checkedClaimsRef.current.has(claimId) || index.byOrderId.has(claimId);
+            const state = matchedSale ? 'verified'
+                : voidSale ? 'void'
+                    : claimId && !isKnownClaim ? 'checking'
+                        : claimId && checkedClaimsRef.current.get(claimId) === null ? 'reserved' : 'open';
 
             return {
-                isVerified,
+                isVerified: state === 'verified' || state === 'checking',
+                state,
                 matchedSale,
-                orderId: resolvedOrderId,
-                invoiceNo: resolvedInvoiceNo
+                voidSale,
+                orderId: matchedSale?.id || claimId,
+                invoiceNo: matchedSale?.receiptNo || voidSale?.receiptNo || (state === 'checking' ? claimedInvoiceNo || claimId : '')
             };
-        }, [saleDetailVlookupIndex]);
+        }, [saleDetailVlookupIndex, claimsVersion]);
+
+        useEffect(() => {
+            if (!isBankRangeReady) return;
+            const { byOrderId, voidByOrderId } = saleDetailVlookupIndex;
+            const unknownIds = Array.from(new Set(bankStateData
+                .filter(b => Date.now() - (Number(b.receivedAt) || 0) > 10 * 60000) // a new sale may still be on its way
+                .map(getClaimId)
+                .filter(id => /^[\w-]+$/.test(id) && !byOrderId.has(id) && !voidByOrderId.has(id) && !checkedClaimsRef.current.has(id))
+            )).slice(0, 40);
+            if (unknownIds.length === 0) return;
+            let isActive = true;
+            Promise.all(unknownIds.map(async (id) => {
+                const isOrder = /^b2c_\d/.test(id);
+                const snap = await db.collection(isOrder ? 'b2c_orders' : 'sales').doc(id).get({ source: 'server' });
+                const data = snap.exists ? { id, ...snap.data() } : null;
+                checkedClaimsRef.current.set(id, data && isOrder ? normalizeB2cOrderToSaleRecord(data) : data);
+            })).catch(e => console.warn('Some payments could not be checked:', e?.code || e?.message))
+                .finally(() => { if (isActive) setClaimsVersion(v => v + 1); });
+            return () => { isActive = false; };
+        }, [isBankRangeReady, bankStateData, saleDetailVlookupIndex, claimsVersion]);
 
         // Strictly resolves which shop a bank transaction belongs to:
         // 0. Explicit shopId or Linked/VLOOKUP POS Sale (claimedByOrderId / claimedByInvoiceNo / APV / Trx ID)
@@ -23164,7 +23276,7 @@
                 const vlookup = vlookupBankVerification(b);
                 const shopObj = resolveShopForBankPayment(b, vlookup);
                 const shopName = shopObj ? shopObj.name : (b.merchantName || 'Unknown');
-                const statusStr = vlookup.isVerified ? 'verified' : 'unverified';
+                const statusStr = vlookup.isVerified ? 'verified' : vlookup.state === 'void' ? 'voided' : 'unverified';
                 const bizTypeStr = vlookup.matchedSale
                     ? (vlookup.matchedSale.bizType === 'B2C' ? 'B2C' : 'Local')
                     : (String(vlookup.invoiceNo || '').startsWith('B2C') ? 'B2C' : '');
@@ -23204,7 +23316,8 @@
             return enrichedBankStateRows.filter(row => {
                 if (bizTypeFilter !== 'ALL' && row.bizTypeStr !== bizTypeFilter) return false;
                 if (bankStateStatusFilter === 'VERIFIED' && !row.vlookup.isVerified) return false;
-                if (bankStateStatusFilter === 'UNVERIFIED' && row.vlookup.isVerified) return false;
+                if (bankStateStatusFilter === 'UNVERIFIED' && (row.vlookup.isVerified || row.vlookup.state === 'void')) return false;
+                if (bankStateStatusFilter === 'VOID' && row.vlookup.state !== 'void') return false;
                 if (!q) return true;
                 return row.searchHaystack.includes(q);
             });
@@ -23386,6 +23499,7 @@
             let grandConvertedKhr = 0;
             let grandCount = 0;
             let grandVerifiedCount = 0;
+            let grandVoidCount = 0;
 
             filteredBankStateRows.forEach(({ item: b, vlookup, shopObj }) => {
                 const shopKey = shopObj ? shopObj.id : (b.merchantName || b.chatId || 'unassigned');
@@ -23414,6 +23528,7 @@
 
                 entry.trxCount += 1;
                 if (isClaimed) entry.verifiedCount += 1;
+                else if (vlookup.state === 'void') { entry.voidCount = (entry.voidCount || 0) + 1; grandVoidCount += 1; }
                 else entry.unverifiedCount += 1;
 
                 if (isUsd) {
@@ -23440,7 +23555,8 @@
                 grandConvertedKhr,
                 grandCount,
                 grandVerifiedCount,
-                grandUnverifiedCount: Math.max(0, grandCount - grandVerifiedCount)
+                grandVoidCount,
+                grandUnverifiedCount: Math.max(0, grandCount - grandVerifiedCount - grandVoidCount)
             };
         }, [activeTab, filteredBankStateRows]);
 
@@ -23647,10 +23763,11 @@
 
             // O(1) Cross-check against indexed Bank Statement feed & In-Memory Verifier
             if (isBank) {
+                const invoiceBank = sale.receiptNo ? bankLookupIndex.byInvoiceNo.get(String(sale.receiptNo).trim().toUpperCase()) : null;
                 const apvBank = apv && !trxId ? bankLookupIndex.byApv.get(apv.toUpperCase()) : null;
                 const matchedBank =
                     (sale.id ? bankLookupIndex.byOrderId.get(String(sale.id).trim()) : null) ||
-                    (sale.receiptNo ? bankLookupIndex.byInvoiceNo.get(String(sale.receiptNo).trim().toUpperCase()) : null) ||
+                    (invoiceBank && !invoiceBank.claimedByOrderId && doesBankAmountFitSale(invoiceBank, sale) ? invoiceBank : null) ||
                     (trxId ? bankLookupIndex.byTrxId.get(trxId) : null) ||
                     (apvBank && !apvBank.claimedByOrderId && doesBankAmountFitSale(apvBank, sale) ? apvBank : null) ||
                     null;
@@ -23675,38 +23792,41 @@
             if (sale.abaReviewRequired || sale.bankCheckStatus === 'pending') isVerified = false;
             // A manager linked a real bank payment afterwards
             if (sale.abaLinkedBy && trxId && !sale.abaReviewRequired) isVerified = true;
+            // One bank payment is proof for one receipt only
+            if (saleDetailVlookupIndex.sharedPayment.has(sale.id)) isVerified = false;
 
             return { isBank, isVerified, apv, trxId, payer, channel, paidAmountStr, paidAtStr, rawText };
-        }, [bankLookupIndex]);
-        // Strict eligibility check: Receipt must be non-void Bank/KHQR (including Split Cash + KHQR) with "Unverified" status only
+        }, [bankLookupIndex, saleDetailVlookupIndex]);
+        // Can be linked: a receipt paid by KHQR (or Split) without proof, or one that uses the payment of another receipt
         const isReceiptUnverifiedStatus = useCallback((sale) => {
-            if (!sale || sale.status === 'void' || sale.abaTrxId) return false;
+            if (!sale || sale.status === 'void' || (sale.abaTrxId && !saleDetailVlookupIndex.sharedPayment.has(sale.id))) return false;
             if (sale.bizType === 'B2C' || sale.isB2cOrder) return false; // managed from the B2C Back Office
             const bankMeta = resolveSaleBankVerifyMeta(sale);
             return bankMeta.isBank && !bankMeta.isVerified;
-        }, [resolveSaleBankVerifyMeta]);
+        }, [resolveSaleBankVerifyMeta, saleDetailVlookupIndex]);
 
-        // Strict amount match check: Received bank payment amount must match Receipt expected KHQR amount (or splitKhqrAmount for Split bills)
-        const doesPaymentAmountMatchSale = useCallback((payment, sale) => {
+        // A receipt that was saved as Cash by mistake
+        const canCorrectCash = isAdmin || userProfile?.role === 'Shop Manager';
+
+        // Same limits as POS and the bank listener. The customer paid before items were voided, so that amount counts too
+        const doesPaymentAmountMatchSale = useCallback((payment, sale, isSavedAsCash = false) => {
             if (!payment || !sale) return false;
             const breakdown = getSalePaymentBreakdown(sale);
-            const expectedKhr = Math.round(breakdown.isSplit ? breakdown.khqrAmount : (Number(sale.grandTotal) || 0));
-            const paidAmount = Number(payment.amount) || 0;
-            if (expectedKhr <= 0 || paidAmount <= 0) return false;
-
-            const currency = String(payment.currency || 'KHR').toUpperCase();
-            if (currency === 'KHR') {
-                return Math.round(paidAmount) === expectedKhr;
-            }
-            const shopObj = shopMap.get(sale.shopId);
-            const rate = Math.max(100, Number(sale.exchangeRate) || Number(shopObj?.khqrConfig?.exchangeRate) || 4000);
-            const expectedUsd = Number((expectedKhr / rate).toFixed(2));
-            return Math.abs(Number(paidAmount.toFixed(2)) - expectedUsd) <= 0.01;
+            const dueKhr = Math.round(isSavedAsCash ? (breakdown.isCash ? breakdown.cashAmount : 0) : breakdown.khqrAmount);
+            const paid = Number(payment.amount) || 0;
+            if (dueKhr <= 0 || paid <= 0) return false;
+            const voidedKhr = Math.round(Number(isSavedAsCash ? sale.partialVoidCashAmount : sale.partialVoidBankAmount) || 0);
+            const isUsd = String(payment.currency || 'KHR').toUpperCase() === 'USD';
+            const rate = Math.max(100, Number(sale.exchangeRate) || Number(shopMap.get(sale.shopId)?.khqrConfig?.exchangeRate) || 4000);
+            return [dueKhr, dueKhr + voidedKhr].some(khr => (isUsd
+                ? Math.abs(paid - khr / rate) <= 0.03 || Math.abs(Math.round(paid * rate) - khr) <= 100
+                : Math.abs(Math.round(paid) - khr) <= 1
+            ));
         }, [shopMap]);
 
-        const handleLinkPayment = async (payment, sale) => {
-            // Strict Guard 1: Only allow linking to receipts with "Unverified" status
-            if (!isReceiptUnverifiedStatus(sale)) {
+        const handleLinkPayment = async (payment, sale, { isSavedAsCash = false } = {}) => {
+            // Strict Guard 1: Only allow linking to receipts with "Unverified" status, or to a Cash receipt that is corrected
+            if (isSavedAsCash ? !canCorrectCash : !isReceiptUnverifiedStatus(sale)) {
                 setModal({
                     type: 'message',
                     data: {
@@ -23718,11 +23838,13 @@
                 return;
             }
 
-            const breakdown = getSalePaymentBreakdown(sale);
-            const expectedKhr = breakdown.isSplit ? breakdown.khqrAmount : (Number(sale.grandTotal) || 0);
+            const saved = getSalePaymentBreakdown(sale);
+            const breakdown = isSavedAsCash ? { ...saved, cashAmount: 0, khqrAmount: saved.cashAmount } : saved;
+            const expectedKhr = breakdown.khqrAmount;
+            const sharedTrxId = saleDetailVlookupIndex.sharedPayment.has(sale.id) ? String(sale.abaTrxId) : '';
 
             // Strict Guard 2: Received amount must strictly match the receipt's expected KHQR amount (or splitKhqrAmount for Split bills)
-            if (!doesPaymentAmountMatchSale(payment, sale)) {
+            if (!doesPaymentAmountMatchSale(payment, sale, isSavedAsCash)) {
                 const receivedLabel = String(payment?.currency || 'KHR').toUpperCase() === 'USD'
                     ? `$${Number(payment?.amount || 0).toFixed(2)}`
                     : `៛${khrFormatter.format(payment?.amount || 0)}`;
@@ -23745,6 +23867,7 @@
 
                 // Guard 3: payment must not already belong to another receipt or another branch
                 const currentUse = vlookupBankVerification(payment);
+                if (currentUse.state === 'checking') throw new Error('This payment is still being compared with the receipts. Try again in a moment.');
                 if (currentUse.isVerified) {
                     throw new Error(`This payment is already used by ${currentUse.invoiceNo || currentUse.orderId}.`);
                 }
@@ -23754,10 +23877,14 @@
                 }
 
                 // Guard 4: ask the server (not this device's cache) whether any sale or online order already used it
-                const [usedBySales, usedByOrders] = await Promise.all([
+                const [usedBySales, usedByOrders, sharedSales] = await Promise.all([
                     db.collection('sales').where('abaTrxId', '==', trxKey).limit(5).get({ source: 'server' }),
-                    db.collection('b2c_orders').where('verifiedTrxId', '==', trxKey).limit(5).get({ source: 'server' })
+                    db.collection('b2c_orders').where('verifiedTrxId', '==', trxKey).limit(5).get({ source: 'server' }),
+                    sharedTrxId ? db.collection('sales').where('abaTrxId', '==', sharedTrxId).limit(5).get({ source: 'server' }) : null
                 ]);
+                if (sharedTrxId && !sharedSales.docs.some(d => d.id !== sale.id && d.data().status !== 'void')) {
+                    throw new Error('This receipt is the only one with its bank payment now. Refresh the report.');
+                }
                 const usedSale = usedBySales.docs.find(d => d.id !== sale.id && (d.data().status !== 'void' || d.data().voidCreditRedeemed));
                 const usedOrder = usedByOrders.docs[0];
                 if (usedSale || usedOrder) {
@@ -23788,21 +23915,29 @@
                     abaSourceBank: payment.sourceBank || 'ABA Bank',
                     abaPaidAmountStr: abaAmountDisplay,
                     abaCurrency: payment.currency || 'KHR',
-                    abaPaidAtStr: payment.paidAtStr || ''
+                    abaPaidAtStr: payment.paidAtStr || '',
+                    ...(sharedTrxId ? { abaReplacedTrxId: sharedTrxId } : {}),
+                    ...(isSavedAsCash ? { correctedFromMethod: sale.paymentMethod || 'Cash' } : {})
                 };
 
                 // Atomic: the claim lock, the receipt and the payment record change together or not at all
                 await db.runTransaction(async (tx) => {
                     const lockSnap = await tx.get(lockRef);
                     const saleSnap = await tx.get(saleRef);
+                    const lockedSaleId = lockSnap.exists ? String(lockSnap.data().saleId || '') : '';
+                    const lockedSale = lockedSaleId && lockedSaleId !== sale.id ? await tx.get(db.collection('sales').doc(lockedSaleId)) : null;
+                    // Linked before to a receipt that is void now, and its credit was not used for another receipt
+                    const isLockFree = Boolean(lockedSale?.exists) && lockedSale.data().status === 'void' && !lockedSale.data().voidCreditRedeemed;
                     if (!saleSnap.exists) throw new Error('This receipt no longer exists on the server.');
                     const liveSale = saleSnap.data() || {};
                     if (liveSale.status === 'void') throw new Error('This receipt was voided.');
-                    if (liveSale.abaTrxId) throw new Error('This receipt is already linked to a bank payment.');
-                    if (!doesPaymentAmountMatchSale(payment, { ...sale, ...liveSale })) {
+                    if (liveSale.abaTrxId && String(liveSale.abaTrxId) !== sharedTrxId) throw new Error('This receipt is already linked to a bank payment.');
+                    if (isSavedAsCash && !getSalePaymentBreakdown({ ...sale, ...liveSale }).isCash) throw new Error('This receipt is not a Cash receipt any more. Refresh the report.');
+                    if (!doesPaymentAmountMatchSale(payment, { ...sale, ...liveSale }, isSavedAsCash)) {
                         throw new Error('The receipt amount changed. Refresh the report and try again.');
                     }
-                    if (lockSnap.exists) {
+                    if (isLockFree && !isAdmin) throw new Error('This payment was linked to a receipt that is void now. Only an Admin can link it again.');
+                    if (lockSnap.exists && !isLockFree) {
                         const lock = lockSnap.data() || {};
                         if (lock.saleId !== sale.id) throw new Error(`This payment is already claimed by ${lock.orderNo || 'another order'}.`);
                     } else {
@@ -23834,13 +23969,21 @@
                         bankCheckStatus: 'verified',
                         updatedAt: firebase.firestore.FieldValue.serverTimestamp()
                     });
+                    // The money never was in the cash drawer, so it moves from Cash to Bank in the shift too
+                    if (isSavedAsCash && sale.shiftId) {
+                        tx.update(db.collection('shifts').doc(sale.shiftId), {
+                            totalCashSales: firebase.firestore.FieldValue.increment(-breakdown.khqrAmount),
+                            totalKHQRSales: firebase.firestore.FieldValue.increment(breakdown.khqrAmount)
+                        });
+                    }
                 });
 
+                const linkedSale = { ...sale, ...linkedSaleUpdate, bankCheckStatus: 'verified', abaLinkedBy: userProfile?.name || 'Manager' };
                 // 3. Update local stores & verifier cache so Bank Statement and Sale Detail Report update in 0ms
                 if (window.SolarisLocalSalesStore) {
-                    window.SolarisLocalSalesStore.recordSale({ ...sale, ...linkedSaleUpdate });
+                    window.SolarisLocalSalesStore.recordSale(linkedSale);
                 }
-                SalesStore.patchSale({ ...sale, ...linkedSaleUpdate });
+                SalesStore.patchSale(linkedSale);
                 setLocalSalesVersion(v => v + 1);
                 setBankStateData(prev => prev.map(b => b.id === payment.id ? { ...b, claimedByOrderId: sale.id, claimedByInvoiceNo: sale.receiptNo } : b));
                 bankStateRangeCacheRef.current.forEach((cachedList, key) => {
@@ -23862,7 +24005,7 @@
                     type: 'message',
                     data: {
                         title: 'Payment Linked',
-                        message: `Linked APV ${payment.apv || payment.trxId} to Receipt #${sale.receiptNo}.`
+                        message: `Linked APV ${payment.apv || payment.trxId} to Receipt #${sale.receiptNo}.${isSavedAsCash ? ` ៛${khrFormatter.format(breakdown.khqrAmount)} moved from Cash to Bank in its shift.` : ''}`
                     }
                 });
             } catch (err) {
@@ -23880,41 +24023,86 @@
             }
         };
 
-        // Eligible Unverified Bank/KHQR receipts for manual linking modal
+        // --- Why a bank payment has no receipt, and which receipts can take it ---
+        const saleMsOf = (s) => safeToDate(s.timestamp || s.createdAt)?.getTime() || 0;
+        const linkIndex = useMemo(() => {
+            if (!isBankView) return { unverified: [], cash: [], cashByAmount: new Map() };
+            const isMyShop = (s) => isAdmin || (userProfile?.assignedShops || []).includes(s.shopId);
+            const mine = bankSales.filter(s => s.status !== 'void' && s.bizType !== 'B2C' && isMyShop(s));
+            const cash = mine.filter(s => getSalePaymentBreakdown(s).isCash);
+            const cashByAmount = new Map();
+            cash.forEach(s => {
+                const khr = Math.round(getSalePaymentBreakdown(s).cashAmount);
+                cashByAmount.set(khr, [...(cashByAmount.get(khr) || []), s]);
+            });
+            return { unverified: mine.filter(isReceiptUnverifiedStatus), cash, cashByAmount };
+        }, [isBankView, bankSales, isReceiptUnverifiedStatus, isAdmin, userProfile]);
+
+        // Shops that receive money in the bank group of this payment
+        const isShopOfPayment = useCallback((payment, shopId) => {
+            const owners = shops.filter(s => getShopPaywayChatIds(s).includes(stripTgChatId(payment.chatId)));
+            return owners.length === 0 || owners.some(s => s.id === shopId);
+        }, [shops, getShopPaywayChatIds, stripTgChatId]);
+
+        const explainBankPayment = useCallback((payment, vlookup) => {
+            const paidMs = Number(payment.receivedAt || payment.paidTimestamp) || 0;
+            const nearest = (list) => list.sort((a, b) => Math.abs(saleMsOf(a) - paidMs) - Math.abs(saleMsOf(b) - paidMs))[0];
+            const { voidSale } = vlookup;
+            if (voidSale?.voidCreditRedeemed) return { type: 'void', sale: voidSale };
+
+            const match = nearest(linkIndex.unverified.filter(s => doesPaymentAmountMatchSale(payment, s) && isShopOfPayment(payment, s.shopId)));
+            if (match) return { type: 'match', sale: match };
+            if (voidSale) return { type: 'void', sale: voidSale };
+            if (!isBankRangeReady) return { type: 'loading' };
+
+            const isUsd = String(payment.currency || 'KHR').toUpperCase() === 'USD';
+            const cash = nearest((isUsd ? linkIndex.cash : linkIndex.cashByAmount.get(Math.round(Number(payment.amount))) || []).filter(s => {
+                const minutes = (saleMsOf(s) - paidMs) / 60000;
+                return minutes > -10 && minutes < 20 && doesPaymentAmountMatchSale(payment, s, true) && isShopOfPayment(payment, s.shopId);
+            }));
+            if (cash) return { type: 'cash', sale: cash };
+
+            const twin = enrichedBankStateRows.find(({ item: other, vlookup: used }) => (
+                other.id !== payment.id && used.matchedSale && other.payerName === payment.payerName && other.maskedAccount === payment.maskedAccount
+                && other.currency === payment.currency && Number(other.amount) === Number(payment.amount)
+                && Math.abs((Number(other.receivedAt) || 0) - paidMs) < 30 * 60000
+            ));
+            if (twin) return { type: 'twice', sale: twin.vlookup.matchedSale };
+            return { type: vlookup.state === 'reserved' ? 'reserved' : 'none' };
+        }, [linkIndex, doesPaymentAmountMatchSale, isShopOfPayment, isBankRangeReady, enrichedBankStateRows]);
+
+        const bankReasons = useMemo(() => new Map(enrichedBankStateRows
+            .filter(row => !row.vlookup.isVerified)
+            .map(row => [row.item.id, explainBankPayment(row.item, row.vlookup)])
+        ), [enrichedBankStateRows, explainBankPayment]);
+        const linkReason = linkPaymentData ? bankReasons.get(linkPaymentData.id) || { type: 'loading' } : null;
+
+        // Receipts for the link window: equal amounts first, the nearest time on top
         const matchingLinkReceipts = useMemo(() => {
             if (!linkPaymentData) return [];
             const q = linkReceiptSearch.trim().toLowerCase();
-            return (salesData || [])
-                .filter(s => isReceiptUnverifiedStatus(s))
-                .filter(s => {
-                    if (!q) return true;
-                    return (
-                        String(s.receiptNo || '').toLowerCase().includes(q) ||
-                        String(s.shopName || '').toLowerCase().includes(q) ||
-                        String(s.cashierName || '').toLowerCase().includes(q)
-                    );
-                })
-                .sort((a, b) => {
-                    const aMatch = doesPaymentAmountMatchSale(linkPaymentData, a) ? 1 : 0;
-                    const bMatch = doesPaymentAmountMatchSale(linkPaymentData, b) ? 1 : 0;
-                    if (aMatch !== bMatch) return bMatch - aMatch;
-                    return (safeToDate(b.timestamp || b.createdAt) || 0) - (safeToDate(a.timestamp || a.createdAt) || 0);
-                });
-        }, [linkPaymentData, linkReceiptSearch, salesData, isReceiptUnverifiedStatus, doesPaymentAmountMatchSale]);
+            const paidMs = Number(linkPaymentData.receivedAt || linkPaymentData.paidTimestamp) || 0;
+            const rank = (s) => (doesPaymentAmountMatchSale(linkPaymentData, s) ? 0 : 1);
+            return linkIndex.unverified
+                .filter(s => isShopOfPayment(linkPaymentData, s.shopId))
+                .filter(s => !q || [s.receiptNo, s.shopName, s.cashierName].some(v => String(v || '').toLowerCase().includes(q)))
+                .sort((a, b) => rank(a) - rank(b) || Math.abs(saleMsOf(a) - paidMs) - Math.abs(saleMsOf(b) - paidMs))
+                .slice(0, 100);
+        }, [linkPaymentData, linkReceiptSearch, linkIndex, isShopOfPayment, doesPaymentAmountMatchSale]);
 
         const blockedSearchReceiptMatch = useMemo(() => {
             const q = linkReceiptSearch.trim().toLowerCase();
             if (!linkPaymentData || !q || matchingLinkReceipts.length > 0) return null;
-            const found = (salesData || []).find(s => String(s?.receiptNo || '').toLowerCase().includes(q));
+            const found = bankSales.find(s => String(s?.receiptNo || '').toLowerCase().includes(q));
             if (!found) return null;
             const bankMeta = resolveSaleBankVerifyMeta(found);
             const statusLabel = found.status === 'void'
                 ? 'VOID'
                 : !bankMeta.isBank
                     ? 'Cash (Not Bank/KHQR)'
-                    : 'Already Verified';
+                    : bankMeta.isVerified ? 'Already Verified' : 'Another shop';
             return { receiptNo: found.receiptNo, statusLabel };
-        }, [linkPaymentData, linkReceiptSearch, matchingLinkReceipts.length, salesData, resolveSaleBankVerifyMeta]);
+        }, [linkPaymentData, linkReceiptSearch, matchingLinkReceipts.length, bankSales, resolveSaleBankVerifyMeta]);
 
         // --- Financial & Margin Computation Helper (Excludes Delivery Fee from Product Gross Profit) ---
         const computeSaleFinancials = useCallback((sale) => {
@@ -24490,7 +24678,8 @@
                         'APV': b.apv || '',
                         'Trx ID': b.trxId || '',
                         'Invoice': vlookup.invoiceNo || '',
-                        'Status': vlookup.isVerified ? 'Verified' : 'Unverified'
+                        'Status': vlookup.isVerified ? 'Verified' : vlookup.state === 'void' ? 'Receipt voided' : 'Unverified',
+                        'Reason': describeBankReason(bankReasons.get(b.id))[0]
                     }));
                 } else if (activeTab === 'products') {
                     sheetName = productReportMode === 'vendors' ? 'Sale_By_Vendor' : 'Sale_By_Product';
@@ -25173,12 +25362,7 @@
                                     <div className="text-slate-400 text-xs"><i className="far fa-clock text-slate-500 w-5"></i> Paid At: {formatDateTimeFullAba(linkPaymentData.receivedAt || linkPaymentData.paidTimestamp)}</div>
                                 </div>
 
-                                <div className="bg-blue-950/30 border border-blue-500/30 rounded-xl p-3 text-xs text-blue-200 flex items-start gap-2.5">
-                                    <i className="fas fa-shield-alt text-blue-400 mt-0.5 shrink-0"></i>
-                                    <div>
-                                        <span className="font-bold text-blue-300">Strict Link Rules:</span> Only receipts with <strong className="text-amber-300">Unverified</strong> status are shown, and linking is strictly allowed only when the <strong className="text-emerald-300">Received Amount</strong> matches the receipt's <strong className="text-emerald-300">Expected Total</strong>.
-                                    </div>
-                                </div>
+                                <BankReasonBox payment={linkPaymentData} reason={linkReason} canCorrectCash={canCorrectCash} isBusy={linkingState} onUseCash={sale => handleLinkPayment(linkPaymentData, sale, { isSavedAsCash: true })} />
 
                                 <div>
                                     <label className="block text-sm font-medium text-slate-300 mb-1">
@@ -25203,7 +25387,7 @@
                                             </button>
                                         )}
                                     </div>
-                                    <p className="text-xs text-slate-500 mt-1">Showing only Unverified Bank/KHQR receipts in the current date range filter.</p>
+                                    <p className="text-xs text-slate-500 mt-1">Unverified KHQR receipts of the same shop, from one day before to one day after the chosen dates. Only an equal amount can be linked.</p>
                                 </div>
 
                                 <div className="max-h-64 overflow-y-auto border border-slate-700 rounded-xl divide-y divide-slate-700 bg-slate-900/30">
@@ -25239,7 +25423,10 @@
                                                             </span>
                                                         )}
                                                     </div>
-                                                    <div className="text-xs text-slate-400 mt-1">{sale.shopName} | <i className="far fa-clock"></i> {safeFormatTime(sale.timestamp || sale.createdAt, '-')}</div>
+                                                    <div className="text-xs text-slate-400 mt-1">{sale.shopName} | <i className="far fa-clock"></i> {safeFormatDateTime(sale.timestamp || sale.createdAt)}</div>
+                                                    {saleDetailVlookupIndex.sharedPayment.has(sale.id) && (
+                                                        <div className="text-xs text-amber-300 mt-0.5">It uses the same bank payment as {saleDetailVlookupIndex.sharedPayment.get(sale.id).receiptNo}</div>
+                                                    )}
                                                     <div className={`text-xs font-bold mt-0.5 ${isMatchAmount ? 'text-emerald-400' : 'text-rose-400'}`}>
                                                         {breakdown.isSplit ? 'Expected KHQR Portion:' : 'Expected Total:'} ៛{khrFormatter.format(expectedKhr)}
                                                         {isUsdPayment && <span className="ml-1.5 font-mono text-slate-300">(≈ ${expectedUsdStr})</span>}
@@ -25281,7 +25468,7 @@
                                             <i className="fas fa-receipt text-3xl mb-2 opacity-50 block"></i>
                                             {linkReceiptSearch
                                                 ? 'No Unverified receipt matches your search.'
-                                                : 'No Unverified Bank/KHQR receipts found in the current date range.'}
+                                                : 'No unverified KHQR receipt in this shop on these days.'}
                                         </div>
                                     )}
                                 </div>
@@ -27640,6 +27827,7 @@
                                             <option value="ALL">All Status</option>
                                             <option value="VERIFIED">Verified</option>
                                             <option value="UNVERIFIED">Unverified</option>
+                                            <option value="VOID">Voided receipt</option>
                                         </select>
                                         <div className="absolute inset-y-0 right-0 flex items-center px-2 pointer-events-none text-slate-400">
                                             <i className="fas fa-chevron-down text-[10px]"></i>
@@ -27698,6 +27886,12 @@
                                                         <span>Unverified: <strong className="text-amber-400">{bankStateSubtotalsByShop.grandUnverifiedCount}</strong></span>
                                                     </>
                                                 )}
+                                                {bankStateSubtotalsByShop.grandVoidCount > 0 && (
+                                                    <>
+                                                        <span>•</span>
+                                                        <span>Voided: <strong className="text-slate-200">{bankStateSubtotalsByShop.grandVoidCount}</strong></span>
+                                                    </>
+                                                )}
                                             </div>
                                         </div>
                                         <div className="overflow-x-auto">
@@ -27746,6 +27940,11 @@
                                                                         {row.unverifiedCount} Open
                                                                     </span>
                                                                 )}
+                                                                {row.voidCount > 0 && (
+                                                                    <span className="ml-1 px-2 py-0.5 rounded bg-slate-700 text-slate-200 border border-slate-600 text-[11px] font-bold">
+                                                                        {row.voidCount} Voided
+                                                                    </span>
+                                                                )}
                                                             </td>
                                                             <td className="px-4 py-2.5 text-right font-mono font-bold text-emerald-400 whitespace-nowrap">
                                                                 ៛{khrFormatter.format(row.subtotalKhr)}
@@ -27780,6 +27979,9 @@
                                             </table>
                                         </div>
                                     </div>
+                                )}
+                                {bankStateData.length >= 500 && startDate !== endDate && (
+                                    <p className="mb-3 text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2">This is a long period with many payments. The oldest ones may be missing here. Choose fewer days to see all of them.</p>
                                 )}
                                 {bankStateLoading ? (
                                     <div className="flex flex-col items-center justify-center p-10 text-slate-300 gap-3">
@@ -27874,11 +28076,11 @@
                                                                 <div className="text-[10px] text-slate-500">Trx: {b.trxId || '-'}</div>
                                                             </td>
                                                             <td className="px-4 py-3 text-sm font-mono text-slate-300">
-                                                                {vlookup.matchedSale ? (
+                                                                {vlookup.matchedSale || vlookup.voidSale ? (
                                                                     <div className="inline-flex items-center gap-1.5 flex-wrap">
                                                                         <button
                                                                             type="button"
-                                                                            onClick={() => setViewReceipt(vlookup.matchedSale)}
+                                                                            onClick={() => setViewReceipt(vlookup.matchedSale || vlookup.voidSale)}
                                                                             className="text-blue-400 hover:text-blue-300 hover:underline font-bold inline-flex items-center gap-1"
                                                                             title="Matched via VLOOKUP in Sale Detail Report — Click to view receipt"
                                                                         >
@@ -27910,10 +28112,11 @@
                                                                     </div>
                                                                 ) : (
                                                                     <div className="flex flex-col items-center">
-                                                                        <span className="px-2 py-0.5 rounded bg-amber-900/50 text-amber-300 border border-amber-500/50 text-[10px] font-black uppercase">
-                                                                            UnVerified
+                                                                        <span className={`px-2 py-0.5 rounded border text-[10px] font-black uppercase ${vlookup.state === 'void' ? 'bg-slate-700 text-slate-200 border-slate-500' : 'bg-amber-900/50 text-amber-300 border-amber-500/50'}`}>
+                                                                            {vlookup.state === 'void' ? 'Receipt voided' : 'UnVerified'}
                                                                         </span>
-                                                                        {(userProfile.role === 'Admin' || userProfile.role === 'Shop Manager' || userProfile.role === 'Shop Supervisor') && (
+                                                                        <BankReasonTag reason={bankReasons.get(b.id)} />
+                                                                        {!vlookup.voidSale?.voidCreditRedeemed && (userProfile.role === 'Admin' || userProfile.role === 'Shop Manager' || userProfile.role === 'Shop Supervisor') && (
                                                                             <button 
                                                                                 onClick={() => setLinkPaymentData(b)} 
                                                                                 className="mt-1.5 px-2.5 py-1 bg-blue-600 hover:bg-blue-500 text-white rounded border border-blue-500 text-[10px] font-bold transition shadow"
@@ -43794,7 +43997,13 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
             const byOrderId = new Map();
             const byReceiptNo = new Map();
 
+            const voidTrxIds = new Set();
+            const voidSaleIds = new Set();
             const registerSale = (s) => {
+                if (s?.status === 'void') {
+                    if (s.id) voidSaleIds.add(String(s.id));
+                    if (s.abaTrxId) voidTrxIds.add(String(s.abaTrxId).trim());
+                }
                 if (!s || s.status === 'void') return;
                 if (s.id) byOrderId.set(String(s.id).trim(), s);
                 if (s.posSaleId) byOrderId.set(String(s.posSaleId).trim(), s);
@@ -43890,7 +44099,11 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                     (apv && findSaleByApv(byApv.get(apv), item)) ||
                     null;
 
-                const isVerified = Boolean(matchedSale || directOrderId);
+                if (!matchedSale && (voidTrxIds.has(trxId) || voidSaleIds.has(directOrderId))) return; // its receipt was voided
+                // Reserved for a sale that is not here: only trusted when that sale can still arrive, or lies past the edge of the dates
+                const itemMs = Number(item.receivedAt) || 0;
+                const isAtEdge = itemMs - parseLocalDateInput(startDate, false).getTime() < 30 * 60000 || parseLocalDateInput(endDate, true).getTime() - itemMs < 30 * 60000;
+                const isVerified = Boolean(matchedSale || (directOrderId && (isAtEdge || Date.now() - itemMs < 10 * 60000)));
 
                 // Match SaleReportPage Biz Type filter behavior for TG Feed items
                 const resolvedBizType = matchedSale
@@ -43941,7 +44154,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
             });
 
             return { globalMetrics, byShop };
-        }, [visibleShops, allChannelSales, filteredSales, bizTypeFilter, tgFeedItems, isAdmin]);
+        }, [visibleShops, allChannelSales, filteredSales, bizTypeFilter, tgFeedItems, isAdmin, startDate, endDate]);
 
         // 3B. Aggregate Purchase PO (Drafts, Active PO, Auditing, Audited) & Loss & Break per Shop & Global
         const poMetricsBundle = useMemo(() => {
