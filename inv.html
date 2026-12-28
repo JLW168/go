@@ -11,7 +11,7 @@
      ============================================================================ -->
 <html lang="en">
     <head>
-    <meta name="solaris-build" content="Inventory - Phase 24 - 28 Dec 2026">
+    <meta name="solaris-build" content="Inventory - Phase 26 - 28 Dec 2026">
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <!-- Zoom with two fingers is allowed. On iPhone and iPad this limit only stops the jump into a field, not the zoom -->
@@ -7800,6 +7800,23 @@
         );
     };
     const useProductSearch = () => useContext(SearchContext);
+
+    // Name for "Created By": the name saved with the record. Records without a name are looked up by their login ID
+    const useCreatorName = () => {
+        const { users } = useData();
+        return useMemo(() => {
+            const nameById = new Map();
+            (users || []).forEach(u => {
+                if (!u?.name) return;
+                if (u.id) nameById.set(u.id, u.name);
+                if (u.uid) nameById.set(u.uid, u.name);
+            });
+            return (savedName, userId) => {
+                const name = String(savedName || '').trim();
+                return (name && name !== 'Staff' ? name : nameById.get(userId) || name) || '-';
+            };
+        }, [users]);
+    };
 
     // --- 3. CUSTOM HOOKS ---
 
@@ -16343,7 +16360,7 @@
             try {
                 const isNew = !poId;
                 if (isNew) {
-                    poData.createdByName = userProfile.name || 'Staff';
+                    poData.createdByName = userProfile.name || userProfile.email?.split('@')[0] || 'Staff';
                     poData.createdBy = userProfile.uid;
                     poData.createdAt = firebase.firestore.FieldValue.serverTimestamp();
                 }
@@ -16714,6 +16731,7 @@
     // Phase PO-3: Render Memoization, Single-Pass Timestamp Sorting & 50-Row Pagination
     const POList = memo(({ status, setPage, userProfile, pos, loading }) => {
         const { shops } = useData();
+        const creatorName = useCreatorName();
         const localTodayKey = useLocalTodayKey();
         // The useCollection hook is now removed from here and passed in via props.
         const [modal, setModal] = useState({ type: null, data: null, title: '', message: '' });
@@ -17077,6 +17095,7 @@
                                         <th className="px-3 sm:px-4 py-2.5 sm:py-3 text-left text-[11px] sm:text-xs font-semibold text-slate-400 uppercase">PO Number</th>
                                         <th className="px-3 sm:px-4 py-2.5 sm:py-3 text-left text-[11px] sm:text-xs font-semibold text-slate-400 uppercase">Req Date</th>
                                         <th className="px-3 sm:px-4 py-2.5 sm:py-3 text-left text-[11px] sm:text-xs font-semibold text-slate-400 uppercase">Shop</th>
+                                        <th className="px-3 sm:px-4 py-2.5 sm:py-3 text-left text-[11px] sm:text-xs font-semibold text-slate-400 uppercase">Created By</th>
                                         <th className="px-3 sm:px-4 py-2.5 sm:py-3 text-right text-[11px] sm:text-xs font-semibold text-slate-400 uppercase">Total</th>
                                         <th className="px-3 sm:px-4 py-2.5 sm:py-3 text-center text-[11px] sm:text-xs font-semibold text-slate-400 uppercase">Status</th>
                                         <th className="px-3 sm:px-4 py-2.5 sm:py-3 text-center text-[11px] sm:text-xs font-semibold text-slate-400 uppercase">Actions</th>
@@ -17100,6 +17119,7 @@
                                             </td>
                                             <td className="px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm text-slate-400">{formatDateDDMMYYYY(resolveDateWithActualTime(po.requestDate, po.createdAt || po.updatedAt, po.poNumber))}</td>
                                             <td className="px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm text-slate-400">{po.shopName}</td>
+                                            <td className="px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm text-slate-200">{creatorName(po.createdByName, po.createdBy)}</td>
                                             <td className="px-3 sm:px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-emerald-400 text-right">៛{khrFormatter.format((po.status === 'audited' || po.status === 'pending-approval') && po.totalAuditedAmount ? po.totalAuditedAmount : po.totalAmount)}</td>
                                             <td className="px-3 sm:px-4 py-2.5 sm:py-3 text-center"><span className={`px-2.5 py-0.5 inline-flex text-[11px] sm:text-xs leading-5 font-semibold rounded-full ${statusStyles[po.status] || statusStyles.draft}`}>{statusLabels[po.status] || po.status}</span></td>
                                             <td className="px-3 sm:px-4 py-2.5 sm:py-3 text-center space-x-3 sm:space-x-4">
@@ -18692,8 +18712,9 @@
 
     // --- Transfer Report Table Component ---
     // Phase IT-2: Memoized with O(1) shopMap lookups instead of repeated shops.find() scans
-    const TransferReport = memo(({ title, transfers = [], loading, onEdit, onViewReq, onDelete, showFilters = false, filters = {}, onFilterChange = {}, olderOpenCount = 0 }) => {
+    const TransferReport = memo(({ title, userProfile, transfers = [], loading, onEdit, onViewReq, onDelete, showFilters = false, filters = {}, onFilterChange = {}, olderOpenCount = 0 }) => {
         const { shops } = useData();
+        const creatorName = useCreatorName();
         const shopMap = useMemo(() => new Map((shops || []).map(s => [s.id, s])), [shops]);
 
         return (
@@ -18745,6 +18766,7 @@
                                     <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Date</th>
                                     <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">From Shop</th>
                                     <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">To Shop</th>
+                                    <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Created By</th>
                                     <th className="px-4 py-3 text-right text-xs font-semibold text-slate-400 uppercase">Total (៛)</th>
                                     <th className="px-4 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Actions</th>
                                 </tr>
@@ -18752,18 +18774,34 @@
                             <tbody className="divide-y divide-slate-700">
                                 {transfers.map(t => (
                                     <tr key={t.id} className="hover:bg-slate-700/50">
-                                        <td className="px-4 py-3 text-sm font-mono font-bold text-slate-200">{t.transferNo}</td>
+                                        <td className="px-4 py-3 text-sm font-mono font-bold text-slate-200">
+                                            <div>{t.transferNo}</div>
+                                            {t.status === TRANSFER_WAITING && (
+                                                <div className="text-[11px] font-sans font-medium text-amber-300 mt-0.5"><i className="fas fa-clock mr-1"></i>Waiting for {t.fromShopName || shopMap.get(t.fromShopId)?.name || 'the From Shop'}</div>
+                                            )}
+                                            {(t.status === 'active' || t.status === 'done') && t.approvedBy && (
+                                                <div className="text-[11px] font-sans font-medium text-emerald-400 mt-0.5"><i className="fas fa-check-circle mr-1"></i>Approved by {t.approvedBy}</div>
+                                            )}
+                                            {t.status === 'done' && t.completedBy && (
+                                                <div className="text-[11px] font-sans font-medium text-slate-300 mt-0.5"><i className="fas fa-box mr-1"></i>Completed by {t.completedBy}</div>
+                                            )}
+                                            {t.status === 'draft' && t.rejectedBy && (
+                                                <div className="text-[11px] font-sans font-medium text-rose-300 mt-0.5 whitespace-normal max-w-[260px]"><i className="fas fa-times-circle mr-1"></i>Rejected by {t.rejectedBy}{t.rejectReason ? `: ${t.rejectReason}` : ''}</div>
+                                            )}
+                                        </td>
                                         <td className="px-4 py-3 text-sm text-slate-400">{formatDateDDMMYYYY(resolveDateWithActualTime(t.transferDate, t.createdAt || t.updatedAt, t.transferNo))}</td>
                                         <td className="px-4 py-3 text-sm text-slate-300">{t.fromShopName || shopMap.get(t.fromShopId)?.name || '-'}</td>
                                         <td className="px-4 py-3 text-sm text-slate-300">{t.toShopName || shopMap.get(t.toShopId)?.name || '-'}</td>
+                                        <td className="px-4 py-3 text-sm text-slate-200">{creatorName(t.createdBy)}</td>
                                         <td className="px-4 py-3 text-sm text-right font-bold text-emerald-400">៛{khrFormatter.format(t.totalAmount || 0)}</td>
                                         <td className="px-4 py-3 text-center space-x-3">
                                             {t.status === 'draft' && onEdit && (
                                                 <button type="button" onClick={() => onEdit(t)} className="text-blue-400 hover:text-blue-300" title="Edit Draft"><i className="fas fa-edit"></i></button>
                                             )}
                                             {t.status !== 'draft' && onViewReq && (
-                                                <button type="button" onClick={() => onViewReq(t)} className="text-cyan-400 hover:text-cyan-300" title={t.status === 'done' ? 'View Report' : 'Review / Audit Transfer'}>
-                                                    <i className={`fas ${t.status === 'done' ? 'fa-eye' : 'fa-check-double'}`}></i>
+                                                <button type="button" onClick={() => onViewReq(t)} className="text-cyan-400 hover:text-cyan-300" title={t.status === 'done' ? 'View Report' : t.status !== TRANSFER_WAITING ? 'Review / Audit Transfer' : canApproveTransfer(t, userProfile) ? 'Approve or Reject' : 'View Request'}>
+                                                    <i className={`fas ${t.status === 'done' || (t.status === TRANSFER_WAITING && !canApproveTransfer(t, userProfile)) ? 'fa-eye' : 'fa-check-double'}`}></i>
+                                                    {t.status === TRANSFER_WAITING && <span className="ml-1.5 text-sm font-semibold">{canApproveTransfer(t, userProfile) ? 'Approve or Reject' : 'View'}</span>}
                                                 </button>
                                             )}
                                             {onDelete && (
@@ -18783,6 +18821,7 @@
     // --- Loss & Breakage Log Page ---
     const LossBreakagePage = ({ userProfile, setPage }) => {
         const { shops } = useData();
+        const creatorName = useCreatorName();
         useLocalTodayKey(); // moves "This Month" on at midnight
         const NEWEST_ONLY = 500;
         const [dateFilter, setDateFilter] = useState({ preset: 'thisMonth' });
@@ -18959,6 +18998,7 @@
                                     <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Report No</th>
                                     <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Date</th>
                                     <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Shop</th>
+                                    <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Created By</th>
                                     <th className="px-4 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Reason</th>
                                     <th className="px-4 py-3 text-right text-xs font-semibold text-slate-400 uppercase">Total Value</th>
                                     <th className="px-4 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Actions</th>
@@ -18970,6 +19010,7 @@
                                         <td className="px-4 py-3 text-sm font-mono font-bold text-rose-300">{r.reportNo}</td>
                                         <td className="px-4 py-3 text-sm text-slate-400">{formatDateDDMMYYYY(r.reportDate || r.createdAt)}</td>
                                         <td className="px-4 py-3 text-sm text-slate-200">{r.shopName}</td>
+                                        <td className="px-4 py-3 text-sm text-slate-200">{creatorName(r.reportedBy, r.reportedByUid)}</td>
                                         <td className="px-4 py-3 text-sm text-slate-300">{r.reason || '-'}</td>
                                         <td className="px-4 py-3 text-sm text-right font-bold text-rose-400">៛{khrFormatter.format(r.totalValue || 0)}</td>
                                         <td className="px-4 py-3 text-center space-x-3">
@@ -19083,6 +19124,7 @@
         const localTodayKey = useLocalTodayKey();
         const [transferDates, setTransferDates] = useState({
             drafts: { preset: 'all' },
+            'pending-transfer': { preset: 'all' },
             'active-transfer': { preset: 'thisMonth' },
             'transfer-report': { preset: 'thisMonth' }
         });
@@ -19116,6 +19158,7 @@
         const displayedTransfers = useMemo(() => {
             const statusByTab = {
                 drafts: 'draft',
+                'pending-transfer': TRANSFER_WAITING,
                 'active-transfer': 'active',
                 'transfer-report': 'done'
             };
@@ -19215,8 +19258,14 @@
 
         // Determine which Dropdown Value to show visually
         const isPOActive = ['create-po', 'drafts-po', 'active-po', 'auditing-po', 'pending-approval-po', 'audited-po', 'loss-breakage', 'waste-analytics'].includes(activeTab);
-        const isTransferActive = ['internal-transfer', 'drafts', 'active-transfer', 'transfer-report'].includes(activeTab);
+        const isTransferActive = ['internal-transfer', 'drafts', 'pending-transfer', 'active-transfer', 'transfer-report'].includes(activeTab);
         const isProductionActive = ['product-list', 'activities-log', 'category-list', 'vendor-list', 'adjust-stock-log'].includes(activeTab);
+
+        const waitingTransferCount = useMemo(() => {
+            const assigned = userProfile?.assignedShops || [];
+            return (allTransfers || []).filter(t => t.status === TRANSFER_WAITING &&
+                (userProfile?.role === 'Admin' || assigned.includes(t.fromShopId) || assigned.includes(t.toShopId))).length;
+        }, [allTransfers, userProfile]);
 
         const pendingApprovalPoCount = useMemo(() => {
             if (!allPOs) return 0;
@@ -19234,7 +19283,7 @@
                 <MessageModal {...modal.data} show={modal.type === 'message'} onClose={() => setModal({ type: null })} />
                 <ConfirmationModal title={modal.title} message={modal.message} show={modal.type === 'confirmDelete'} onConfirm={() => {handleDeleteTransfer(modal.data); setModal({type: null})}} onCancel={() => setModal({ type: null })} />
                 
-                {renderModalForView(liveViewReqTransfer, setViewReqTransfer, allActiveTransfers)}
+                {renderModalForView(liveViewReqTransfer, setViewReqTransfer, allActiveTransfers, userProfile)}
 
                 <Card className="p-2 md:p-4">
                     <div className="grid grid-cols-3 gap-1.5 md:gap-4">
@@ -19291,6 +19340,9 @@
                                         {!isTransferActive && <option value="" disabled>Select...</option>}
                                         <option value="internal-transfer">New Request</option>
                                         <option value="drafts">Drafts</option>
+                                        <option value="pending-transfer">
+                                            Waiting for Approval{waitingTransferCount > 0 ? ` (${waitingTransferCount})` : ''}
+                                        </option>
                                         <option value="active-transfer">Active Transfers</option>
                                         <option value="transfer-report">Transfer Log</option>
                                     </select>
@@ -19337,6 +19389,7 @@
 
                 {/* Internal Transfer Views */}
                 {activeTab === 'drafts' && <TransferReport title="Draft Transfers" transfers={displayedTransfers} loading={transfersLoading} onEdit={handleEditTransfer} onViewReq={setViewReqTransfer} onDelete={openDeleteTransferModal} showFilters={true} filters={transferFilters} onFilterChange={transferFilterHandlers} />}
+                {activeTab === 'pending-transfer' && <TransferReport title="Transfers Waiting for Approval" userProfile={userProfile} transfers={displayedTransfers} loading={transfersLoading} onEdit={handleEditTransfer} onViewReq={setViewReqTransfer} onDelete={openDeleteTransferModal} showFilters={true} filters={transferFilters} onFilterChange={transferFilterHandlers} />}
                 {activeTab === 'active-transfer' && <TransferReport title="Active Transfers" olderOpenCount={olderActiveTransfers} transfers={displayedTransfers} loading={transfersLoading} onEdit={handleEditTransfer} onViewReq={setViewReqTransfer} onDelete={openDeleteTransferModal} showFilters={true} filters={transferFilters} onFilterChange={transferFilterHandlers} />}
                 {activeTab === 'transfer-report' && <TransferReport title="Internal Transfer Log" transfers={displayedTransfers} loading={transfersLoading} onEdit={handleEditTransfer} onViewReq={setViewReqTransfer} onDelete={userProfile?.role === 'Admin' ? openDeleteTransferModal : null} showFilters={true} filters={transferFilters} onFilterChange={transferFilterHandlers} />}
                 {activeTab === 'internal-transfer' && <InternalTransfer transferDataToEdit={transferDataToEdit} userProfile={userProfile} setActiveTab={handleTabChange} onEdit={handleEditTransfer} onViewReq={setViewReqTransfer} activeTransfers={allActiveTransfers} />}
@@ -20444,12 +20497,16 @@
     };
 
     // Helper to render transfer modals outside the main flow
-    const renderModalForView = (viewReqTransfer, setViewReqTransfer, activeTransfers) => {
+    // Status of a request that waits for the shop that gives the products (or an Admin)
+    const TRANSFER_WAITING = 'pending-approval';
+    const canApproveTransfer = (transfer, userProfile) => userProfile?.role === 'Admin' || (userProfile?.assignedShops || []).includes(transfer?.fromShopId);
+
+    const renderModalForView = (viewReqTransfer, setViewReqTransfer, activeTransfers, userProfile) => {
         if (!viewReqTransfer) return null;
         if (viewReqTransfer.status === 'done') {
             return <TransferViewModal transferData={viewReqTransfer} onClose={() => setViewReqTransfer(null)} />;
         } else {
-            return <TransferAuditModal transferData={viewReqTransfer} activeTransfers={activeTransfers} onClose={() => setViewReqTransfer(null)} />;
+            return <TransferAuditModal key={viewReqTransfer.id + viewReqTransfer.status} transferData={viewReqTransfer} activeTransfers={activeTransfers} userProfile={userProfile} onClose={() => setViewReqTransfer(null)} />;
         }
     };
 
@@ -20947,6 +21004,8 @@
 
             const fromShop = shopMap.get(fromShopId);
             const toShop = shopMap.get(toShopId);
+            // Products of another shop: that shop or an Admin must approve first. Own products: approved by sending them
+            const nextStatus = status === 'active' && !isMyShop(fromShopId) ? TRANSFER_WAITING : status;
 
             // Phase 2: Resolve live product IDs (auto-remap re-imported codes) & block deleted catalog items on submit
             const missingCatalogItems = [];
@@ -21013,7 +21072,8 @@
                         note: item.note || '',
                         requestedQty: reqQty,
                         receivedQty: recQty,
-                        quantity: recQty
+                        quantity: recQty,
+                        ...(nextStatus === 'active' ? { approvedQty: reqQty } : {})
                     };
                 });
 
@@ -21031,13 +21091,21 @@
                     ),
                     items: normalizedItems,
                     totalAmount: finalTotalAmount,
-                    status,
+                    status: nextStatus,
                     updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
                 };
+                if (nextStatus !== 'draft') {
+                    Object.assign(transferData, { rejectedBy: '', rejectReason: '' });
+                }
+                if (nextStatus === 'active') {
+                    transferData.approvedBy = userProfile.name || userProfile.email?.split('@')[0] || 'Staff';
+                    transferData.approvedByUid = userProfile.uid || '';
+                    transferData.approvedAt = firebase.firestore.FieldValue.serverTimestamp();
+                }
 
                 const isNew = !transferId;
                 if (isNew) {
-                    transferData.createdBy = userProfile.name || 'Staff';
+                    transferData.createdBy = userProfile.name || userProfile.email?.split('@')[0] || 'Staff';
                     transferData.createdAt = firebase.firestore.FieldValue.serverTimestamp();
                 }
 
@@ -21045,9 +21113,11 @@
 
                 setModalInfo({ show: true, title: 'Success', message: `Transfer saved as ${status}.` });
                 resetForm();
-                if (status === 'active') {
+                if (nextStatus === TRANSFER_WAITING) {
+                    setActiveTab('pending-transfer');
+                } else if (nextStatus === 'active') {
                     setActiveTab('active-transfer');
-                } else if (status === 'draft') {
+                } else if (nextStatus === 'draft') {
                     setActiveTab('drafts');
                 }
             } catch (error) {
@@ -21150,7 +21220,7 @@
                     {!isAdmin && (myShops.length === 0 || (fromShopId && toShopId)) && (
                         <p className="mt-3 text-xs md:text-sm text-slate-300">
                             {myShops.length === 0 ? 'No shop is assigned to your account. Ask an Admin to assign your shop.'
-                                : isMyShop(toShopId) ? `You request products from ${shopMap.get(fromShopId)?.name || ''} to your shop ${shopMap.get(toShopId)?.name || ''}.`
+                                : isMyShop(toShopId) ? `You request products from ${shopMap.get(fromShopId)?.name || ''} to your shop ${shopMap.get(toShopId)?.name || ''}. ${shopMap.get(fromShopId)?.name || 'That shop'} must approve before the stock moves.`
                                 : `You send products from your shop ${shopMap.get(fromShopId)?.name || ''} to ${shopMap.get(toShopId)?.name || ''}.`}
                         </p>
                     )}
@@ -21299,7 +21369,7 @@
                         onClick={() => handleSaveTransfer('active')}
                         className="bg-green-600 text-white font-bold py-2 px-6 rounded-lg hover:bg-green-700 transition disabled:opacity-50"
                     >
-                        {isSaving ? 'Submitting...' : (transferId ? 'Update & Submit' : 'Submit Transfer')}
+                        {isSaving ? 'Submitting...' : (fromShopId && !isMyShop(fromShopId) ? 'Send Request' : (transferId ? 'Update & Submit' : 'Submit Transfer'))}
                     </button>
                 </div>
             </div>
@@ -21307,8 +21377,11 @@
     };
 
     // --- Transfer Audit Modal (Phase IT-4: Atomic Post-Commit Stock Sync, Chunked Batches & Lazy Print DOM) ---
-    const TransferAuditModal = ({ transferData, activeTransfers, onClose }) => {
+    const TransferAuditModal = ({ transferData, activeTransfers, userProfile, onClose }) => {
         const { shops, products } = useData();
+        const isWaiting = transferData.status === TRANSFER_WAITING;
+        const canApprove = canApproveTransfer(transferData, userProfile);
+        const [rejectReason, setRejectReason] = useState(null); // null: the reason box is closed
         const [items, setItems] = useState([]);
         const [modalInfo, setModalInfo] = useState({ show: false, title: '', message: '', isError: false });
 
@@ -21463,6 +21536,11 @@
                     validationErrors.push(`- ${item.name}: Received quantity cannot be negative.`);
                     return;
                 }
+                const mostQty = isWaiting ? Number(item.requestedQty) : canApprove ? NaN : Number(item.approvedQty ?? NaN);
+                if (receivedQty > mostQty) {
+                    validationErrors.push(isWaiting ? `- ${item.name}: Only ${mostQty} requested.` : `- ${item.name}: Only ${mostQty} approved.`);
+                    return;
+                }
 
                 const { resolvedId, product, wasRemapped } = resolveLiveProduct(item);
                 if (!product || !resolvedId) {
@@ -21485,9 +21563,10 @@
                 const availableStock = physicalStock - committedForOtherTransfers;
 
                 if (receivedQty > availableStock) {
-                    validationErrors.push(`- ${item.name}: Trying to receive ${receivedQty}, but only ${availableStock} is available.`);
+                    validationErrors.push(`- ${item.name}: Trying to ${isWaiting ? 'approve' : 'receive'} ${receivedQty}, but only ${availableStock} is available.`);
                 }
             });
+            if (isWaiting && validationErrors.length === 0) return true;
 
             if (validationErrors.length > 0) {
                 setModalInfo({
@@ -21515,6 +21594,73 @@
             }
         };
 
+        // The answer to a request is saved only while the request still waits, so two people cannot answer it twice
+        const answerRequest = async (changes) => {
+            setLoading(true);
+            try {
+                const transferRef = db.collection("internalTransfers").doc(transferData.id);
+                await db.runTransaction(async (tx) => {
+                    const snap = await tx.get(transferRef);
+                    if (!snap.exists || snap.data().status !== TRANSFER_WAITING) throw Object.assign(new Error('Already answered'), { code: 'already-answered' });
+                    tx.update(transferRef, { ...changes, updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
+                });
+                window.SolarisCollectionMutator?.clearOverride("internalTransfers", transferData.id);
+                window.SolarisCollectionMutator?.notify("internalTransfers");
+                onClose();
+            } catch (error) {
+                console.error("Error answering transfer request:", error);
+                setLoading(false);
+                setModalInfo({
+                    show: true,
+                    title: 'Not Saved',
+                    message: error?.code === 'already-answered' ? 'Another person already answered, changed or deleted this request.'
+                        : error?.code === 'permission-denied' ? 'Only the From Shop or an Admin can answer this request.'
+                        : 'Your answer was not saved. Check the internet and try again.',
+                    isError: true
+                });
+            }
+        };
+
+        const handleApprove = () => {
+            if (loading || !canApprove || handleValidate() !== true) return;
+            const approvedItems = items.map(item => {
+                const qty = Math.max(0, Number(item.receivedQty ?? item.quantity) || 0);
+                const { resolvedId, product } = resolveLiveProduct(item);
+                return {
+                    ...item,
+                    productId: resolvedId || item.productId || '', code: product?.code || item.code || '', barcode: product?.barcode || item.barcode || '',
+                    approvedQty: qty, receivedQty: qty, quantity: qty
+                };
+            });
+            if (!approvedItems.some(item => item.approvedQty > 0)) {
+                setModalInfo({ show: true, title: 'Nothing to Approve', message: 'All quantities are 0. Use Reject if you cannot give these products.', isError: true });
+                return;
+            }
+            answerRequest({
+                status: 'active',
+                items: approvedItems,
+                totalAmount: approvedItems.reduce((sum, item) => sum + item.approvedQty * (item.cost || 0), 0),
+                approvedBy: userProfile.name || userProfile.email?.split('@')[0] || 'Staff',
+                approvedByUid: userProfile.uid || '',
+                approvedAt: firebase.firestore.FieldValue.serverTimestamp()
+            });
+        };
+
+        const handleReject = () => {
+            if (loading || !canApprove) return;
+            if (rejectReason === null) { setRejectReason(''); return; }
+            if (!rejectReason.trim()) {
+                setModalInfo({ show: true, title: 'Reason Needed', message: 'Please write why you reject this request.', isError: true });
+                return;
+            }
+            answerRequest({
+                status: 'draft',
+                rejectedBy: userProfile.name || userProfile.email?.split('@')[0] || 'Staff',
+                rejectReason: rejectReason.trim(),
+                rejectedAt: firebase.firestore.FieldValue.serverTimestamp()
+            });
+        };
+
         const handleCompleteTransfer = async () => {
             if (loading) return;
             if (!isValidated) {
@@ -21531,6 +21677,18 @@
 
             try {
                 const transferRef = db.collection("internalTransfers").doc(transferData.id);
+                // Stock moves only for an approved transfer, and only once
+                const liveTransfer = await transferRef.get({ source: 'server' });
+                if (!liveTransfer.exists || liveTransfer.data().status !== 'active') {
+                    setIsValidated(false);
+                    setModalInfo({
+                        show: true,
+                        title: 'Transfer Not Completed',
+                        message: liveTransfer.data()?.status === 'done' ? 'Another person already completed this transfer. The stock was not changed again.' : 'This transfer is not approved or was deleted. The stock was not changed.',
+                        isError: true
+                    });
+                    return;
+                }
                 const sanitizedItems = items.map(item => {
                     const reqQty = Math.max(0, Number(item.requestedQty ?? item.quantity) || 0);
                     const recQty = item.receivedQty === '' || item.quantity === '' ? 0 : Math.max(0, Number(item.receivedQty ?? item.quantity) || 0);
@@ -21587,6 +21745,8 @@
                     status: 'done',
                     items: sanitizedItems,
                     totalAmount: newTotalAmount,
+                    completedBy: userProfile.name || userProfile.email?.split('@')[0] || 'Staff',
+                    completedByUid: userProfile.uid || '',
                     completedAt: firebase.firestore.FieldValue.serverTimestamp(),
                     updatedAt: firebase.firestore.FieldValue.serverTimestamp()
                 };
@@ -21670,6 +21830,7 @@
                     title: isNotFound ? 'Deleted Product Blocked' : 'Error',
                     message: isNotFound
                         ? 'One or more products were deleted from Cloud Firestore. No ghost product was created—please click Validate again to review missing items.'
+                        : error?.code === 'permission-denied' ? 'The database refused this transfer. Another person may have completed it already. Look in Transfer Log.'
                         : 'An error occurred while completing the transfer. Stock was not updated locally.',
                     isError: true
                 });
@@ -21859,8 +22020,13 @@
         return (
             <Modal show={true} maxWidth="max-w-5xl">
                 <MessageModal {...modalInfo} show={modalInfo.show} onClose={() => setModalInfo({ show: false })} />
-                <ModalHeader title={`Review Transfer: ${transferData.transferNo}`} onClose={onClose} />
+                <ModalHeader title={`${isWaiting ? 'Transfer Request' : 'Review Transfer'}: ${transferData.transferNo}`} onClose={onClose} />
                 <ModalBody>
+                    <p className="mb-3 text-sm text-slate-300">
+                        {isWaiting
+                            ? `${transferData.createdBy || 'A user'} requests products from ${fromShop} to ${toShop}. ${canApprove ? 'You can approve less than requested. The stock moves when the transfer is completed.' : `Waiting for ${fromShop} or an Admin to approve.`}`
+                            : `From ${fromShop} to ${toShop}.${transferData.approvedBy ? ` Approved by ${transferData.approvedBy}.` : ''}`}
+                    </p>
                     <div className="overflow-x-auto">
                     <table className="min-w-full divide-y divide-slate-700 whitespace-nowrap">
                         <thead className="bg-slate-900/50">
@@ -21870,7 +22036,7 @@
                                 <th className="px-2 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Name</th>
                                 <th className="px-2 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Available QTY</th>
                                 <th className="px-2 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Req.QTY</th>
-                                <th className="px-2 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Rec.QTY</th>
+                                <th className="px-2 py-3 text-center text-xs font-semibold text-slate-400 uppercase">{isWaiting ? 'Approve QTY' : 'Rec.QTY'}</th>
                             </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-700">
@@ -21906,6 +22072,8 @@
                                         <input 
                                             type="number"
                                             min="0"
+                                            disabled={isWaiting && !canApprove}
+                                            aria-label={`${isWaiting ? 'Approve' : 'Received'} quantity of ${item.name}`}
                                             value={item.receivedQty ?? item.quantity} 
                                             onChange={(e) => handleQtyChange(index, e.target.value)} 
                                             className="w-24 bg-slate-700 text-slate-100 px-2 py-1 border border-slate-600 rounded-md text-center"
@@ -21916,6 +22084,13 @@
                         </tbody>
                     </table>
                     </div>
+
+                    {isWaiting && rejectReason !== null && (
+                        <label className="block mt-4 text-sm text-slate-300">
+                            Why do you reject this request?
+                            <textarea rows="2" autoFocus maxLength={200} value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} className="mt-1 block w-full bg-slate-700 text-slate-100 px-3 py-2 text-sm border border-slate-600 rounded-md" />
+                        </label>
+                    )}
 
                     {/* Lazy-mounted hidden printable layout (only mounted during PDF capture) */}
                     {isPrintingPdf && (
@@ -21964,7 +22139,7 @@
                             </div>
                             <div className="flex justify-between pt-8 mt-auto">
                                 <div><p className="font-bold">Prepared By:</p><p className="mt-8 border-t border-slate-400 pt-1">{transferData.createdBy}</p></div>
-                                <div><p className="font-bold">Approved By:</p><p className="mt-8 border-t border-slate-400 pt-1"></p></div>
+                                <div><p className="font-bold">Approved By:</p><p className="mt-8 border-t border-slate-400 pt-1">{transferData.approvedBy || ''}</p></div>
                                 <div><p className="font-bold">Received By:</p><p className="mt-8 border-t border-slate-400 pt-1"></p></div>
                             </div>
                         </div>
@@ -21972,8 +22147,8 @@
                     )}
                 </ModalBody>
                 <ModalFooter>
-                    <button onClick={onClose} type="button" className="bg-slate-600 text-slate-100 font-bold py-2 px-6 rounded-lg hover:bg-slate-500">Cancel</button>
-                    <button onClick={handleSaveReview} type="button" className="bg-yellow-500 text-white font-bold py-2 px-6 rounded-lg hover:bg-yellow-600">Save Progress</button>
+                    <button onClick={onClose} type="button" className="bg-slate-600 text-slate-100 font-bold py-2 px-6 rounded-lg hover:bg-slate-500">{isWaiting ? 'Close' : 'Cancel'}</button>
+                    {!isWaiting && <button onClick={handleSaveReview} type="button" className="bg-yellow-500 text-white font-bold py-2 px-6 rounded-lg hover:bg-yellow-600">Save Progress</button>}
                     <button onClick={handlePrintPdf} disabled={loading} type="button" className="bg-red-600 text-white font-bold py-2 px-6 rounded-lg hover:bg-red-700 transition flex items-center gap-2 disabled:bg-red-800">
                         {loading ? <div className="loader"></div> : <i className="fas fa-file-pdf"></i>}
                         {loading ? 'Generating...' : 'Print as PDF'}
@@ -21981,12 +22156,21 @@
                     <button onClick={handleExportToExcel} type="button" className="bg-indigo-600 text-white font-bold py-2 px-6 rounded-lg hover:bg-indigo-700 flex items-center gap-2">
                         <i className="fas fa-file-excel"></i> Export to Excel
                     </button>
-                    <button onClick={handleValidate} type="button" className="bg-blue-600 text-white font-bold py-2 px-6 rounded-lg hover:bg-blue-700">
-                        Validate
-                    </button>
-                    <button onClick={handleCompleteTransfer} disabled={!isValidated || loading} type="button" className="bg-green-600 text-white font-bold py-2 px-6 rounded-lg hover:bg-green-700 disabled:bg-green-800 disabled:cursor-not-allowed disabled:text-slate-400">
-                         {loading ? <div className="loader"></div> : 'Complete Transfer'}
-                    </button>
+                    {isWaiting ? canApprove && (
+                        <>
+                            <button onClick={handleReject} disabled={loading} type="button" className="bg-rose-700 text-white font-bold py-2 px-6 rounded-lg hover:bg-rose-600 disabled:opacity-50">{rejectReason === null ? 'Reject' : 'Confirm Reject'}</button>
+                            <button onClick={handleApprove} disabled={loading} type="button" className="bg-green-700 text-white font-bold py-2 px-6 rounded-lg hover:bg-green-600 disabled:opacity-50">{loading ? 'Saving...' : 'Approve'}</button>
+                        </>
+                    ) : (
+                        <>
+                            <button onClick={handleValidate} type="button" className="bg-blue-600 text-white font-bold py-2 px-6 rounded-lg hover:bg-blue-700">
+                                Validate
+                            </button>
+                            <button onClick={handleCompleteTransfer} disabled={!isValidated || loading} type="button" className="bg-green-600 text-white font-bold py-2 px-6 rounded-lg hover:bg-green-700 disabled:bg-green-800 disabled:cursor-not-allowed disabled:text-slate-400">
+                                 {loading ? <div className="loader"></div> : 'Complete Transfer'}
+                            </button>
+                        </>
+                    )}
                 </ModalFooter>
             </Modal>
         );
@@ -22253,8 +22437,8 @@
                             <div className="flex justify-end mt-4 text-right"><p className="font-bold">Total: ៛{khrFormatter.format(totalAmount)}</p></div>
                              <div className="flex justify-between pt-8 mt-auto">
                                 <div><p className="font-bold">Prepared By:</p><p className="mt-8 border-t border-slate-400 pt-1">{transferData.createdBy}</p></div>
-                                <div><p className="font-bold">Approved By:</p><p className="mt-8 border-t border-slate-400 pt-1"></p></div>
-                                <div><p className="font-bold">Received By:</p><p className="mt-8 border-t border-slate-400 pt-1"></p></div>
+                                <div><p className="font-bold">Approved By:</p><p className="mt-8 border-t border-slate-400 pt-1">{transferData.approvedBy || ''}</p></div>
+                                <div><p className="font-bold">Received By:</p><p className="mt-8 border-t border-slate-400 pt-1">{transferData.completedBy || ''}</p></div>
                             </div>
                         </div>
                     </div>
@@ -43920,6 +44104,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
 
     const EMPTY_TRANSFER_METRICS = {
         drafts: 0,
+        waitingITT: 0,
         activeITT: 0,
         completedITT: 0
     };
@@ -43988,6 +44173,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
     ];
     const transferSteps = (tr, open) => [
         { name: 'Drafts', count: tr.drafts, onOpen: open('drafts') },
+        { name: 'Waiting', hint: 'Waiting for approval', count: tr.waitingITT, onOpen: open('pending-transfer') },
         { name: 'Active', count: tr.activeITT, onOpen: open('active-transfer') },
         { name: 'Done', hint: 'Completed transfers', count: tr.completedITT, onOpen: open('transfer-report') }
     ];
@@ -44577,6 +44763,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
 
                 const applyStatus = (bucket) => {
                     if (tr.status === 'draft') bucket.drafts += 1;
+                    else if (tr.status === TRANSFER_WAITING) bucket.waitingITT += 1;
                     else if (tr.status === 'active') bucket.activeITT += 1;
                     else if (tr.status === 'done') bucket.completedITT += 1;
                 };
@@ -44710,7 +44897,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
             })).length;
             return {
                 approve: count(pos, 'auditing', 'pending-approval'), onTheWay: count(pos, 'submitted'), poDrafts: count(pos, 'draft'),
-                transfers: count(transfers, 'active'), transferDrafts: count(transfers, 'draft'), lowStock
+                requests: count((allTransfers || []).filter(tr => tr && isMine(tr.fromShopId)), TRANSFER_WAITING), transfers: count(transfers, 'active'), transferDrafts: count(transfers, 'draft'), lowStock
             };
         }, [allPOs, allTransfers, products, visibleShops, visibleShopMap, scopeShopId, isAdmin]);
 
@@ -44722,6 +44909,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
             { id: 'bank', count: metrics.tgUnverified, icon: 'fa-building-columns', tone: 'sr-pill-rose', name: 'Bank payments without a receipt', hint: 'Money came in, but no receipt has it', done: 'bank payments', onOpen: toSales({ activeTab: 'bank-state', bankStateStatusFilter: 'UNVERIFIED' }) },
             { id: 'online', count: metrics.b2cPendingSyncCount, icon: 'fa-bag-shopping', tone: 'sr-pill-rose', name: 'Online orders not finished in POS', hint: 'A cashier must complete them in POS', done: 'online orders', onOpen: toSales({ activeTab: 'details', bizTypeFilter: 'B2C' }) },
             { id: 'approve', count: openWork.approve, icon: 'fa-clipboard-check', tone: 'sr-pill-amber', name: 'Purchase orders to audit or approve', hint: 'All dates', done: 'approvals', onOpen: toInventory('auditing-po') },
+            { id: 'request', count: openWork.requests, icon: 'fa-hand', tone: 'sr-pill-amber', name: 'Transfer requests to approve', hint: 'Another shop asks for products', done: 'transfer requests', onOpen: toInventory('pending-transfer') },
             { id: 'stock', count: openWork.lowStock, icon: 'fa-box-open', tone: 'sr-pill-amber', name: 'Products under their minimum stock', hint: isOneShop ? 'In this shop' : 'In one shop or more', done: 'low stock', onOpen: toInventory('product-list') },
             { id: 'onway', count: openWork.onTheWay, icon: 'fa-truck', tone: 'sr-pill-blue', name: 'Purchase orders not received yet', hint: 'All dates', done: 'open purchase orders', onOpen: toInventory('active-po') },
             { id: 'transfer', count: openWork.transfers, icon: 'fa-exchange-alt', tone: 'sr-pill-blue', name: 'Transfers not received yet', hint: 'All dates', done: 'open transfers', onOpen: toInventory('active-transfer') },
@@ -44844,7 +45032,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                         <ChartCard className="flex-1" title="Purchases and Transfers" note={`Documents dated ${rangeText}`}>
                             <div className="space-y-4">
                                 <StepRow icon="fa-shopping-cart" title="Purchase orders" steps={purchaseSteps(poMetrics, toInventory)} isLoading={posLoading || lossLoading} />
-                                <StepRow icon="fa-exchange-alt" title={`Transfers (${khrFormatter.format(transferMetrics.drafts + transferMetrics.activeITT + transferMetrics.completedITT)})`} steps={transferSteps(transferMetrics, toInventory)} isLoading={transfersLoading} />
+                                <StepRow icon="fa-exchange-alt" title={`Transfers (${khrFormatter.format(transferMetrics.drafts + transferMetrics.waitingITT + transferMetrics.activeITT + transferMetrics.completedITT)})`} steps={transferSteps(transferMetrics, toInventory)} isLoading={transfersLoading} />
                             </div>
                         </ChartCard>
                     </div>
