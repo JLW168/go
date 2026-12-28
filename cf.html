@@ -316,14 +316,126 @@
             </div>
         </div>
     
+        <!-- Firestore cost control: shared by the SDK wrapper below and the app bundle, so it must run before both -->
+        <script>
+            (function() {
+                var KH_OFFSET_MS = 7 * 60 * 60 * 1000;
+                var DAY_MS = 24 * 60 * 60 * 1000;
+
+                // Collections split into a live window (this month + last month) and an archive that is
+                // downloaded once per device. `field` is the date field each one is queried by.
+                var specs = {
+                    cashDrops: { field: 'createdAt' },
+                    purchaseOrders: { field: 'date' },
+                    internalTransfers: { field: 'date' },
+                    businessExpenses: { field: 'date' },
+                    familyExpenses: { field: 'date' },
+                    dailySOPs: { field: 'date', isString: true } // 'YYYY-MM-DD'
+                };
+
+                // First day of last month, Cambodia time
+                function getHotCutoffMs(nowMs) {
+                    var kh = new Date(nowMs + KH_OFFSET_MS);
+                    return Date.UTC(kh.getUTCFullYear(), kh.getUTCMonth() - 1, 1) - KH_OFFSET_MS;
+                }
+
+                function toMs(value) {
+                    if (!value) return undefined;
+                    if (typeof value.toMillis === 'function') return value.toMillis();
+                    if (value instanceof Date) return value.getTime();
+                    if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value)) {
+                        return Date.parse(value.slice(0, 10) + 'T00:00:00Z') - KH_OFFSET_MS;
+                    }
+                    return undefined;
+                }
+
+                var shared = {
+                    specs: specs,
+                    getHotCutoffMs: getHotCutoffMs,
+                    toMs: toMs,
+                    hotDates: {}, // collection -> Map(docId -> date ms) for documents in the live window
+
+                    // Wraps the SDK write functions. When a write touches an archived document, it also adds a
+                    // small entry to syncLog/{collection}/entries, which tells other devices to refresh that one
+                    // document instead of downloading the whole history again.
+                    wrapWrites: function(sdk, db) {
+                        function touchesArchive(ref, data, isNew) {
+                            var spec = specs[ref.parent.id];
+                            if (!spec || ref.parent.parent) return false;
+                            // Two days of margin covers clock differences around the month rollover
+                            var cutoff = getHotCutoffMs(Date.now() + 2 * DAY_MS);
+                            var nextMs = data ? toMs(data[spec.field]) : undefined;
+                            if (nextMs !== undefined && nextMs < cutoff) return true;
+                            if (isNew) return false;
+                            var known = shared.hotDates[ref.parent.id];
+                            var currentMs = known ? known.get(ref.id) : undefined;
+                            return currentMs === undefined || currentMs < cutoff;
+                        }
+
+                        function logChange(ref) {
+                            sdk.addDoc(sdk.collection(db, 'syncLog', ref.parent.id, 'entries'), {
+                                id: ref.id,
+                                at: sdk.serverTimestamp()
+                            }).catch(function(err) {
+                                console.warn('syncLog write skipped:', err);
+                            });
+                        }
+
+                        // The write is always issued first, so its log entry can never reach the server before it
+                        function run(write, ref, data, isNew) {
+                            var logIt = touchesArchive(ref, data, isNew);
+                            var result = write();
+                            if (logIt) logChange(ref);
+                            return result;
+                        }
+
+                        return {
+                            // Creates several documents in one batch: either all of them are saved or none.
+                            // items: [{ collection: 'name', data: {...}, id: 'optional document id' }]
+                            createTogether: function(items) {
+                                var batch = sdk.writeBatch(db);
+                                var toLog = [];
+                                items.forEach(function(item) {
+                                    var colRef = sdk.collection(db, item.collection);
+                                    var ref = item.id ? sdk.doc(colRef, item.id) : sdk.doc(colRef);
+                                    batch.set(ref, item.data);
+                                    if (touchesArchive(ref, item.data, true)) toLog.push(ref);
+                                });
+                                var result = batch.commit();
+                                toLog.forEach(logChange);
+                                return result;
+                            },
+                            addDoc: function(colRef, data) {
+                                var ref = sdk.doc(colRef);
+                                return run(function() { return sdk.setDoc(ref, data); }, ref, data, true)
+                                    .then(function() { return ref; });
+                            },
+                            setDoc: function(ref, data, options) {
+                                return run(function() {
+                                    return options ? sdk.setDoc(ref, data, options) : sdk.setDoc(ref, data);
+                                }, ref, data, true);
+                            },
+                            updateDoc: function(ref, data) {
+                                return run(function() { return sdk.updateDoc(ref, data); }, ref, data, false);
+                            },
+                            deleteDoc: function(ref) {
+                                return run(function() { return sdk.deleteDoc(ref); }, ref, null, false);
+                            }
+                        };
+                    }
+                };
+                window.__JLW_COST__ = shared;
+            })();
+        </script>
+
         <script type="module">
             window.__JLW_PERF__ && window.__JLW_PERF__.mark('firebaseModuleStart');
             // Firebase v9 Modular Imports
             // --- UPDATED: Added getApp and getApps imports ---
             import { initializeApp, deleteApp, getApp, getApps } from "https://www.gstatic.com/firebasejs/9.6.10/firebase-app.js";
             // -------------------------------------------------
-            // --- UPDATED: Added enableIndexedDbPersistence and getDocs import ---
-            import { getFirestore, collection, onSnapshot, doc, addDoc, updateDoc, deleteDoc, Timestamp, setDoc, getDoc, arrayUnion, arrayRemove, query, where, orderBy, limit, enableIndexedDbPersistence, getDocs } from "https://www.gstatic.com/firebasejs/9.6.10/firebase-firestore.js";
+            // --- UPDATED: Added enableMultiTabIndexedDbPersistence, getDocs, serverTimestamp and writeBatch import ---
+            import { getFirestore, collection, onSnapshot, doc, addDoc, updateDoc, deleteDoc, Timestamp, setDoc, getDoc, arrayUnion, arrayRemove, query, where, orderBy, limit, enableMultiTabIndexedDbPersistence, getDocs, serverTimestamp, writeBatch } from "https://www.gstatic.com/firebasejs/9.6.10/firebase-firestore.js";
             // ---------------------------------------------------------
             // --- UPDATED: Added signInAnonymously import ---
             import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, setPersistence, browserSessionPersistence, browserLocalPersistence, createUserWithEmailAndPassword, signInAnonymously } from "https://www.gstatic.com/firebasejs/9.6.10/firebase-auth.js";
@@ -343,9 +455,11 @@
             window.db = getFirestore(app);
             
             // --- NEW: Enable Offline Persistence ---
-            enableIndexedDbPersistence(window.db).catch((err) => {
+            // Multi-tab mode: every tab shares one cache and one set of listeners. In single-tab mode a second tab
+            // had no cache at all, so it paid for every document again on each load.
+            enableMultiTabIndexedDbPersistence(window.db).catch((err) => {
                 if (err.code == 'failed-precondition') {
-                    console.warn('Offline Persistence: Multiple tabs open, persistence can only be enabled in one tab at a time.');
+                    console.warn('Offline Persistence: A tab with an older version of the app is still open. Close it to enable the shared cache.');
                 } else if (err.code == 'unimplemented') {
                     console.warn('Offline Persistence: The current browser does not support local caching.');
                 }
@@ -353,9 +467,14 @@
             // ---------------------------------------
     
             window.auth = getAuth(app);
+            // Same signatures as the SDK functions, plus the change log for archived records
+            const { addDoc: loggedAddDoc, setDoc: loggedSetDoc, updateDoc: loggedUpdateDoc, deleteDoc: loggedDeleteDoc, createTogether } =
+                window.__JLW_COST__.wrapWrites({ collection, doc, addDoc, setDoc, updateDoc, deleteDoc, serverTimestamp, writeBatch }, window.db);
+
             window.Firebase = {
                 Timestamp, onAuthStateChanged, signInWithEmailAndPassword, signOut,
-                collection, onSnapshot, doc, addDoc, updateDoc, deleteDoc, setDoc, getDoc,
+                collection, onSnapshot, doc, getDoc,
+                addDoc: loggedAddDoc, updateDoc: loggedUpdateDoc, deleteDoc: loggedDeleteDoc, setDoc: loggedSetDoc, createTogether,
                 arrayUnion, arrayRemove, query, where, orderBy, limit, getDocs, // <-- ADDED getDocs to global object
                 setPersistence, browserSessionPersistence, browserLocalPersistence,
                 createUserWithEmailAndPassword, signInAnonymously, // <-- ADDED to global object
@@ -718,7 +837,108 @@
             const useAuth = () => useContext(AuthContext);
 
             const DataContext = createContext();
-            const useData = () => useContext(DataContext);
+
+            // --- Firestore cost control: a collection is only listened to while a mounted component uses it ---
+            const COST = window.__JLW_COST__;
+            // Keep a listener for a while after its last user unmounts, so switching pages doesn't restart it
+            const LISTENER_LINGER_MS = 5 * 60 * 1000;
+            // Which collections stand behind each useData() field. shops, employees and appSettings are always live.
+            const DATA_SOURCES = {
+                vendors: 'vendors',
+                businessExpenseCategories: 'businessExpenseCategories', businessCategories: 'businessExpenseCategories',
+                familyExpenseCategories: 'familyExpenseCategories', familyCategories: 'familyExpenseCategories',
+                closedMonths: 'closedMonths', checkMonthLock: 'closedMonths',
+                cashDrops: 'cashDrops', reports: 'cashDrops',
+                purchaseOrders: 'purchaseOrders',
+                internalTransfers: 'internalTransfers',
+                businessExpenses: 'businessExpenses',
+                familyExpenses: 'familyExpenses',
+                dailySOPs: 'dailySOPs', sops: 'dailySOPs', sopSettings: 'sopSettings',
+                maintenanceIssues: 'maintenanceIssues', issues: 'maintenanceIssues',
+                lossAndRecovery: 'lossAndRecovery',
+                deposits: 'deposits',
+                auditLogs: 'auditLogs',
+                capitalInvestments: 'capitalInvestments',
+                gcaAdjustments: 'gcaAdjustments', gcaHistory: 'gcaAdjustments',
+                socialPosts: 'socialPosts',
+                saleMarginHistory: 'saleMarginHistory',
+                shopTargetHistory: 'shopTargetHistory', targetHistory: 'shopTargetHistory',
+                fixedExpenses: 'fixedExpenses',
+                crossPromoProducts: 'crossPromoProducts',
+                familyWallet: 'familyWallet',
+                banks: 'banks',
+                homeUnpaidPOs: 'homeUnpaidPOs', homeActiveIssues: 'homeActiveIssues', homeTodayPosts: 'homeTodayPosts'
+            };
+            const archiveKey = (collectionName) => `${collectionName}#archive`;
+
+            // Holds the given data keys while the component is mounted
+            const useDataHolder = () => {
+                const { retainData, releaseData } = useContext(DataContext);
+                const heldRef = useRef(new Set());
+                useEffect(() => {
+                    const held = heldRef.current;
+                    return () => {
+                        held.forEach(releaseData);
+                        held.clear();
+                    };
+                }, [releaseData]);
+                return useCallback((key) => {
+                    if (heldRef.current.has(key)) return;
+                    heldRef.current.add(key);
+                    retainData(key);
+                }, [retainData]);
+            };
+
+            // Returns the app data. Reading a field (usually by destructuring) is what subscribes to it.
+            // By default the full history comes with it. Pass { liveOnly: true } for this month and last month only,
+            // and call useArchives() when the screen needs older records. cashDrops history is always
+            // requested separately, through ensureHistoricalCashDrops().
+            const useData = ({ liveOnly = false } = {}) => {
+                const context = useContext(DataContext);
+                const hold = useDataHolder();
+                const usedFieldsRef = useRef(new Set());
+
+                const tracked = useMemo(() => new Proxy(context, {
+                    get: (target, field) => {
+                        usedFieldsRef.current.add(field);
+                        return target[field];
+                    }
+                }), [context]);
+
+                useEffect(() => {
+                    usedFieldsRef.current.forEach(field => {
+                        const source = DATA_SOURCES[field];
+                        if (!source) return;
+                        hold(source);
+                        if (!liveOnly && COST.specs[source] && source !== 'cashDrops') hold(archiveKey(source));
+                    });
+                });
+
+                return tracked;
+            };
+
+            // Loads the archive of the given collections once `needed` becomes true
+            const useArchives = (collectionNames, needed) => {
+                const hold = useDataHolder();
+                const names = collectionNames.join('|');
+                useEffect(() => {
+                    if (needed) names.split('|').forEach(name => hold(archiveKey(name)));
+                }, [names, needed, hold]);
+            };
+
+            // True when a 'YYYY-MM' filter (or an empty one, meaning all time) reaches past the live window
+            const isMonthArchived = (month, cutoffMs) => {
+                if (!month) return true;
+                const [y, m] = month.split('-').map(Number);
+                return Boolean(y && m) && Date.UTC(y, m - 1, 1) - KH_OFFSET_MS < cutoffMs;
+            };
+
+            // Mounts its children the first time the tab is opened, then keeps them mounted but hidden
+            const KeepAliveTab = ({ active, children }) => {
+                const openedRef = useRef(false);
+                if (active) openedRef.current = true;
+                return <div className={active ? '' : 'hidden'}>{openedRef.current ? children : null}</div>;
+            };
     
             const AUTH_PROFILE_CACHE_KEY = 'jlw_auth_profile_cache_v1';
 
@@ -916,6 +1136,304 @@
                 return () => clearTimeout(timer);
             };
 
+            // --- Firestore cost control: device archive for records older than the live window ---
+            // Each collection's history is downloaded once and stored in IndexedDB. After that, only documents named
+            // in syncLog/{collection}/entries are read again. A full refresh still runs every ARCHIVE_MAX_AGE_MS, in
+            // case a record was changed without a log entry (Firebase console, or an old version of the app).
+            // Like Firestore's own offline cache, archives stay on the device after sign-out. They are stored per user.
+            const ARCHIVE_DB_NAME = 'jlw_history_archive';
+            const ARCHIVE_STORE = 'archives';
+            const ARCHIVE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+            const ARCHIVE_CURSOR_OVERLAP_MS = 10 * 1000;
+            const ARCHIVE_RETRY_MS = 20 * 1000;
+            const ARCHIVE_MAX_RETRIES = 5;
+
+            const withArchiveStore = (mode, action) => new Promise((resolve, reject) => {
+                if (!window.indexedDB) return reject(new Error('IndexedDB unavailable'));
+                const openRequest = window.indexedDB.open(ARCHIVE_DB_NAME, 1);
+                openRequest.onupgradeneeded = () => openRequest.result.createObjectStore(ARCHIVE_STORE);
+                openRequest.onerror = () => reject(openRequest.error);
+                openRequest.onsuccess = () => {
+                    const db = openRequest.result;
+                    const tx = db.transaction(ARCHIVE_STORE, mode);
+                    const request = action(tx.objectStore(ARCHIVE_STORE));
+                    tx.oncomplete = () => { db.close(); resolve(request.result); };
+                    tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+                };
+            });
+
+            const readArchive = async (key) => {
+                try {
+                    const raw = await withArchiveStore('readonly', store => store.get(key));
+                    return raw ? JSON.parse(raw, reviveCacheValue) : null;
+                } catch (e) {
+                    console.warn(`Archive read skipped for ${key}:`, e);
+                    return null;
+                }
+            };
+
+            const writeArchive = async (key, record) => {
+                try {
+                    await withArchiveStore('readwrite', store => store.put(JSON.stringify(record, serializeCacheReplacer), key));
+                } catch (e) {
+                    console.warn(`Archive write skipped for ${key}:`, e);
+                }
+            };
+
+            const deleteArchive = async (key) => {
+                try {
+                    await withArchiveStore('readwrite', store => store.delete(key));
+                } catch (e) {
+                    console.warn(`Archive delete skipped for ${key}:`, e);
+                }
+            };
+
+            const clearAllArchives = async () => {
+                try {
+                    await withArchiveStore('readwrite', store => store.clear());
+                } catch (e) {
+                    console.warn('Archive clear skipped:', e);
+                }
+            };
+
+            const mergeById = (base, overrides) => {
+                if (!overrides.length) return base;
+                if (!base.length) return overrides;
+                const ids = new Set(overrides.map(item => item.id));
+                return [...base.filter(item => !ids.has(item.id)), ...overrides];
+            };
+
+            // Query bounds, in the type each collection stores its date as
+            const archiveFloorValue = (spec, ms) => spec.isString
+                ? new Date(ms).toISOString().slice(0, 10)
+                : window.Firebase.Timestamp.fromMillis(ms);
+            const archiveCutoffValue = (spec, ms) => spec.isString
+                ? new Date(ms + KH_OFFSET_MS).toISOString().slice(0, 10)
+                : window.Firebase.Timestamp.fromMillis(ms);
+
+            const useArchive = (collectionName, uid, enabled, floorMs, cutoffMs, refreshCount) => {
+                // status: idle | loading | ready | offline | error
+                const [state, setState] = useState({ uid: null, items: EMPTY_ARRAY, status: 'idle' });
+                const recordRef = useRef(null);
+                const loadedRefreshRef = useRef(0);
+                const [reconnectCount, setReconnectCount] = useState(0);
+
+                useEffect(() => {
+                    if (uid) return;
+                    recordRef.current = null;
+                    setState(prev => (prev.status === 'idle' ? prev : { uid: null, items: EMPTY_ARRAY, status: 'idle' }));
+                }, [uid]);
+
+                useEffect(() => {
+                    if (state.status !== 'offline') return;
+                    const retry = () => setReconnectCount(n => n + 1);
+                    window.addEventListener('online', retry);
+                    return () => window.removeEventListener('online', retry);
+                }, [state.status]);
+
+                useEffect(() => {
+                    if (!uid || !enabled) return;
+                    const { collection, doc, getDoc, getDocs, limit, onSnapshot, orderBy, query, Timestamp, where } = window.Firebase;
+                    const spec = COST.specs[collectionName];
+                    const storageKey = `${uid}|${collectionName}`;
+                    const logRef = collection(window.db, 'syncLog', collectionName, 'entries');
+                    let active = true;
+                    let unsubscribeLog = null;
+                    let queue = Promise.resolve();
+
+                    const publish = (items, status) => {
+                        if (active) setState({ uid, items, status });
+                    };
+
+                    const save = () => {
+                        const record = recordRef.current;
+                        if (active && record && record.cursorMs !== null) writeArchive(storageKey, record);
+                    };
+
+                    const fetchRange = async (fromValue) => {
+                        const snap = await getDocs(query(
+                            collection(window.db, collectionName),
+                            where(spec.field, '>=', fromValue),
+                            where(spec.field, '<', archiveCutoffValue(spec, cutoffMs))
+                        ));
+                        return {
+                            items: snap.docs.map(d => ({ id: d.id, ...d.data() })),
+                            fromCache: snap.metadata.fromCache
+                        };
+                    };
+
+                    // Position of the newest log entry, or null when the log can't be read. Without the log a stored
+                    // copy would go stale, so the archive is then kept for this session only.
+                    const readLogHead = async () => {
+                        try {
+                            const snap = await getDocs(query(logRef, orderBy('at', 'desc'), limit(1)));
+                            return snap.empty ? 0 : snap.docs[0].data().at.toMillis();
+                        } catch (e) {
+                            console.warn(`syncLog unavailable for ${collectionName}:`, e);
+                            return null;
+                        }
+                    };
+
+                    const fetchAll = async () => {
+                        // The log position is read first, so a change made during the download is replayed, not missed
+                        const cursorMs = await readLogHead();
+                        const range = await fetchRange(archiveFloorValue(spec, floorMs));
+                        return { ...range, cursorMs };
+                    };
+
+                    const isInArchive = (item) => {
+                        const value = item[spec.field];
+                        if (spec.isString) {
+                            return typeof value === 'string' && value >= archiveFloorValue(spec, floorMs) && value < archiveCutoffValue(spec, cutoffMs);
+                        }
+                        const ms = typeof value?.toMillis === 'function' ? value.toMillis() : NaN;
+                        return ms >= floorMs && ms < cutoffMs;
+                    };
+
+                    const refreshDocuments = async (ids) => {
+                        const snaps = await Promise.all(ids.map(id => getDoc(doc(window.db, collectionName, id))));
+                        if (!active) return;
+                        const updated = snaps.filter(s => s.exists()).map(s => ({ id: s.id, ...s.data() })).filter(isInArchive);
+                        const idSet = new Set(ids);
+                        const record = recordRef.current;
+                        // Keep date order, as the server query returns it
+                        const items = [...record.items.filter(item => !idSet.has(item.id)), ...updated]
+                            .sort((a, b) => COST.toMs(a[spec.field]) - COST.toMs(b[spec.field]));
+                        recordRef.current = { ...record, items };
+                        publish(recordRef.current.items, 'ready');
+                    };
+
+                    const applyLogChanges = async (ids, entries) => {
+                        for (let attempt = 0; active && ids.length > 0; attempt++) {
+                            try {
+                                await refreshDocuments(ids);
+                                break;
+                            } catch (e) {
+                                console.warn(`Archive update failed for ${collectionName}:`, e);
+                                if (attempt >= ARCHIVE_MAX_RETRIES) {
+                                    // Give up on the stored copy, so the next visit downloads a correct one
+                                    if (active) recordRef.current = { ...recordRef.current, cursorMs: null };
+                                    deleteArchive(storageKey);
+                                    return;
+                                }
+                                await new Promise(resolve => setTimeout(resolve, ARCHIVE_RETRY_MS));
+                            }
+                        }
+                        const record = recordRef.current;
+                        if (!active || !record || record.cursorMs === null || !entries.length) return;
+                        const cursorMs = Math.max(record.cursorMs, ...entries.map(entry => entry.atMs));
+                        const seen = [...record.seen, ...entries].filter(entry => entry.atMs >= cursorMs - ARCHIVE_CURSOR_OVERLAP_MS);
+                        recordRef.current = { ...record, cursorMs, seen };
+                        save();
+                    };
+
+                    const followLog = () => {
+                        const record = recordRef.current;
+                        const handled = new Set(record.seen.map(entry => entry.entryId));
+                        const fromMs = Math.max(0, record.cursorMs - ARCHIVE_CURSOR_OVERLAP_MS);
+                        unsubscribeLog = onSnapshot(query(logRef, where('at', '>', Timestamp.fromMillis(fromMs))), (snap) => {
+                            const ids = new Set();
+                            const entries = [];
+                            snap.docChanges().forEach(change => {
+                                if (change.type === 'removed') return;
+                                const entry = change.doc.data();
+                                const isNew = !handled.has(change.doc.id);
+                                if (isNew) {
+                                    handled.add(change.doc.id);
+                                    ids.add(entry.id);
+                                }
+                                // `at` stays null until the server has confirmed the entry
+                                if (entry.at && (isNew || change.type === 'modified')) {
+                                    entries.push({ entryId: change.doc.id, atMs: entry.at.toMillis() });
+                                }
+                            });
+                            if (ids.size || entries.length) queue = queue.then(() => applyLogChanges([...ids], entries));
+                        }, async (error) => {
+                            console.warn(`syncLog listener stopped for ${collectionName}:`, error);
+                            deleteArchive(storageKey);
+                            try {
+                                const range = await fetchRange(archiveFloorValue(spec, floorMs));
+                                if (!active) return;
+                                recordRef.current = { ...recordRef.current, items: range.items, cursorMs: null };
+                                publish(range.items, range.fromCache ? 'offline' : 'ready');
+                            } catch (e) {
+                                publish(recordRef.current?.items || EMPTY_ARRAY, 'error');
+                            }
+                        });
+                    };
+
+                    const load = async () => {
+                        const inMemory = recordRef.current;
+                        let record = inMemory && loadedRefreshRef.current === refreshCount ? inMemory : await readArchive(storageKey);
+                        if (!active) return;
+
+                        const usable = record && record.floorMs === floorMs && record.cutoffMs <= cutoffMs;
+                        if (!usable) record = null;
+                        const ageMs = record ? Date.now() - record.fetchedAt : Infinity;
+                        const isCurrent = ageMs > -60 * 60 * 1000 && ageMs < ARCHIVE_MAX_AGE_MS;
+                        setState(prev => ({ uid, items: record ? record.items : (prev.uid === uid ? prev.items : EMPTY_ARRAY), status: 'loading' }));
+
+                        let isOffline = false;
+                        if (!record || !isCurrent) {
+                            const result = await fetchAll();
+                            if (!active) return;
+                            isOffline = result.fromCache;
+                            if (isOffline) {
+                                publish(mergeById(record ? record.items : EMPTY_ARRAY, result.items), 'offline');
+                                return;
+                            }
+                            record = { floorMs, cutoffMs, items: result.items, cursorMs: result.cursorMs, seen: [], fetchedAt: Date.now() };
+                        } else if (record.cutoffMs < cutoffMs) {
+                            // A new month started: only the month that just left the live window is missing
+                            const result = await fetchRange(archiveCutoffValue(spec, record.cutoffMs));
+                            if (!active) return;
+                            if (result.fromCache) {
+                                publish(mergeById(record.items, result.items), 'offline');
+                                return;
+                            }
+                            record = { ...record, cutoffMs, items: mergeById(record.items, result.items) };
+                        }
+
+                        const isUnchanged = record === recordRef.current;
+                        recordRef.current = record;
+                        loadedRefreshRef.current = refreshCount;
+                        publish(record.items, 'ready');
+                        if (!isUnchanged) save();
+                        if (record.cursorMs !== null) followLog();
+                    };
+
+                    load().catch((error) => {
+                        console.error(`Error loading ${collectionName} history:`, error);
+                        publish(recordRef.current?.items || EMPTY_ARRAY, 'error');
+                    });
+
+                    return () => {
+                        active = false;
+                        if (unsubscribeLog) unsubscribeLog();
+                    };
+                }, [uid, enabled, collectionName, floorMs, cutoffMs, refreshCount, reconnectCount]);
+
+                // Shows this device's own edit at once, before the log round trip confirms it
+                const patch = useCallback((id, updater) => {
+                    if (!id || !recordRef.current) return;
+                    const items = updater === null
+                        ? recordRef.current.items.filter(item => item.id !== id)
+                        : recordRef.current.items.map(item => {
+                            if (item.id !== id) return item;
+                            return typeof updater === 'function' ? updater(item) : { ...item, ...updater };
+                        });
+                    recordRef.current = { ...recordRef.current, items };
+                    setState(prev => ({ ...prev, items }));
+                }, []);
+
+                const isCurrentUser = uid && state.uid === uid;
+                return {
+                    items: isCurrentUser ? state.items : EMPTY_ARRAY,
+                    status: isCurrentUser ? state.status : 'idle',
+                    patch
+                };
+            };
+
             const AuthProvider = ({ children }) => {
                 const [user, setUser] = useState(null);
                 const [userData, setUserData] = useState(null);
@@ -956,6 +1474,7 @@
                                         if (userDataFromDb.status === 'Inactive') {
                                             clearCachedAuthProfile();
                                             clearAllBootCaches();
+                                            clearAllArchives();
                                             showNotification("Account is Inactive. Please contact admin.", "error");
                                             await signOut(window.auth);
                                         } else {
@@ -972,6 +1491,7 @@
                                     } else {
                                         clearCachedAuthProfile();
                                         clearAllBootCaches();
+                                        clearAllArchives();
                                         showNotification("Access denied. User profile not found.", "error");
                                         await signOut(window.auth);
                                     }
@@ -1013,22 +1533,37 @@
             const DataProvider = ({ children }) => {
                 const { user, userData } = useAuth();
                 const isAdminUser = userData?.role === 'Admin';
-                const [tier2Ready, setTier2Ready] = useState(false);
 
-                // Phase D: Defer Tier 2 secondary listeners by 800ms so Tier 1 startup collections finish first
-                useEffect(() => {
-                    if (!user) {
-                        setTier2Ready(false);
-                        return;
-                    }
-                    const timer = setTimeout(() => setTier2Ready(true), 800);
-                    return () => clearTimeout(timer);
-                }, [user]);
+                // Data keys in use by mounted components (see useData). A key's listener starts with its first user
+                // and stops LISTENER_LINGER_MS after its last one.
+                const [activeKeys, setActiveKeys] = useState({});
+                const keyUsersRef = useRef({});
+                const lingerTimersRef = useRef({});
+
+                const retainData = useCallback((key) => {
+                    keyUsersRef.current[key] = (keyUsersRef.current[key] || 0) + 1;
+                    clearTimeout(lingerTimersRef.current[key]);
+                    setActiveKeys(prev => (prev[key] ? prev : { ...prev, [key]: true }));
+                }, []);
+
+                const releaseData = useCallback((key) => {
+                    keyUsersRef.current[key] -= 1;
+                    if (keyUsersRef.current[key] > 0) return;
+                    clearTimeout(lingerTimersRef.current[key]);
+                    lingerTimersRef.current[key] = setTimeout(() => {
+                        setActiveKeys(prev => {
+                            const { [key]: stopped, ...rest } = prev;
+                            return rest;
+                        });
+                    }, LISTENER_LINGER_MS);
+                }, []);
 
                 // --- UPDATED: Optimized Dynamic Collection Hook (supports tiered loading & 0ms boot cache) ---
                 const useCollection = (collectionName, queryConstraints = [], enabled = true, enableBootCache = false) => {
                     const userUid = user?.uid || null;
                     const [liveState, setLiveState] = useState({ uid: null, data: EMPTY_ARRAY });
+                    // 'synced' once the server has confirmed the data (a first snapshot can be a partial local cache)
+                    const [syncStatus, setSyncStatus] = useState('pending');
 
                     // Phase E: Synchronously hydrate cached Tier 1 data on the very first render (0ms)
                     const cachedData = useMemo(() => {
@@ -1057,6 +1592,8 @@
                         }
                         const { collection, onSnapshot, query, where, orderBy, limit } = window.Firebase;
                         let cancelCacheWrite = null;
+                        let isFirstSnapshot = true;
+                        setSyncStatus('pending');
                         
                         let colRef = collection(window.db, collectionName);
                         let q = colRef;
@@ -1071,7 +1608,11 @@
                             q = query(colRef, ...firestoreConstraints);
                         }
     
-                        const unsubscribe = onSnapshot(q, (snapshot) => {
+                        const unsubscribe = onSnapshot(q, { includeMetadataChanges: true }, (snapshot) => {
+                            if (!snapshot.metadata.fromCache) setSyncStatus('synced');
+                            // Metadata-only events carry no new data, so they must not re-render the app
+                            if (!isFirstSnapshot && snapshot.docChanges().length === 0) return;
+                            isFirstSnapshot = false;
                             const items = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
                             // Avoid flashing empty state from an unhydrated offline snapshot when valid boot cache exists
                             const isEmptyOfflineBoot = !!(enableBootCache && snapshot.metadata?.fromCache && items.length === 0 && hasBootCacheRef.current);
@@ -1087,7 +1628,10 @@
                                     cancelCacheWrite = null;
                                 });
                             }
-                        }, (error) => console.error(`Error fetching ${collectionName}:`, error));
+                        }, (error) => {
+                            console.error(`Error fetching ${collectionName}:`, error);
+                            setSyncStatus('error');
+                        });
                         
                         return () => {
                             if (cancelCacheWrite) cancelCacheWrite();
@@ -1095,9 +1639,10 @@
                         };
                     }, [userUid, collectionName, constraintsKey, enabled, enableBootCache]); 
 
-                    if (!userUid) return EMPTY_ARRAY;
-                    if (liveState.uid === userUid) return liveState.data;
-                    return Array.isArray(cachedData) ? cachedData : EMPTY_ARRAY;
+                    const status = enabled ? syncStatus : 'idle';
+                    if (!userUid) return { data: EMPTY_ARRAY, status: 'idle' };
+                    if (liveState.uid === userUid) return { data: liveState.data, status };
+                    return { data: Array.isArray(cachedData) ? cachedData : EMPTY_ARRAY, status };
                 };
                 // --------------------------------------------------
                 
@@ -1151,89 +1696,32 @@
                     return cachedDoc;
                 };
     
-                // --- NEW: Query Definitions to Prevent Database Read Bloat ---
-                // Fetches data from Jan 1st of the previous year to drastically limit read volume on scaling
-                // Phase 3A: Stable 60-day cutoff for tiered hot/archive cashDrops loading
+                // --- Query windows ---
+                // Live window: this month and last month. Everything older comes from the device archive (useArchive).
+                // History starts on Jan 1st of the previous year, but never later than HISTORY_START_MS: lifetime GCA
+                // adds up every loaded record, so records must not drop out of it when a new year begins.
                 const hasAuthenticatedUser = Boolean(user);
-                const { hotCashDropsCutoffMs, tsHotCashDropsCutoff, tsTwoYearsAgo, strTwoYearsAgo } = useMemo(() => {
+                const { hotCutoffMs, historyStartMs, homePostsStartMs } = useMemo(() => {
                     const now = new Date();
-                    const twoYrs = new Date(now.getFullYear() - 1, 0, 1);
-                    const cutoffDate = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
-                    cutoffDate.setHours(0, 0, 0, 0);
+                    const HISTORY_START_MS = new Date(2025, 0, 1).getTime();
+                    const khDayStartMs = Math.floor((now.getTime() + KH_OFFSET_MS) / 86400000) * 86400000 - KH_OFFSET_MS;
                     return {
-                        hotCashDropsCutoffMs: cutoffDate.getTime(),
-                        tsHotCashDropsCutoff: window.Firebase?.Timestamp ? window.Firebase.Timestamp.fromDate(cutoffDate) : null,
-                        tsTwoYearsAgo: window.Firebase?.Timestamp ? window.Firebase.Timestamp.fromDate(twoYrs) : null,
-                        strTwoYearsAgo: twoYrs.toISOString().split('T')[0]
+                        hotCutoffMs: COST.getHotCutoffMs(now.getTime()),
+                        historyStartMs: Math.min(new Date(now.getFullYear() - 1, 0, 1).getTime(), HISTORY_START_MS),
+                        homePostsStartMs: khDayStartMs
                     };
                 }, [hasAuthenticatedUser]);
-                const financialDateQuery = tsTwoYearsAgo ? [{ type: 'where', field: 'date', op: '>=', val: tsTwoYearsAgo }] : [];
-                // Phase 3D: Narrow live cashDrops listener to 60-day hot window; older records load on-demand via ensureHistoricalCashDrops
-                const hotCashDropsQuery = tsHotCashDropsCutoff ? [{ type: 'where', field: 'createdAt', op: '>=', val: tsHotCashDropsCutoff }] : [];
-                const stringDateQuery = [{ type: 'where', field: 'date', op: '>=', val: strTwoYearsAgo }];
+                const hotCashDropsCutoffMs = hotCutoffMs;
 
-                // Phase 3A: On-demand cached historical archive for cashDrops older than 60 days
-                const [historicalCashDrops, setHistoricalCashDrops] = useState([]);
-                const [historicalCashDropsLoaded, setHistoricalCashDropsLoaded] = useState(false);
-                const [isLoadingHistoricalCashDrops, setIsLoadingHistoricalCashDrops] = useState(false);
-                const historicalFetchPromiseRef = useRef(null);
-
+                // cashDrops history is only needed once a screen asks for it
+                const [cashDropsHistoryRequested, setCashDropsHistoryRequested] = useState(false);
                 useEffect(() => {
-                    if (!user) {
-                        setHistoricalCashDrops([]);
-                        setHistoricalCashDropsLoaded(false);
-                        setIsLoadingHistoricalCashDrops(false);
-                        historicalFetchPromiseRef.current = null;
-                    }
+                    if (user) return;
+                    setCashDropsHistoryRequested(false);
                 }, [user]);
 
-                const ensureHistoricalCashDrops = useCallback(async () => {
-                    if (!user || historicalCashDropsLoaded) return;
-                    if (historicalFetchPromiseRef.current) return historicalFetchPromiseRef.current;
+                const ensureHistoricalCashDrops = useCallback(() => setCashDropsHistoryRequested(true), []);
 
-                    setIsLoadingHistoricalCashDrops(true);
-                    const fetchPromise = (async () => {
-                        try {
-                            const { collection, query, where, getDocs } = window.Firebase;
-                            const constraints = [];
-                            if (tsTwoYearsAgo) constraints.push(where('createdAt', '>=', tsTwoYearsAgo));
-                            if (tsHotCashDropsCutoff) constraints.push(where('createdAt', '<', tsHotCashDropsCutoff));
-                            const q = constraints.length > 0
-                                ? query(collection(window.db, 'cashDrops'), ...constraints)
-                                : collection(window.db, 'cashDrops');
-                            const snap = await getDocs(q);
-                            const items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-                            setHistoricalCashDrops(items);
-                            setHistoricalCashDropsLoaded(true);
-                        } catch (err) {
-                            console.error("Error loading historical cashDrops:", err);
-                        } finally {
-                            setIsLoadingHistoricalCashDrops(false);
-                            historicalFetchPromiseRef.current = null;
-                        }
-                    })();
-
-                    historicalFetchPromiseRef.current = fetchPromise;
-                    return fetchPromise;
-                }, [user, historicalCashDropsLoaded, tsTwoYearsAgo, tsHotCashDropsCutoff]);
-
-                const patchHistoricalCashDrop = useCallback((id, updater) => {
-                    if (!id) return;
-                    setHistoricalCashDrops(prev => {
-                        if (!prev.length) return prev;
-                        if (updater === null) {
-                            return prev.filter(item => item.id !== id);
-                        }
-                        let changed = false;
-                        const next = prev.map(item => {
-                            if (item.id !== id) return item;
-                            changed = true;
-                            return typeof updater === 'function' ? updater(item) : { ...item, ...updater };
-                        });
-                        return changed ? next : prev;
-                    });
-                }, []);
-                
                 // Limit social feed to last 50 posts (huge read saving!)
                 const socialFeedQuery = [
                     { type: 'orderBy', field: 'createdAt', dir: 'desc' },
@@ -1246,38 +1734,98 @@
                     { type: 'limit', val: 100 }
                 ];
 
-                // Phase D: Tier 1 (Immediate) vs Tier 2 (Deferred 800ms); removed dead bankStatements & personalCashflowStatements listeners
-                // Phase E: Enable 0ms localStorage boot cache for shops, employees, and 60-day hot cashDrops
-                const collections = {
-                    // Tier 1: Critical startup collections (load immediately + 0ms boot cache on core sets)
-                    shops: useCollection('shops', [], true, true),
-                    employees: useCollection('employees', [], true, true),
-                    cashDrops: useCollection('cashDrops', hotCashDropsQuery, true, true),
-                    purchaseOrders: useCollection('purchaseOrders', financialDateQuery),
-                    maintenanceIssues: useCollection('maintenanceIssues'),
+                const userUid = user?.uid || null;
+                const [archiveRefreshCount, setArchiveRefreshCount] = useState(0);
+                const refreshArchives = useCallback(async () => {
+                    await clearAllArchives();
+                    setArchiveRefreshCount(n => n + 1);
+                }, []);
 
-                    // Tier 2: Secondary collections (deferred 800ms after auth hydration)
-                    vendors: useCollection('vendors', [], tier2Ready),
-                    businessExpenseCategories: useCollection('businessExpenseCategories', [], tier2Ready),
-                    familyExpenseCategories: useCollection('familyExpenseCategories', [], tier2Ready),
-                    internalTransfers: useCollection('internalTransfers', financialDateQuery, tier2Ready),
-                    businessExpenses: useCollection('businessExpenses', financialDateQuery, tier2Ready),
-                    familyExpenses: useCollection('familyExpenses', financialDateQuery, tier2Ready),
-                    saleMarginHistory: useCollection('saleMarginHistory', [], tier2Ready),
-                    shopTargetHistory: useCollection('shopTargetHistory', [], tier2Ready),
-                    socialPosts: useCollection('socialPosts', socialFeedQuery, tier2Ready),
-                    dailySOPs: useCollection('dailySOPs', stringDateQuery, tier2Ready),
-                    familyWallet: useCollection('familyWallet', [], tier2Ready),
-                    deposits: useCollection('weeklyDeposits', [], tier2Ready),
-                    gcaAdjustments: useCollection('gcaAdjustments', [], tier2Ready),
-                    banks: useCollection('banks', [], tier2Ready),
-                    auditLogs: useCollection('auditLogs', auditLogQuery, tier2Ready && isAdminUser), // Admin-only listener
-                    capitalInvestments: useCollection('capitalInvestments', [], tier2Ready),
-                    closedMonths: useCollection('closedMonths', [], tier2Ready),
-                    lossAndRecovery: useCollection('lossAndRecovery', [], tier2Ready),
-                    fixedExpenses: useCollection('fixedExpenses', [], tier2Ready),
-                    crossPromoProducts: useCollection('crossPromoProducts', [], tier2Ready),
+                const sourceStatuses = {};
+                const listen = (key, collectionName, queryConstraints = [], enableBootCache = false, enabled = Boolean(activeKeys[key])) => {
+                    const { data, status } = useCollection(collectionName, queryConstraints, enabled, enableBootCache);
+                    sourceStatuses[key] = status;
+                    return data;
                 };
+
+                // Live window plus, when requested, the device archive
+                const listenWithArchive = (collectionName, enableBootCache = false) => {
+                    const spec = COST.specs[collectionName];
+                    const isActive = Boolean(activeKeys[collectionName]);
+                    const live = listen(collectionName, collectionName, user ? [
+                        { type: 'where', field: spec.field, op: '>=', val: archiveCutoffValue(spec, hotCutoffMs) }
+                    ] : [], enableBootCache);
+
+                    const wantsArchive = collectionName === 'cashDrops'
+                        ? isActive && cashDropsHistoryRequested
+                        : Boolean(activeKeys[archiveKey(collectionName)]);
+                    const archive = useArchive(collectionName, userUid, wantsArchive, historyStartMs, hotCutoffMs, archiveRefreshCount);
+                    if (wantsArchive) sourceStatuses[archiveKey(collectionName)] = archive.status;
+
+                    // Lets the write wrapper tell live documents from archived ones
+                    useEffect(() => {
+                        COST.hotDates[collectionName] = isActive
+                            ? new Map(live.map(item => [item.id, COST.toMs(item[spec.field])]))
+                            : null;
+                    }, [live, isActive]);
+
+                    const merged = useMemo(() => mergeById(archive.items, live), [archive.items, live]);
+                    return { live, archive, merged };
+                };
+
+                const cashDropsData = listenWithArchive('cashDrops', true);
+
+                const collections = {
+                    // Always live: small, and needed to show names on every screen
+                    shops: listen('shops', 'shops', [], true, true),
+                    employees: listen('employees', 'employees', [], true, true),
+
+                    // Live window + archive
+                    cashDrops: cashDropsData.live,
+                    purchaseOrders: listenWithArchive('purchaseOrders').merged,
+                    internalTransfers: listenWithArchive('internalTransfers').merged,
+                    businessExpenses: listenWithArchive('businessExpenses').merged,
+                    familyExpenses: listenWithArchive('familyExpenses').merged,
+                    dailySOPs: listenWithArchive('dailySOPs').merged,
+
+                    // Home screen badges: only the documents that are counted, not the whole collections
+                    homeUnpaidPOs: listen('homeUnpaidPOs', 'purchaseOrders', [{ type: 'where', field: 'status', op: '==', val: 'Unpaid' }]),
+                    homeActiveIssues: listen('homeActiveIssues', 'maintenanceIssues', [{ type: 'where', field: 'status', op: 'not-in', val: ['Completed', 'Resolved'] }]),
+                    homeTodayPosts: listen('homeTodayPosts', 'socialPosts', user ? [
+                        { type: 'where', field: 'createdAt', op: '>=', val: window.Firebase.Timestamp.fromMillis(homePostsStartMs) },
+                        ...socialFeedQuery
+                    ] : []),
+
+                    // Whole collections, only while a screen shows them
+                    maintenanceIssues: listen('maintenanceIssues', 'maintenanceIssues'),
+                    vendors: listen('vendors', 'vendors'),
+                    businessExpenseCategories: listen('businessExpenseCategories', 'businessExpenseCategories'),
+                    familyExpenseCategories: listen('familyExpenseCategories', 'familyExpenseCategories'),
+                    saleMarginHistory: listen('saleMarginHistory', 'saleMarginHistory'),
+                    shopTargetHistory: listen('shopTargetHistory', 'shopTargetHistory'),
+                    socialPosts: listen('socialPosts', 'socialPosts', socialFeedQuery),
+                    familyWallet: listen('familyWallet', 'familyWallet'),
+                    deposits: listen('deposits', 'weeklyDeposits'),
+                    gcaAdjustments: listen('gcaAdjustments', 'gcaAdjustments'),
+                    banks: listen('banks', 'banks'),
+                    auditLogs: listen('auditLogs', 'auditLogs', auditLogQuery, false, Boolean(activeKeys.auditLogs) && isAdminUser), // Admin-only listener
+                    capitalInvestments: listen('capitalInvestments', 'capitalInvestments'),
+                    closedMonths: listen('closedMonths', 'closedMonths'),
+                    lossAndRecovery: listen('lossAndRecovery', 'lossAndRecovery'),
+                    fixedExpenses: listen('fixedExpenses', 'fixedExpenses'),
+                    crossPromoProducts: listen('crossPromoProducts', 'crossPromoProducts'),
+                };
+
+                const historicalCashDrops = cashDropsData.archive.items;
+                const historicalCashDropsLoaded = cashDropsData.archive.status === 'ready';
+                const isLoadingHistoricalCashDrops = cashDropsData.archive.status === 'loading';
+                const patchHistoricalCashDrop = cashDropsData.archive.patch;
+
+                const statusList = Object.values(sourceStatuses);
+                // Something on this screen is still downloading
+                const isSyncing = statusList.some(status => status === 'pending' || status === 'loading');
+                // Everything on this screen is complete and confirmed by the server
+                const isDataComplete = statusList.every(status => status === 'idle' || status === 'synced' || status === 'ready');
 
                 // --- OPTIMIZED: Split lookup maps & per-collection memoization so 1 write doesn't re-map all 17 collections ---
                 const empMap = useMemo(() => {
@@ -1390,6 +1938,10 @@
                     return merged;
                 }, [mappedHotCashDrops, mappedHistoricalCashDrops]);
                 const mappedPurchaseOrders = useMemo(() => mapNames(collections.purchaseOrders, ['orderBy'], ['shop']), [collections.purchaseOrders, mapNames]);
+                const mappedHomeUnpaidPOs = useMemo(() => mapNames(
+                    collections.homeUnpaidPOs.filter(po => po.date?.toMillis && po.date.toMillis() >= historyStartMs), [], ['shop']
+                ), [collections.homeUnpaidPOs, mapNames, historyStartMs]);
+                const mappedHomeActiveIssues = useMemo(() => mapNames(collections.homeActiveIssues, [], ['shop']), [collections.homeActiveIssues, mapNames]);
                 const mappedInternalTransfers = useMemo(() => mapNames(collections.internalTransfers, ['transferredBy', 'confirmedByName'], ['fromShop', 'toShop']), [collections.internalTransfers, mapNames]);
                 const mappedBusinessExpenses = useMemo(() => mapNames(collections.businessExpenses, ['recordedBy'], ['shop']), [collections.businessExpenses, mapNames]);
                 const mappedFamilyExpenses = useMemo(() => mapNames(collections.familyExpenses, ['recordedBy', 'paidBy'], []), [collections.familyExpenses, mapNames]);
@@ -1408,7 +1960,7 @@
                 // -------------------------------------------------------------------------
     
                 const appSettings = useDocument("settings", "app", true, true) || DEFAULT_APP_SETTINGS;
-                const sopSettings = useDocument("settings", "sop", tier2Ready);
+                const sopSettings = useDocument("settings", "sop", Boolean(activeKeys.sopSettings));
     
                 const checkMonthLock = useCallback((dateValue) => {
                     if (!dateValue || !collections.closedMonths) return false;
@@ -1490,6 +2042,14 @@
                     isLoadingHistoricalCashDrops,
                     ensureHistoricalCashDrops,
                     patchHistoricalCashDrop,
+                    homeUnpaidPOs: mappedHomeUnpaidPOs,
+                    homeActiveIssues: mappedHomeActiveIssues,
+                    homeTodayPosts: collections.homeTodayPosts,
+                    isSyncing,
+                    isDataComplete,
+                    refreshArchives,
+                    retainData,
+                    releaseData,
                 }), [
                     collections.shops, collections.employees, collections.vendors,
                     collections.businessExpenseCategories, collections.familyExpenseCategories,
@@ -1500,7 +2060,9 @@
                     mappedGcaAdjustments, mappedSocialPosts, mappedSaleMarginHistory, mappedShopTargetHistory,
                     mappedFixedExpenses, mappedCrossPromoProducts, appSettings, sopSettings, userData,
                     logActivity, checkMonthLock, hotCashDropsCutoffMs, historicalCashDropsLoaded,
-                    isLoadingHistoricalCashDrops, ensureHistoricalCashDrops, patchHistoricalCashDrop
+                    isLoadingHistoricalCashDrops, ensureHistoricalCashDrops, patchHistoricalCashDrop,
+                    mappedHomeUnpaidPOs, mappedHomeActiveIssues, collections.homeTodayPosts,
+                    isSyncing, isDataComplete, refreshArchives, retainData, releaseData
                 ]);
                 return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
             };
@@ -1686,9 +2248,10 @@
             // =================================================================================
             // --- NEW COMPONENT: SOPHistoryModal ---
             const SOPHistoryModal = ({ isOpen, onClose, onSelect }) => {
-                const { sops, shops, userData } = useData();
+                const { sops, shops, userData, hotCashDropsCutoffMs } = useData({ liveOnly: true });
                 const [filterShop, setFilterShop] = useState('');
                 const [filterMonth, setFilterMonth] = useState(new Date().toISOString().slice(0, 7));
+                useArchives(['dailySOPs'], isMonthArchived(filterMonth, hotCashDropsCutoffMs));
     
                 // Filter logic
                 const availableShops = useMemo(() => {
@@ -1779,11 +2342,12 @@
     
             // --- UPDATED COMPONENT: Daily SOP Tab ---
             const DailySOPTab = () => {
-                const { shops, userData, sops, sopSettings } = useData(); // <-- Get sopSettings
+                const { shops, userData, sops, sopSettings, hotCashDropsCutoffMs } = useData({ liveOnly: true }); // <-- Get sopSettings
                 const { showNotification } = useNotification();
                 const { addDoc, collection, doc, updateDoc, deleteDoc, Timestamp, setDoc } = window.Firebase;
                 
                 const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+                useArchives(['dailySOPs'], isMonthArchived(date.slice(0, 7), hotCashDropsCutoffMs));
                 const [shop, setShop] = useState('');
                 const [shift, setShift] = useState('AM');
                 const [tasks, setTasks] = useState({});
@@ -3392,7 +3956,7 @@
             const MobileLaunchpad = ({ onNavigate }) => {
                 const { userData } = useAuth();
                 const { showNotification } = useNotification(); 
-                const { purchaseOrders, shops, socialPosts, issues } = useData(); 
+                const { homeUnpaidPOs: purchaseOrders, shops, homeTodayPosts: socialPosts, homeActiveIssues: issues } = useData(); 
     
                 const unpaidPOCount = useMemo(() => {
                     if (!purchaseOrders || !userData) return 0;
@@ -4138,13 +4702,14 @@
             };
     
             const DailyOperationExpenseTab = () => {
-                const { businessExpenses, shops, userData, checkMonthLock } = useData();
+                const { businessExpenses, shops, userData, checkMonthLock, hotCashDropsCutoffMs } = useData({ liveOnly: true });
                 const { showNotification } = useNotification();
                 const { deleteDoc, doc } = window.Firebase;
     
                 const [isModalOpen, setIsModalOpen] = useState(false);
                 const [searchTerm, setSearchTerm] = useState('');
                 const [filterMonth, setFilterMonth] = useState(new Date().toISOString().slice(0, 7)); // Default to current month YYYY-MM
+                useArchives(['businessExpenses'], isMonthArchived(filterMonth, hotCashDropsCutoffMs));
                 const [filterShop, setFilterShop] = useState('');
     
                 // Get available shops for dropdown based on permissions
@@ -4617,7 +5182,7 @@
             // --- UPDATED: DepositVerificationTab ---
             const DepositVerificationTab = () => {
                 // --- UPDATED: Destructure 'purchaseOrders' and 'appSettings' ---
-                const { cashDrops, deposits, shops, userData, businessExpenses, banks, purchaseOrders, appSettings, checkMonthLock, staffList, hotCashDropsCutoffMs, ensureHistoricalCashDrops, isLoadingHistoricalCashDrops } = useData(); 
+                const { cashDrops, deposits, shops, userData, businessExpenses, banks, purchaseOrders, appSettings, checkMonthLock, staffList, hotCashDropsCutoffMs, ensureHistoricalCashDrops, isLoadingHistoricalCashDrops } = useData({ liveOnly: true }); 
                 // ---------------------------------------------
                 
                 const { showNotification } = useNotification();
@@ -4752,7 +5317,9 @@
                     return { start, end };
                 }, [filters.month, filters.week]);
 
-                // Phase 3B: Load historical cashDrops archive only if selected deposit period is older than 60 days
+                useArchives(['purchaseOrders', 'businessExpenses'], Boolean(dateRange.start) && dateRange.start.getTime() < hotCashDropsCutoffMs);
+
+                // Phase 3B: Load historical cashDrops archive only if the selected deposit period is before the live window
                 useEffect(() => {
                     if (dateRange.start && dateRange.start.getTime() < hotCashDropsCutoffMs) {
                         ensureHistoricalCashDrops();
@@ -9177,11 +9744,11 @@
                             />
                         </div>
                         <div className="mt-4">
-                            <div className={activeTab === 'pos' ? '' : 'hidden'}><PurchaseOrdersTab /></div>
-                            <div className={activeTab === 'internal_transfer' ? '' : 'hidden'}><InternalTransferTab /></div>
-                            <div className={activeTab === 'loss_breakage' ? '' : 'hidden'}><LossAndBreakageTab /></div>
-                            <div className={activeTab === 'vendor_tracking' ? '' : 'hidden'}><VendorTrackingTab /></div>
-                            <div className={activeTab === 'vendors' ? '' : 'hidden'}><ManageVendorsSection /></div>
+                            <KeepAliveTab active={activeTab === 'pos'}><PurchaseOrdersTab /></KeepAliveTab>
+                            <KeepAliveTab active={activeTab === 'internal_transfer'}><InternalTransferTab /></KeepAliveTab>
+                            <KeepAliveTab active={activeTab === 'loss_breakage'}><LossAndBreakageTab /></KeepAliveTab>
+                            <KeepAliveTab active={activeTab === 'vendor_tracking'}><VendorTrackingTab /></KeepAliveTab>
+                            <KeepAliveTab active={activeTab === 'vendors'}><ManageVendorsSection /></KeepAliveTab>
                             
                             {activeTab === 'iit_payment' && (
                                 <div className="space-y-4">
@@ -11700,7 +12267,7 @@
             };
     
             const OperatingExpenseTab = () => {
-                const { userData, businessExpenses, familyExpenses, shops, businessCategories, familyCategories, checkMonthLock, fixedExpenses, appSettings, closedMonths } = useData();
+                const { userData, businessExpenses, familyExpenses, shops, businessCategories, familyCategories, checkMonthLock, fixedExpenses, appSettings, closedMonths, hotCashDropsCutoffMs } = useData({ liveOnly: true });
                 // ... (keep existing state and logic)
                 const { showNotification } = useNotification();
                 const { doc, deleteDoc } = window.Firebase;
@@ -11720,6 +12287,9 @@
                     startDate: '',
                     endDate: '',
                 });
+                useArchives(['businessExpenses', 'familyExpenses'],
+                    !['this_month', 'last_month', 'custom'].includes(filters.dateRangeType) ||
+                    (filters.dateRangeType === 'custom' && isMonthArchived(filters.startDate.slice(0, 7), hotCashDropsCutoffMs)));
                 const isMounted = useRef(true);
     
                 useEffect(() => {
@@ -12545,12 +13115,8 @@
                             <TabButton tabName="opex" label="Operating Expenses" icon="CreditCard" isActive={activeTab === 'opex'} onClick={setActiveTab} />
                             <TabButton tabName="capex" label="Startup & Capital Investments" icon="Banknote" isActive={activeTab === 'capex'} onClick={setActiveTab} />
                         </div>
-                        <div className={activeTab === 'opex' ? '' : 'hidden'}>
-                            <OperatingExpenseTab />
-                        </div>
-                        <div className={activeTab === 'capex' ? '' : 'hidden'}>
-                            <CapitalInvestmentTab />
-                        </div>
+                        <KeepAliveTab active={activeTab === 'opex'}><OperatingExpenseTab /></KeepAliveTab>
+                        <KeepAliveTab active={activeTab === 'capex'}><CapitalInvestmentTab /></KeepAliveTab>
                     </div>
                 );
             };
@@ -12584,14 +13150,14 @@
                             {/* --------------------------------------- */}
                         </div>
                         <div className="mt-6">
-                            <div className={activeTab === 'shops' ? '' : 'hidden'}><ManageShopsSection /></div>
-                            <div className={activeTab === 'employees' ? '' : 'hidden'}><ManageEmployeesSection /></div>
-                            <div className={activeTab === 'banks' ? '' : 'hidden'}><ManageBanksSection /></div>
-                            <div className={activeTab === 'expenses' ? '' : 'hidden'}><ManageExpenseCategoriesSection /></div>
+                            <KeepAliveTab active={activeTab === 'shops'}><ManageShopsSection /></KeepAliveTab>
+                            <KeepAliveTab active={activeTab === 'employees'}><ManageEmployeesSection /></KeepAliveTab>
+                            <KeepAliveTab active={activeTab === 'banks'}><ManageBanksSection /></KeepAliveTab>
+                            <KeepAliveTab active={activeTab === 'expenses'}><ManageExpenseCategoriesSection /></KeepAliveTab>
                             
                             {/* --- NEW: Render Audit Log Section --- */}
                             {userData?.role === 'Admin' && (
-                                <div className={activeTab === 'audit' ? '' : 'hidden'}><ManageAuditLogSection /></div>
+                                <KeepAliveTab active={activeTab === 'audit'}><ManageAuditLogSection /></KeepAliveTab>
                             )}
                             {/* ------------------------------------- */}
                         </div>
@@ -15350,13 +15916,15 @@
             // --- UPDATED: Ops Calendar Modal ---
             // ==========================================
             const OpsCalendarModal = ({ onClose }) => {
-                const { purchaseOrders, issues, sops, reports: cashDrops, shops, userData, hotCashDropsCutoffMs, ensureHistoricalCashDrops } = useData();
+                const { purchaseOrders, issues, sops, reports: cashDrops, shops, userData, hotCashDropsCutoffMs, ensureHistoricalCashDrops } = useData({ liveOnly: true });
                 
                 const [currentDate, setCurrentDate] = useState(new Date());
                 const [selectedShop, setSelectedShop] = useState('all');
                 const [selectedDayEvents, setSelectedDayEvents] = useState(null);
 
-                // Phase 3C: Load historical cashDrops archive only if viewed calendar month goes older than 60 days
+                useArchives(['purchaseOrders', 'dailySOPs'], Date.UTC(currentDate.getFullYear(), currentDate.getMonth(), 1) - KH_OFFSET_MS < hotCashDropsCutoffMs);
+
+                // Phase 3C: Load historical cashDrops archive only if the viewed calendar month is before the live window
                 useEffect(() => {
                     const monthStartMs = Date.UTC(currentDate.getFullYear(), currentDate.getMonth(), 1) - KH_OFFSET_MS;
                     if (monthStartMs < hotCashDropsCutoffMs) {
@@ -16012,9 +16580,9 @@
                 const data = useMonthlyData({ ...filters, dateRangeType: 'by_month' });
                 
                 // --- NEW: Hooks for Month-End Close ---
-                const { closedMonths, userData, logActivity, lossAndRecovery, gcaHistory, fixedExpenses, appSettings, shops, ensureHistoricalCashDrops } = useData();
+                const { closedMonths, userData, logActivity, lossAndRecovery, gcaHistory, fixedExpenses, appSettings, shops, ensureHistoricalCashDrops, isDataComplete } = useData();
                 const { showNotification } = useNotification();
-                const { addDoc, deleteDoc, doc, collection, Timestamp, query, where, getDocs } = window.Firebase;
+                const { deleteDoc, doc, collection, Timestamp, query, where, getDocs } = window.Firebase;
 
                 // Phase 3C: Ensure full cashDrops history is loaded for lifetime GCA & CashFlow accuracy
                 useEffect(() => {
@@ -16292,10 +16860,15 @@
     
                 // --- NEW: Handlers for Month-End Close ---
                 const executeCloseMonth = async () => {
+                    // The snapshot is permanent, so never take it from data that is still downloading
+                    if (!isDataComplete) {
+                        showNotification("Data is still loading. Please wait a moment and try again.", "error");
+                        return;
+                    }
                     setIsMutatingMonth(true);
                     try {
                         const sanitizeData = (obj) => JSON.parse(JSON.stringify(obj)); // Clean data for Firestore
-                        await addDoc(collection(window.db, "closedMonths"), {
+                        const closedMonthRecord = {
                             month: filters.month,
                             shopCalculations: sanitizeData(shopCalculations),
                             shopTotals: sanitizeData(cashflowTotals),
@@ -16304,7 +16877,7 @@
                             closedAt: Timestamp.now(),
                             closedBy: userData.uid,
                             closedByName: userData.name
-                        });
+                        };
 
                         // 2. Freeze the virtual fixed expenses
                         const [y, m] = filters.month.split('-');
@@ -16312,13 +16885,21 @@
                         const monthEnd = new Date(y, m, 0, 23, 59, 59, 999);
                         const virtualToSave = generateVirtualFixed(fixedExpenses, monthStart, monthEnd, appSettings.exchangeRate || 4100, []); 
                         
-                        for (const v of virtualToSave) {
-                            const collectionName = v.type === 'Business' ? 'businessExpenses' : 'familyExpenses';
-                            const { id, isVirtualFixed, fixedExpenseId, ...dataToSave } = v; 
-                            dataToSave.isLockedFixed = true; 
-                            dataToSave.lockedMonth = filters.month;
-                            await addDoc(collection(window.db, collectionName), dataToSave);
-                        }
+                        const frozenExpenses = virtualToSave.map(v => {
+                            const { id, isVirtualFixed, fixedExpenseId, ...fields } = v;
+                            // Firestore rejects undefined values (a Business expense has no paidBy, a Family one has no shop)
+                            const data = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+                            data.isLockedFixed = true;
+                            data.lockedMonth = filters.month;
+                            return { collection: v.type === 'Business' ? 'businessExpenses' : 'familyExpenses', data };
+                        });
+
+                        // Saved together, so a month can never be locked without its fixed expenses
+                        await window.Firebase.createTogether([
+                            // The month is the document id, so security rules can look up whether a month is closed
+                            { collection: 'closedMonths', id: filters.month, data: closedMonthRecord },
+                            ...frozenExpenses
+                        ]);
 
                         logActivity('CREATE', 'CashFlow Report', filters.month, `Locked financial data and froze fixed expenses for ${filters.month}`);
                         showNotification("Month closed and fixed expenses frozen!", "success");
@@ -17461,6 +18042,7 @@
 
             const BootDiagnosticsModal = ({ onClose }) => {
                 const { showNotification } = useNotification();
+                const { refreshArchives } = useContext(DataContext);
                 const [manifestCheck, setManifestCheck] = useState({
                     state: 'checking',
                     httpStatus: null,
@@ -18033,6 +18615,7 @@
                                 <Button variant="secondary" onClick={handleResetSwAndCaches} disabled={isResettingSw} icon={isResettingSw ? 'LoaderCircle' : 'RefreshCcw'}>
                                     {isResettingSw ? 'Resetting...' : 'Reset SW & Caches'}
                                 </Button>
+                                <Button variant="secondary" onClick={() => { refreshArchives(); showNotification('Reloading older records from the server.', 'info'); }} icon="RefreshCcw" title="Downloads records older than last month again">Reload Old Records</Button>
                                 <Button variant="secondary" onClick={handleCopyReport} icon="Copy">Copy Report</Button>
                                 <Button onClick={onClose}>Close</Button>
                             </div>
@@ -18222,6 +18805,18 @@
                 );
             };
 
+            const SyncIndicator = () => {
+                const { isSyncing } = useContext(DataContext);
+                if (!isSyncing || !navigator.onLine) return null;
+                return (
+                    <div className="fixed top-20 inset-x-0 z-40 flex justify-center pointer-events-none" role="status">
+                        <div className="flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-800/95 border border-slate-600 shadow-lg text-xs font-semibold text-slate-200">
+                            <Icon name="LoaderCircle" size={14} /> Loading data...
+                        </div>
+                    </div>
+                );
+            };
+
             const AppLayout = () => {
                 const { userData } = useAuth();
                 const { showNotification } = useNotification();
@@ -18330,6 +18925,7 @@
                                 </div>
                             </main>
                         </div>
+                        <SyncIndicator />
                         {showDiagnostics && <BootDiagnosticsModal onClose={() => setShowDiagnostics(false)} />}
                     </div>
                 );
