@@ -1,9 +1,15 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta name="solaris-build" content="Customer Display - Phase 9 - 26 Dec 2026">
+    <meta name="solaris-build" content="Customer Display - Phase 21 - 28 Dec 2026">
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <!-- Zoom with two fingers is allowed. On iPhone and iPad this limit only stops the jump into a field, not the zoom -->
+    <script>
+        if (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent))) {
+            document.querySelector('meta[name="viewport"]').content += ', maximum-scale=1';
+        }
+    </script>
     <meta name="referrer" content="no-referrer">
     <title>Customer Display — Live Cart &amp; ABA KHQR</title>
 
@@ -264,6 +270,9 @@
             firebase.initializeApp(firebaseConfig);
         }
         const auth = firebase.auth();
+        // Email and guest sign-in need no Google popup. Without this, Firebase first waits for apis.google.com on every start
+        const popupSignIn = auth._delegate?._popupRedirectResolver;
+        if (popupSignIn) Object.defineProperty(popupSignIn, '_shouldInitProactively', { value: false, configurable: true });
         const db = firebase.firestore();
 
         try {
@@ -916,7 +925,7 @@
         const ModalHeader = ({ title, onClose }) => (
             <div className="px-5 py-4 border-b border-slate-800 flex justify-between items-center bg-slate-950/50">
                 <h3 className="text-lg font-bold text-white">{title}</h3>
-                <button type="button" onClick={onClose} className="text-slate-400 hover:text-white transition w-8 h-8 rounded-full bg-slate-800 flex items-center justify-center">
+                <button type="button" onClick={onClose} aria-label="Close" className="text-slate-400 hover:text-white transition w-8 h-8 rounded-full bg-slate-800 flex items-center justify-center">
                     <i className="fas fa-times"></i>
                 </button>
             </div>
@@ -1150,10 +1159,7 @@
                 const updateClock = () => setClockStr(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
                 updateClock();
                 const t = setInterval(updateClock, 1000);
-                const onOnline = () => {
-                    setIsOnline(true);
-                    if (typeof db.enableNetwork === 'function') db.enableNetwork().catch(() => {});
-                };
+                const onOnline = () => setIsOnline(true);
                 const onOffline = () => setIsOnline(false);
                 const onFs = () => setIsFullscreen(!!(document.fullscreenElement || document.webkitFullscreenElement));
                 window.addEventListener('online', onOnline);
@@ -1417,7 +1423,6 @@
                 // Wake Firestore socket immediately when tablet screen wakes or tab regains focus
                 const onVisible = () => {
                     if (document.visibilityState === 'visible' && navigator.onLine) {
-                        if (typeof db.enableNetwork === 'function') db.enableNetwork().catch(() => {});
                         docRef.get({ source: 'server' }).then(s => {
                             if (s.exists) acceptIncomingSession(s.data() || {}, 'Cloud Live', false);
                         }).catch(() => {});
@@ -1692,7 +1697,7 @@
                                     <div className="min-w-0">
                                         <span className="text-slate-400 font-semibold block">Hardware Device ID:</span>
                                         {urlDeviceId && (
-                                            <span className="text-[10px] text-sky-400 font-bold">
+                                            <span className="text-[11px] text-sky-400 font-bold">
                                                 <i className="fas fa-link mr-1"></i>Assigned via Admin Link
                                             </span>
                                         )}
@@ -1710,13 +1715,13 @@
                                             </span>
                                             <div>
                                                 <div className="text-xs font-black text-white">Payment Voice Announcement</div>
-                                                <div className="text-[10px] text-slate-400">Announces received bill amount automatically</div>
+                                                <div className="text-[11px] text-slate-400">Announces received bill amount automatically</div>
                                             </div>
                                         </div>
                                         <button
                                             type="button"
                                             onClick={() => handleToggleVoiceEnabled()}
-                                            className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase border transition ${
+                                            className={`px-2.5 py-1 rounded-lg text-[11px] font-black uppercase border transition ${
                                                 voiceEnabled
                                                     ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
                                                     : 'bg-slate-800 text-slate-400 border-slate-700'
@@ -1785,7 +1790,7 @@
                                             Select Branch ({shops.length})
                                         </label>
                                         {authUser && !authUser.isAnonymous && (
-                                            <span className="text-[10px] text-emerald-400 font-semibold truncate max-w-[170px]">
+                                            <span className="text-[11px] text-emerald-400 font-semibold truncate max-w-[170px]">
                                                 <i className="fas fa-check-circle mr-1"></i>{authUser.email}
                                             </span>
                                         )}
@@ -1861,14 +1866,14 @@
                                     <div className="flex items-center gap-2">
                                         <h1 className="text-sm sm:text-base font-black text-white truncate">{resolvedShopName}</h1>
                                         <span className={`w-2 h-2 rounded-full shrink-0 ${isOnline ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`}></span>
-                                        <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[10px] font-mono font-bold text-emerald-300">
+                                        <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[11px] font-mono font-bold text-emerald-300">
                                             <i className={`fas ${syncChannelBadge.includes('0ms') ? 'fa-bolt text-amber-400' : 'fa-cloud text-sky-400'}`}></i>
                                             {syncChannelBadge}{syncChannelBadge !== 'Standby' ? ` (${lastLatencyMs}ms)` : ''}
                                         </span>
                                         <button
                                             type="button"
                                             onClick={() => window.SolarisKeepAwakeManager?.engage()}
-                                            className={`hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold transition ${
+                                            className={`hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold transition ${
                                                 keepAwakeState.isActive
                                                     ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
                                                     : 'bg-amber-500/20 text-amber-300 border-amber-500/40 animate-pulse cursor-pointer'
@@ -1878,7 +1883,7 @@
                                             <span>{keepAwakeState.isActive ? 'Always Awake' : 'Tap: Keep Awake'}</span>
                                         </button>
                                     </div>
-                                    <div className="text-[10px] sm:text-xs text-slate-400 font-mono truncate">
+                                    <div className="text-[11px] sm:text-xs text-slate-400 font-mono truncate">
                                         {deviceId} • Rate: $1 = ៛{resolvedExchangeRate.toLocaleString()}
                                     </div>
                                 </div>
@@ -2131,7 +2136,7 @@
                                             )}
 
                                             <div>
-                                                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Tap to Switch QR Currency (KHR / USD)</label>
+                                                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Tap to Switch QR Currency (KHR / USD)</label>
                                                 <div className="grid grid-cols-2 gap-2 bg-slate-950 p-1.5 rounded-2xl border border-slate-800">
                                                     <button type="button" onClick={() => setDisplayCurrency('KHR')} className={`py-2.5 rounded-xl text-xs font-black transition ${displayCurrency === 'KHR' ? 'bg-[#004459] text-white shadow-lg border border-sky-400/30' : 'text-slate-400 hover:text-white'}`}>
                                                         🇰🇭 KHR (៛)
@@ -2257,9 +2262,9 @@
                                                 <div className="text-[15px] font-extrabold text-stone-800 tracking-wide uppercase leading-snug">
                                                     {String(accountName).toUpperCase()}
                                                 </div>
-                                                <div className="text-[10.5px] font-bold text-stone-500 mt-0.5 tracking-wider">MID: {displayMid}</div>
+                                                <div className="text-[11px] font-bold text-stone-500 mt-0.5 tracking-wider">MID: {displayMid}</div>
                                                 {(khrAccount || usdAccount) && (
-                                                    <div className="text-[10px] font-mono font-bold text-stone-400 mt-0.5">
+                                                    <div className="text-[11px] font-mono font-bold text-stone-400 mt-0.5">
                                                         {displayCurrency === 'USD' ? `USD: ${usdAccount || 'N/A'}` : `KHR: ${khrAccount || 'N/A'}`}
                                                     </div>
                                                 )}
@@ -2306,7 +2311,7 @@
                                                 </div>
                                                 <button
                                                     type="button"
-                                                    onClick={() => setShowEnlargedQrModal(false)}
+                                                    onClick={() => setShowEnlargedQrModal(false)} aria-label="Close"
                                                     className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center transition active:scale-95"
                                                 >
                                                     <i className="fas fa-times text-sm"></i>
@@ -2425,7 +2430,7 @@
                                 <div className="min-h-full flex flex-col items-center justify-center p-6 text-center relative z-10">
                                     <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-[2rem] bg-gradient-to-br from-blue-600 via-indigo-700 to-slate-900 border-2 border-blue-400/40 shadow-2xl flex flex-col items-center justify-center mb-6">
                                         <i className="fas fa-store text-3xl sm:text-4xl text-white mb-1"></i>
-                                        <span className="text-[9px] font-black uppercase tracking-widest text-emerald-300">WELCOME</span>
+                                        <span className="text-[11px] font-black uppercase tracking-widest text-emerald-300">WELCOME</span>
                                     </div>
 
                                     <h2 className="text-3xl sm:text-5xl font-black text-white tracking-tight mb-2">{resolvedShopName}</h2>
