@@ -16,6 +16,7 @@
     <link rel="icon" type="image/png" href="https://i.imgur.com/pXIH89h.jpeg">
 
     <!-- Same fonts and icons as the HR app. They load in the background, so the page shows at once. -->
+    <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Battambang:wght@400;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
@@ -57,7 +58,6 @@
         main { position: absolute; inset: 0; }
         .view { position: absolute; inset: 0; }
         .page { overflow-y: auto; padding: calc(var(--top) + .75rem) .75rem calc(var(--bottom) + 7rem); }
-        body.auto main { bottom: max(1.375rem, var(--bottom)); }
 
         .glass, .panel, .btn { background-clip: padding-box; }
         .glass { background: linear-gradient(180deg, #ffffff24, #ffffff0f); -webkit-backdrop-filter: blur(20px) saturate(165%); backdrop-filter: blur(20px) saturate(165%); border: 1px solid #ffffff4d; box-shadow: 0 14px 36px #00000057, inset 0 1px 1px #ffffff5c, inset 0 -1px 1px #ffffff1f; }
@@ -66,10 +66,12 @@
         body.auto .glass { background: linear-gradient(180deg, #101d3eeb, #0a1430eb); }
 
         #scrim { position: absolute; inset: 0; z-index: 20; background: #02061359; }
-        #strip { position: absolute; z-index: 10; display: none; align-items: center; justify-content: center; background: var(--bar); left: 0; right: 0; bottom: 0; height: max(1.375rem, var(--bottom)); }
-        #strip span { width: 5rem; height: .3rem; border-radius: 1rem; background: #a9b8dc; transition: background .2s, transform .2s; }
-        #strip:hover span { background: #fff; transform: scale(1.1); }
-        body.auto #strip { display: flex; }
+        /* The menu tab: small, on the edge, never at the bottom where apps have their own buttons. It can be dragged. */
+        #strip { position: absolute; z-index: 10; display: none; top: var(--tab, 38%); right: 0; width: 1.375rem; height: 3.5rem; align-items: center; justify-content: center; color: #fff; font-size: .75rem; background: #101d3ed9; border: 1px solid #ffffff59; border-right: 0; border-radius: .75rem 0 0 .75rem; box-shadow: 0 2px 10px #00000066; opacity: .8; touch-action: none; transition: opacity .2s; }
+        #strip::before { content: ""; position: absolute; inset: -.5rem 0 -.5rem -.5rem; }
+        body.tab-left #strip { right: auto; left: 0; border-right: 1px solid #ffffff59; border-left: 0; border-radius: 0 .75rem .75rem 0; } body.tab-left #strip::before { inset: -.5rem -.5rem -.5rem 0; } body.tab-left #strip i { transform: rotate(180deg); }
+        #strip:hover, #strip.drag { opacity: 1; }
+        body.auto.away #strip { display: flex; }
 
         /* Phone bar */
         #dock { position: absolute; z-index: 30; left: .5rem; right: .5rem; bottom: calc(var(--bottom) * .6 + .5rem); height: 4rem; max-width: 34rem; margin: 0 auto; transition: transform .36s var(--ease), visibility .36s; }
@@ -195,10 +197,8 @@
         @media (min-width: 768px) {
             #dock { display: none; } #side { display: flex; }
             main { left: calc(var(--side) + .75rem + var(--orb, 0rem)); } #full { display: none; }
-            body.auto main { left: var(--strip); bottom: 0; }
+            body.auto main { left: 0; }
             body.away #side { transform: translateX(calc(-100% - 3rem)); visibility: hidden; }
-            #strip { right: auto; top: 0; width: var(--strip); height: auto; border-right: 1px solid var(--line); }
-            #strip span { width: .25rem; height: 5rem; }
             #openSettings, #home .top > img { display: none; }
             .page { padding: calc(var(--top) + 1.5rem) 1.75rem 1.5rem; }
         }
@@ -277,17 +277,28 @@
         .choices label { position: relative; margin: 0; text-align: center; } .choices input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
         .choices span { display: block; border-radius: .75rem; border: 1px solid var(--line-2); background: var(--field); padding: .35rem .35rem .45rem; color: var(--muted); font-weight: 500; } .choices svg, .choices em { display: block; width: 100%; height: auto; border-radius: .5rem; margin-bottom: .35rem; } .choices em { height: 3rem; background: var(--scene); }
         .choices input:checked + span { border-color: var(--violet); box-shadow: 0 0 0 1px var(--violet); background: #2c1a5c; color: #fff; }
+        .seeit { display: flex; gap: .75rem; align-items: flex-end; justify-content: center; padding: .875rem .75rem 0; }
+        .seeit figure { margin: 0; text-align: center; font-size: .75rem; min-width: 0; } .seeit figcaption { margin-top: .35rem; } .screen { position: relative; overflow: hidden; border: 3px solid #33426a; border-radius: .75rem; background: var(--bg); } .screen iframe { position: absolute; left: 0; top: 0; border: 0; transform-origin: 0 0; pointer-events: none; }
+        #seeWide { flex: 1 1 0; max-width: 30rem; } #seeWide .screen { aspect-ratio: 1280 / 760; } #seePhone { flex: 0 0 auto; width: clamp(5.6rem, 24vw, 8.6rem); } #seePhone .screen { aspect-ratio: 390 / 800; border-radius: 1rem; }
+        body.trial #strip, body.trial #fullTip { display: none !important; }
         .savebar { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; padding: .75rem; border-top: 1px solid var(--line); } .savebar p { flex: 1 1 12rem; }
         @media (min-width: 640px) { .looks { padding: 1rem 1rem 0; } .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1.5rem; } .savebar { padding: 1rem; } }
 
-        body.auto:not(.away) #strip span { opacity: 0; }
         @media (max-width: 639.98px) { #home .top { gap: .5rem; } #home .top h1 { font-size: 1rem; white-space: nowrap; } }
 
-        /* Phone: an open app gets the whole screen. Only a small line floats at the bottom. */
+        /* Mouse: the whole left edge opens the menu */
+        @media (min-width: 768px) and (pointer: fine) {
+            #strip, body.tab-left #strip { top: 0; bottom: 0; left: 0; right: auto; width: .5rem; height: auto; background: none; border: 0; border-radius: 0; box-shadow: none; opacity: 1; } #strip::before { display: none; }
+            #strip i { display: none; } #strip::after { content: ""; width: .25rem; height: 4.5rem; border-radius: 1rem; background: #ffffffb3; box-shadow: 0 0 0 1px #00000059; }
+        }
+
+        /* Phone Home: the app buttons use the free height, so nothing is left empty above the bar */
         @media (max-width: 767.98px) {
-            body.auto main { bottom: calc(var(--bottom) * .6); }
-            #strip { left: 50%; right: auto; width: 7rem; margin-left: -3.5rem; height: max(1.375rem, var(--bottom)); background: none; align-items: flex-end; padding-bottom: .45rem; }
-            #strip span { background: #ffffffc7; box-shadow: 0 0 0 1px #0000006b, 0 1px 6px #00000080; }
+            #home { display: flex; flex-direction: column; } .page { padding-bottom: calc(var(--bottom) * .6 + 5.6rem); }
+            #home .home { flex: 1 0 auto; grid-template-rows: auto 1fr; } #home #tiles { grid-auto-rows: minmax(min-content, 1fr); }
+            #home .tile { display: flex; flex-direction: column; } #home .tile .face { aspect-ratio: auto; flex: 1 1 0; max-height: 11.5rem; }
+            #home .hello { padding: .875rem 1rem; } @media (max-height: 760px) { #home .hello > img { display: none; } #home .hello h2 { margin-top: 0; } } #home .hello h2 { font-size: 1.125rem; } #home .hello .km { font-size: .8125rem; line-height: 1.75; } #home .tile .face::before { content: ""; padding-top: 100%; }
+            #home .tile .badge { width: 3.6rem; height: 3.6rem; } #home .tile .badge.pic { width: 4.2rem; height: 4.2rem; }
         }
         @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
     </style>
@@ -344,6 +355,11 @@
                 </div>
                 <form class="panel" id="lookForm" style="margin-top:.75rem">
                     <div class="head"><h2>Navigation look</h2></div>
+                    <div class="seeit" inert aria-hidden="true">
+                        <figure id="seeWide"><div class="screen"></div><figcaption>Computer</figcaption></figure>
+                        <figure id="seePhone"><div class="screen"></div><figcaption>Phone</figcaption></figure>
+                    </div>
+                    <div class="savebar" style="border:0;padding-bottom:0"><p id="lookState" role="status">Press a look. It is saved for everyone at once.</p><button type="button" class="btn main" id="lookAgain" hidden>Try again</button></div>
                     <div class="looks">
                         <div class="pair">
                             <fieldset class="field"><legend class="label">Computer and tablet</legend><div class="choices" id="pickSide"></div></fieldset>
@@ -355,14 +371,13 @@
                             <p class="hint">On: the first tap hides the browser bars, on phones that allow it.</p>
                         </fieldset>
                     </div>
-                    <div class="savebar" id="lookSave" hidden><p>You see this look now. Save it to show it to everyone.</p><button type="button" class="btn" id="lookUndo">Undo</button><button class="btn main" id="lookButton">Save look</button></div>
                 </form>
             </div>
         </section>
     </main>
 
     <div id="scrim" hidden></div>
-    <button id="strip" aria-label="Show menu"><span></span></button>
+    <button id="strip" aria-label="Show menu"><i class="fas fa-chevron-left"></i></button>
 
     <!-- Tablet and computer -->
     <nav id="side" aria-label="Applications">
@@ -563,7 +578,7 @@
 
     // ---------- Auto hide ----------
     const wide = matchMedia('(min-width: 768px)');
-    const remember = (k, v) => { try { if (v === undefined) return localStorage.getItem(`appcenter:${k}`); localStorage.setItem(`appcenter:${k}`, v); } catch { /* storage is off */ } return null; };
+    const remember = (k, v) => { if (new URLSearchParams(location.search).has('trial')) return null; try { if (v === undefined) return localStorage.getItem(`appcenter:${k}`); localStorage.setItem(`appcenter:${k}`, v); } catch { /* storage is off */ } return null; };
     const menu = (() => {
         const body = document.body, side = $('side');
         let app = false, open = true, away = false, hover = false, timer = 0, shownAt = 0, touch = false, autoHide = remember('autohide') !== '0', mini = remember('mini');
@@ -601,7 +616,15 @@
         }, { passive: true }); });
         [wide, matchMedia('(min-width: 1100px)')].forEach(q => q.addEventListener('change', () => { open = true; paint(); setMark(); later(1500); }));
         // A page was opened: show the menu for a moment, then give the space to the app
-        const moved = (view, isApp) => { const same = view === current; app = isApp; away = false; if (!same) { open = true; show($('scrim'), false); } paint(); setMark(); dock.select(view); rail.select(view); if (!same) later(1500); };
+        const moved = (view, isApp) => { const same = view === current; app = isApp; away = false; if (!same) { open = true; show($('scrim'), false); } paint(); setMark(); dock.select(view); rail.select(view); if (!same) later(wide.matches ? 1200 : 250); };
+        // The tab can be dragged along both edges; every phone remembers its place
+        const tab = $('strip'); let hold = null, dragged = false;
+        const place = p => { body.classList.toggle('tab-left', p ? p.left : wide.matches); tab.style.setProperty('--tab', `${p ? Math.min(86, Math.max(8, p.y)) : 38}%`); };
+        let spot = null; try { spot = JSON.parse(remember('tab')); } catch { /* never moved */ } place(spot);
+        tab.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse' && wide.matches) return; hold = { x: e.clientX, y: e.clientY }; dragged = false; tab.setPointerCapture(e.pointerId); });
+        tab.addEventListener('pointermove', e => { if (!hold || (!dragged && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) < 8)) return; dragged = true; tab.classList.add('drag'); spot = { left: e.clientX < innerWidth / 2, y: (e.clientY - tab.offsetHeight / 2) / innerHeight * 100 }; place(spot); });
+        ['pointerup', 'pointercancel'].forEach(n => tab.addEventListener(n, () => { if (n === 'pointerup' && hold && !dragged) reveal(); hold = null; tab.classList.remove('drag'); if (dragged) remember('tab', JSON.stringify(spot)); }));
+        tab.addEventListener('click', e => { if (dragged) { e.stopImmediatePropagation(); dragged = false; } }, true);
         return { moved, setMark };
     })();
 
@@ -622,7 +645,7 @@
     // A website may only hide the browser bars after a tap, so the first tap anywhere does it, on Home and inside our own apps.
     // Opened from its icon (index-manifest.json), the App Center is full screen from the start.
     const root = document.documentElement, ua = navigator.userAgent, iPhone = /iPhone|iPod/.test(ua);
-    const phone = () => matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 768;
+    const phone = () => !document.body.classList.contains('trial') && matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 768;
     const canFull = !iPhone && !!(root.requestFullscreen || root.webkitRequestFullscreen) && (document.fullscreenEnabled ?? document.webkitFullscreenEnabled);
     const nowFull = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
     const fromIcon = () => navigator.standalone === true || ['standalone', 'fullscreen'].some(m => matchMedia(`(display-mode: ${m})`).matches);
@@ -703,7 +726,7 @@
         frames.forEach((f, id) => show(f.box, id === view));
         document.querySelectorAll('nav [data-view]').forEach(t => { if (t.dataset.view === view) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current'); });
         menu.moved(view, !!app);
-        if (view !== 'settings' && current === 'settings') setTimeout(() => useLook(savedLook)); // a look that was only tried
+        if (view !== 'settings' && current === 'settings') saveLook().then(() => { if (current !== 'settings' && !lookBusy) useLook(savedLook); }); // a choice that could not be saved is dropped
         if (view === 'settings' && current !== 'settings') enterSettings();
         current = view;
     }
@@ -739,7 +762,7 @@
     const letIn = async user => {
         const problem = await adminOnly(user);
         if (problem) { await auth.m.signOut(auth.it); loginError(problem); settingsView('login'); return; }
-        admin = user; lastUse = Date.now(); loginError(''); say(''); $('account').textContent = user.email; drawRows(); drawLook(); settingsView('manage');
+        admin = user; lastUse = Date.now(); loginError(''); say(''); $('account').textContent = user.email; drawRows(); settingsView('manage'); drawLook(); lookState('Press a look. It is saved for everyone at once.');
         refresh().catch(e => say(offline(e) ? 'No internet. This may not be the newest list.' : e.code === 'permission-denied' ? NO_RULES : 'The newest list could not be loaded.', true));
     };
     async function enterSettings() {
@@ -837,18 +860,36 @@
     }));
     // the small background pictures use the same colours as the real ones
     for (const e of lookForm.querySelectorAll('[data-scene]')) { const now = document.body.dataset.bg; document.body.dataset.bg = e.dataset.scene; e.style.background = getComputedStyle(document.body).getPropertyValue('--scene'); document.body.dataset.bg = now; }
+    // Two small real copies of this page, one as wide as a computer and one as wide as a phone
+    const TRIAL = new URLSearchParams(location.search).has('trial');
+    const copies = [];
+    const fit = () => copies.forEach(c => { c.frame.style.transform = `scale(${c.box.clientWidth / c.w})`; });
+    const tryOn = c => { try { c.frame.contentWindow.tryLook?.(look, apps); } catch { /* still loading */ } };
+    const drawCopies = () => {
+        if (TRIAL) return;
+        if (!copies.length) for (const [id, w, h] of [['seeWide', 1280, 760], ['seePhone', 390, 800]]) {
+            const box = $(id).firstElementChild, frame = make('iframe'), c = { box, frame, w }; frame.tabIndex = -1; frame.title = 'Preview'; frame.style.width = `${w}px`; frame.style.height = `${h}px`;
+            frame.src = `${location.pathname}?trial=1`; frame.onload = () => tryOn(c); box.append(frame); copies.push(c); new ResizeObserver(fit).observe(box);
+        } else copies.forEach(tryOn);
+        fit();
+    };
     function drawLook() {
         for (const k in LOOKS) lookForm.querySelector(`input[name="${k}"][value="${look[k]}"]`).checked = true;
-        show($('lookSave'), JSON.stringify(look) !== JSON.stringify(savedLook));
+        if (admin) drawCopies();
     }
-    lookForm.onchange = () => { const f = new FormData(lookForm); useLook(cleanLook(Object.fromEntries(f))); drawLook(); };
-    $('lookUndo').onclick = () => { useLook(savedLook); drawLook(); };
-    lookForm.onsubmit = async e => {
-        e.preventDefault(); busy($('lookButton'), true); const mine = look;
-        try { await saveOrder(); await save(list => ({ apps: list, look: mine })); setLook(mine); say('Look saved for everyone.'); }
-        catch (err) { say(why(err), true); }
-        finally { busy($('lookButton'), false); drawLook(); $('settings').scrollTo({ top: 0, behavior: 'smooth' }); }
+    // Every press is saved at once. Quick presses become one save.
+    const sameLook = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const lookState = (text, bad) => { const p = $('lookState'); p.textContent = text; p.style.color = bad ? '#ff8a9c' : text.startsWith('Saved') ? '#4be388' : ''; show($('lookAgain'), !!bad); };
+    let lookTimer = 0, lookBusy = false;
+    const saveLook = async () => {
+        clearTimeout(lookTimer); if (lookBusy || !admin || sameLook(look, savedLook)) return;
+        lookBusy = true; const mine = look; lookState('Saving…');
+        try { await saveOrder(); await save(list => ({ apps: list, look: mine })); setLook(mine); lookState('Saved for everyone.'); }
+        catch (err) { lookState(why(err), true); lookBusy = false; return; }
+        lookBusy = false; if (!sameLook(look, savedLook)) saveLook(); // something else was pressed in the meantime
     };
+    lookForm.onchange = () => { useLook(cleanLook(Object.fromEntries(new FormData(lookForm)))); drawLook(); lookState(sameLook(look, savedLook) ? 'Saved for everyone.' : 'Saving…'); clearTimeout(lookTimer); lookTimer = setTimeout(saveLook, 500); };
+    lookForm.onsubmit = e => e.preventDefault(); $('lookAgain').onclick = saveLook;
 
     // ---------- Settings: add / edit ----------
     let editing = null, pic = '', sure = false;
@@ -924,8 +965,11 @@
     };
 
     // ---------- Start ----------
+    if (new URLSearchParams(location.search).has('trial')) {
+        document.body.classList.add('trial'); window.tryLook = (l, list) => { apps = clean(list); wear(cleanLook(l)); draw(); route(); };
+    }
     draw(); route();
-    refresh().catch(e => console.warn('App list: using the copy on this device.', e.code || e.message));
+    if (!document.body.classList.contains('trial')) refresh().catch(e => console.warn('App list: using the copy on this device.', e.code || e.message));
 </script>
 </body>
 </html>
