@@ -2,7 +2,7 @@
   "id": "./index.html",
   "name": "JLW App Center",
   "short_name": "Mrg Center",
-  "start_url": "./index.html",
+  "start_url": "./",
   "scope": "./",
   "display": "fullscreen",
   "display_override": [
