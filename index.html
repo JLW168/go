@@ -4,6 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>JLW App Center</title>
+    <!-- Asks for the newest app list before anything else loads -->
+    <script>if (!/[?&]trial/.test(location.search)) { window.firstList = fetch('https://firestore.googleapis.com/v1/projects/jlwhr168/databases/(default)/documents/appCenter/links', { cache: 'no-store' }); window.firstList.catch(function () {}); }</script>
 
     <!-- PWA -->
     <link rel="manifest" href="./index-manifest.json">
@@ -16,6 +18,7 @@
     <link rel="icon" type="image/png" href="https://i.imgur.com/pXIH89h.jpeg">
 
     <!-- Same fonts and icons as the HR app. They load in the background, so the page shows at once. -->
+    <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
     <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -464,11 +467,11 @@
 
     // Shown until the Admin saves the list for the first time
     const FIRST_APPS = [
-        { id: 'cashflow', name: 'CashFlow', url: 'https://jlw168.github.io/App-Center/CashFlow.html', icon: 'money-bill-wave', color: 'green' },
-        { id: 'po', name: 'PO', url: 'https://jlw168.github.io/POS0/', icon: 'file-invoice', color: 'blue' },
-        { id: 'hr', name: 'HR', url: 'https://jlw168.github.io/App-Center/SmartHRsystem.html1', icon: 'users', color: 'purple' },
-        { id: 'slr', name: 'SLR', url: 'https://jlw168.github.io/App-Center/SLR.html1', icon: 'mug-hot', color: 'amber' },
-        { id: 'vat', name: 'VAT', url: 'https://jlw168.github.io/App-Center/VAT-gov.html', icon: 'calculator', color: 'red' }
+        { id: 'cashflow', name: 'CashFlow', url: 'https://jlwapp.us/cf', icon: 'money-bill-wave', color: 'green' },
+        { id: 'po', name: 'POS', url: 'https://jlwapp.us/inv', icon: 'file-invoice', color: 'blue' },
+        { id: 'hr', name: 'HR', url: 'https://jlwapp.us/hr', icon: 'users', color: 'purple' },
+        { id: 'slr', name: 'SLR', url: 'https://jlwapp.us/SLR', icon: 'mug-hot', color: 'amber' },
+        { id: 'vat', name: 'VAT', url: 'https://jlwapp.us/VAT', icon: 'calculator', color: 'red' }
     ];
     const COLORS = ['blue', 'purple', 'green', 'amber', 'red', 'slate'];
     const ICONS = ['users', 'user-tie', 'id-card', 'fingerprint', 'calendar-days', 'clock', 'money-bill-wave', 'wallet', 'coins', 'sack-dollar', 'building-columns', 'credit-card',
@@ -513,12 +516,37 @@
     let store;
     const loadStore = () => store ||= Promise.all([import(`${SDK}app.js`), import(`${SDK}firestore-lite.js`)])
         .then(([a, f]) => ({ a, f, open: a.initializeApp(firebaseConfig, 'app-center') })).catch(e => { store = null; throw e; });
-    // The page is already visible from this device's copy; this brings the newest list (1 read)
-    const refresh = async () => {
-        const { f, open } = await loadStore();
-        const snap = await f.getDoc(f.doc(f.getFirestore(open), 'appCenter', 'links'));
-        if (snap.exists()) { setApps(snap.data().apps); setLook(snap.data().look); }
+    // The page is already visible from this device's copy. News arrives in two ways:
+    //   pull    asks once, without any library: at the start and whenever somebody comes back to the App Center (1 read)
+    //   listen  Firebase tells every open device about a change within a moment (1 read per change)
+    const LIST_URL = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents/appCenter/links`;
+    const plain = v => { const [kind, x] = Object.entries(v)[0]; return kind === 'mapValue' ? Object.fromEntries(Object.entries(x.fields || {}).map(([k, y]) => [k, plain(y)])) : kind === 'arrayValue' ? (x.values || []).map(plain) : kind === 'timestampValue' ? Date.parse(x) : kind === 'integerValue' ? Number(x) : x; };
+    let newest = 0, waiting = null; // waiting: a new order that is not saved yet
+    const receive = (data, time) => {
+        if (!data || time < newest || waiting) return; // an older answer, or this Admin is just moving apps
+        newest = time; setApps(data.apps); setLook(data.look);
     };
+    let lastPull = 0;
+    const pull = async first => {
+        lastPull = Date.now();
+        const answer = await (first || fetch(LIST_URL, { cache: 'no-store' }));
+        if (answer.status === 404) return; // no list saved yet
+        if (!answer.ok) throw Object.assign(new Error(`List: ${answer.status}`), { code: answer.status === 403 ? 'permission-denied' : 'unavailable' });
+        const { fields } = await answer.json(), data = plain({ mapValue: { fields } }); receive(data, data.updatedAt || 0);
+    };
+    const refresh = () => pull();
+    let stopListening = null;
+    const listen = async () => {
+        if (stopListening) return; stopListening = () => {};
+        try {
+            const [a, f] = await Promise.all([import(`${SDK}app.js`), import(`${SDK}firestore.js`)]);
+            const db = f.getFirestore(a.getApps().find(x => x.name === 'app-center-live') || a.initializeApp(firebaseConfig, 'app-center-live'));
+            stopListening = f.onSnapshot(f.doc(db, 'appCenter', 'links'),
+                snap => { if (snap.exists() && !snap.metadata.fromCache) receive(snap.data(), snap.data().updatedAt?.toMillis?.() || 0); },
+                e => { console.warn('Live updates stopped.', e.code); stopListening = null; });
+        } catch (e) { stopListening = null; console.warn('Live updates could not start.', e.message); }
+    };
+    const comeBack = () => { if (document.visibilityState !== 'visible' || Date.now() - lastPull < 3000) return; pull().catch(() => {}); listen(); };
 
     // ---------- Curved notch: it glides to the open app, along the phone bar or down the sidebar ----------
     const calm = matchMedia('(prefers-reduced-motion: reduce)');
@@ -741,16 +769,17 @@
         frame.onload = () => { clearTimeout(slow); wait.remove(); watchTaps(frame); checkEdge(box, frame, app.url); };
         box.classList.toggle('edge', edges[app.url] === true);
         box.append(frame, wait); $('main').append(box);
-        const entry = { box, url: app.url }; frames.set(app.id, entry); return entry;
+        const entry = { box, url: app.url, app }; frames.set(app.id, entry); return entry;
     };
     let current = '';
     function route() {
         const hash = decodeURIComponent(location.hash.slice(1));
-        const app = hash.startsWith('app/') && apps.find(a => a.id === hash.slice(4) && !a.hidden && !a.newTab);
+        const id = hash.startsWith('app/') ? hash.slice(4) : '';
+        const app = id && (apps.find(a => a.id === id && !a.hidden && !a.newTab) || (id === current && frames.get(id)?.app)); // somebody working in an app keeps it, also when it was just removed
         const view = hash === 'settings' ? 'settings' : app ? app.id : 'home';
         for (const [id, f] of frames) { // the link was changed or the app was removed
             const now = apps.find(a => a.id === id);
-            if (!now || now.hidden || now.newTab || (now.url !== f.url && (id !== current || id !== view))) { f.box.remove(); frames.delete(id); }
+            if ((!now || now.hidden || now.newTab || now.url !== f.url) && (id !== current || id !== view)) { f.box.remove(); frames.delete(id); }
         }
         show($('home'), view === 'home'); show($('settings'), view === 'settings');
         if (app && !frames.has(app.id)) openFrame(app);
@@ -858,7 +887,7 @@
             row.append(badge(app), info, acts); return row;
         }));
     }
-    let orderTimer, waiting = null;
+    let orderTimer;
     const saveOrder = async () => {
         clearTimeout(orderTimer); const ids = waiting; waiting = null; if (!ids) return;
         const at = a => { const i = ids.indexOf(a.id); return i < 0 ? 999 : i; };
@@ -1000,7 +1029,16 @@
         document.body.classList.add('trial'); window.tryLook = (l, list) => { apps = clean(list); wear(cleanLook(l)); draw(); route(); };
     }
     draw(); route();
-    if (!document.body.classList.contains('trial')) refresh().catch(e => console.warn('App list: using the copy on this device.', e.code || e.message));
+    if (!document.body.classList.contains('trial')) {
+        pull(window.firstList).catch(e => console.warn('App list: using the copy on this device.', e.message));
+        const later = window.requestIdleCallback || (f => setTimeout(f, 300)); later(listen, { timeout: 1500 });
+        ['visibilitychange'].forEach(n => document.addEventListener(n, comeBack)); ['pageshow', 'online', 'focus'].forEach(n => addEventListener(n, comeBack));
+        // sw.js keeps a copy of this page, so the next start needs no internet. A newer page replaces it by itself.
+        if ('serviceWorker' in navigator && isSecureContext) {
+            navigator.serviceWorker.addEventListener('message', e => { if (e.data?.type === 'JLW_CENTER_UPDATED' && current === 'home' && !frames.size) location.reload(); });
+            addEventListener('load', () => setTimeout(() => navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' }).catch(() => {}), 1500));
+        }
+    }
 </script>
 </body>
 </html>
