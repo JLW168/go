@@ -33,12 +33,14 @@
         .c-purple { --cb: #7a45d6; --c1: #46208f; --c2: #1b0d44; --r1: #b06bff; --r2: #6c2bd0; --ink: #c39bff; }
         .c-amber  { --cb: #c17d1a; --c1: #5a3808; --c2: #251704; --r1: #ffb53d; --r2: #cf7a06; --ink: #ffbe55; }
         .c-red    { --cb: #c43a52; --c1: #64172a; --c2: #2a0a14; --r1: #ff7488; --r2: #c92b47; --ink: #ff8a9c; }
+        .c-teal   { --cb: #3f9c88; --c1: #17574a; --c2: #0a2a24; --r1: #72b8a5; --r2: #2f7a69; --ink: #8fe0cb; }
         .c-slate  { --cb: #3a4c78; --c1: #16233f; --c2: #0b1530; --r1: #5b6d95; --r2: #33426a; --ink: #a9b8dc; }
 
         *, *::before, *::after { box-sizing: border-box; }
         [hidden] { display: none !important; }
         html, body { height: 100%; margin: 0; }
-        body { font-family: Inter, Battambang, system-ui, sans-serif; background: var(--bg); color: var(--muted); font-size: 0.875rem; line-height: 1.45; overflow: hidden; -webkit-tap-highlight-color: transparent; }
+        body { font-family: Inter, Battambang, system-ui, sans-serif; background: var(--bg); color: var(--muted); font-size: 0.875rem; line-height: 1.45; overflow: hidden; -webkit-tap-highlight-color: transparent;
+            background: radial-gradient(60rem 40rem at 12% 18%, #14407a80, transparent 65%), radial-gradient(50rem 36rem at 88% 30%, #0d5a4a66, transparent 65%), radial-gradient(56rem 40rem at 55% 105%, #3b1f8066, transparent 65%), var(--bg); }
         h1, h2, h3, p, ul { margin: 0; padding: 0; } ul { list-style: none; }
         a { color: inherit; text-decoration: none; }
         button, input, select { font: inherit; color: inherit; }
@@ -47,22 +49,59 @@
         :focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
         .km { font-family: Battambang, Inter, sans-serif; line-height: 1.9; }
 
-        /* ---------- Frame: bar at the bottom on phones, on the left on computers ---------- */
-        #shell { height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
-        main { flex: 1; min-height: 0; min-width: 0; position: relative; }
+        /* ---------- Frame ----------
+           Tablet and computer: glass sidebar on the left. Phone: glass bar with a curved notch at the bottom.
+           body.auto = an app is open, so the menu hides and only a thin strip stays. body.open = the menu is shown over the app. */
+        #shell { position: fixed; inset: 0; --side: 15.5rem; --strip: 1rem; --ease: cubic-bezier(.22, 1, .36, 1); }
+        body.mini #shell { --side: 5rem; }
+        main { position: absolute; inset: 0; }
         .view { position: absolute; inset: 0; }
-        .page { overflow-y: auto; padding: calc(var(--top) + .75rem) .75rem 1.5rem; }
-        nav { background: var(--bar); border-top: 1px solid var(--line); padding-bottom: var(--bottom); display: flex; }
-        #bar { flex: 1; min-width: 0; display: flex; overflow-x: auto; scrollbar-width: none; padding: .25rem; }
-        #bar::-webkit-scrollbar { display: none; }
-        .tab { flex: 1 0 4.1rem; max-width: 9rem; margin: 0 auto; min-height: 3.25rem; padding: .25rem; border-radius: .75rem; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .2rem; font-size: .75rem; font-weight: 500; color: #a9b8dc; transition: background .15s, color .15s; }
-        .tab i { font-size: 1.15rem; line-height: 1.4rem; }
-        .tab img { width: 1.4rem; height: 1.4rem; border-radius: .35rem; object-fit: cover; }
-        .tab span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .tab:hover { color: #fff; }
-        .tab[aria-current] { color: #fff; font-weight: 600; background: #16233f; }
-        .tab[aria-current] i { color: var(--ink, #6fb1ff); }
-        #railSettings { display: none; }
+        .page { overflow-y: auto; padding: calc(var(--top) + .75rem) .75rem calc(var(--bottom) + 7rem); }
+        body.auto main { bottom: max(1.375rem, var(--bottom)); }
+
+        .glass { background: linear-gradient(180deg, #ffffff24, #ffffff0f); -webkit-backdrop-filter: blur(20px) saturate(165%); backdrop-filter: blur(20px) saturate(165%); border: 1px solid #ffffff4d; box-shadow: 0 14px 36px #00000057, inset 0 1px 1px #ffffff5c, inset 0 -1px 1px #ffffff1f; }
+        .pill { background: linear-gradient(165deg, color-mix(in srgb, var(--r1) 78%, transparent), color-mix(in srgb, var(--r2) 70%, transparent)); border: 1px solid #ffffff8c; box-shadow: 0 6px 20px #00000059, inset 0 1.5px 1.5px #ffffff80, inset 0 -2px 5px #00000040; }
+        /* Over an open app the glass is darker, so the menu can be read on any page */
+        body.auto .glass { background: linear-gradient(180deg, #101d3eeb, #0a1430eb); }
+
+        #scrim { position: absolute; inset: 0; z-index: 20; background: #02061359; }
+        #strip { position: absolute; z-index: 10; display: none; align-items: center; justify-content: center; background: var(--bar); left: 0; right: 0; bottom: 0; height: max(1.375rem, var(--bottom)); }
+        #strip span { width: 5rem; height: .3rem; border-radius: 1rem; background: #a9b8dc; transition: background .2s, transform .2s; }
+        #strip:hover span { background: #fff; transform: scale(1.1); }
+        body.auto #strip { display: flex; }
+
+        /* Phone bar */
+        #dock { position: absolute; z-index: 30; left: .5rem; right: .5rem; bottom: calc(var(--bottom) * .6 + .5rem); height: 4rem; max-width: 34rem; margin: 0 auto; transition: transform .36s var(--ease), visibility .36s; }
+        #dockGlass { position: absolute; inset: 0; border: 0; box-shadow: none; }
+        #dock svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; filter: drop-shadow(0 12px 20px #00000073); }
+        #orb { position: absolute; top: -1.25rem; left: 0; width: 2.75rem; height: 2.75rem; margin-left: -1.375rem; border-radius: 50%; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 1.1rem; pointer-events: none; z-index: 2; }
+        #orb img { width: 1.7rem; height: 1.7rem; border-radius: .45rem; object-fit: cover; }
+        #dockBar { position: absolute; inset: 0; border-radius: 1.375rem; display: flex; overflow-x: auto; scrollbar-width: none; }
+        #dockBar::-webkit-scrollbar { display: none; }
+        .dock-item { flex: none; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: .25rem; padding: 0 .1rem .5rem; font-size: .75rem; font-weight: 500; color: #dbe4f8; }
+        .dock-item i { font-size: 1.15rem; line-height: 1.5rem; } .dock-item img { width: 1.5rem; height: 1.5rem; border-radius: .4rem; object-fit: cover; }
+        .dock-item i, .dock-item img { transition: opacity .2s, transform .25s; }
+        .dock-item span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .dock-item[aria-current] { color: #fff; font-weight: 600; } .dock-item[aria-current] :is(i, img) { opacity: 0; transform: translateY(-1rem); }
+        body.away #dock { transform: translateY(calc(100% + 3rem + var(--bottom))); visibility: hidden; }
+
+        /* Sidebar */
+        #side { display: none; position: absolute; z-index: 30; left: .75rem; top: calc(var(--top) + .75rem); bottom: .75rem; width: var(--side); border-radius: 1.5rem; padding: .75rem; flex-direction: column; transition: width .36s var(--ease), transform .36s var(--ease), visibility .36s; }
+        .brand { display: flex; align-items: center; gap: .65rem; padding-bottom: .75rem; margin-bottom: .75rem; border-bottom: 1px solid #ffffff26; }
+        .brand img { width: 2.5rem; height: 2.5rem; border-radius: .85rem; object-fit: cover; flex-shrink: 0; } .brand b { flex: 1; min-width: 0; color: #fff; font-size: .9375rem; white-space: nowrap; overflow: hidden; }
+        .fold { width: 2.25rem; height: 2.25rem; border-radius: .75rem; background: #ffffff1a; border: 1px solid #ffffff33; color: #fff; flex-shrink: 0; } .fold:hover { background: #ffffff33; }
+        .fold i { transition: transform .34s var(--ease); } body.mini .fold i { transform: rotate(180deg); }
+        body.mini .brand { flex-direction: column; } body.mini .brand b { display: none; }
+        #bar { position: relative; flex: 1; min-height: 0; overflow: hidden auto; display: flex; flex-direction: column; gap: .35rem; scrollbar-width: none; margin: -.25rem; padding: .25rem; } #bar::-webkit-scrollbar { display: none; }
+        .foot { display: flex; flex-direction: column; gap: .35rem; padding-top: .6rem; margin-top: .6rem; border-top: 1px solid #ffffff26; }
+        .tab { position: relative; z-index: 1; flex: none; width: 100%; height: 2.875rem; padding: 0 .9rem; border-radius: .9rem; border: 1px solid transparent; display: flex; align-items: center; gap: .75rem; font-weight: 500; font-size: .9375rem; color: #dbe4f8; text-align: left; transition: color .2s; }
+        .tab i { width: 1.4rem; text-align: center; font-size: 1.05rem; flex-shrink: 0; } .tab img { width: 1.4rem; height: 1.4rem; border-radius: .35rem; object-fit: cover; flex-shrink: 0; }
+        .tab span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .tab small { font-size: .75rem; font-weight: 600; padding: .1rem .45rem; border-radius: 1rem; background: #ffffff1f; color: #dbe4f8; } .tab[aria-pressed="true"] small { background: #0b6b38; color: #c9f8da; }
+        .tab:hover { color: #fff; background: #ffffff14; } .tab[aria-current] { color: #fff; font-weight: 600; background: none; }
+        body.mini .tab { justify-content: center; padding: 0; } body.mini .tab :is(span, small) { display: none; }
+        #mark { position: absolute; left: .25rem; right: .25rem; top: 0; height: 2.875rem; border-radius: .9rem; pointer-events: none; transition: transform .34s var(--ease), opacity .2s; }
+        #sideSettings[aria-current] { background: linear-gradient(165deg, #b06bffc7, #6c2bd0b3); border-color: #ffffff8c; box-shadow: inset 0 1.5px 1.5px #ffffff80; }
 
         /* ---------- Home ---------- */
         .top { display: flex; align-items: center; gap: .75rem; margin-bottom: 1rem; }
@@ -146,20 +185,28 @@
         .pick { display: flex; gap: .5rem; margin-top: .5rem; flex-wrap: wrap; }
 
         @media (min-width: 640px) {
-            .page { padding: calc(var(--top) + 1.5rem) 1.5rem; }
+            .page { padding: calc(var(--top) + 1.5rem) 1.5rem calc(var(--bottom) + 7rem); }
             #tiles { grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: 1rem; }
             .title { font-size: 1.75rem; } .head { padding: 1rem; } .row { padding: .75rem 1rem; }
             .tile .badge { font-size: 1.6rem; } .tile b { font-size: .875rem; }
             dialog { max-height: calc(100dvh - 3rem); } dialog .body { padding: 1.25rem 1.25rem 0; } dialog .foot { padding: 1rem 1.25rem; }
         }
-        @media (min-width: 1024px) {
-            #shell { flex-direction: row-reverse; }
-            nav { width: 5.75rem; flex-direction: column; border-top: 0; border-right: 1px solid var(--line); padding: .5rem 0; }
-            #bar { flex-direction: column; overflow: hidden auto; gap: .25rem; padding: .25rem .375rem; }
-            .tab { flex: none; width: 100%; margin: 0; min-height: 3.75rem; }
-            #railSettings { display: flex; width: auto; margin: .25rem .375rem 0; }
-            #openSettings { display: none; }
-            .page { padding: 1.5rem 2rem; }
+        @media (min-width: 768px) {
+            #dock { display: none; } #side { display: flex; }
+            main { left: calc(var(--side) + .75rem); }
+            body.auto main { left: var(--strip); bottom: 0; }
+            body.away #side { transform: translateX(calc(-100% - 1.5rem)); visibility: hidden; }
+            #strip { right: auto; top: 0; width: var(--strip); height: auto; border-right: 1px solid var(--line); }
+            #strip span { width: .25rem; height: 5rem; }
+            #openSettings, #home .top > img { display: none; }
+            .page { padding: calc(var(--top) + 1.5rem) 1.75rem 1.5rem; }
+        }
+        /* Phone turned sideways: a lower sidebar, so more apps fit */
+        @media (min-width: 768px) and (max-height: 500px) {
+            #side { top: .4rem; bottom: .4rem; padding: .4rem .6rem; } .brand { display: none; }
+            .tab, #mark { height: 2.5rem; } #bar { gap: .1rem; } .foot { gap: .1rem; padding-top: .3rem; margin-top: .3rem; }
+        }
+        @media (min-width: 1100px) {
             .home { grid-template-columns: minmax(18rem, 5fr) minmax(0, 11fr); gap: 1.5rem; align-items: start; }
             .hello { padding: 2rem 1.5rem; } .hello img { width: 8rem; height: 8rem; }
             #tiles { grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: 1.25rem; } .tile .badge { font-size: 2rem; }
@@ -220,9 +267,26 @@
             </div>
         </section>
     </main>
-    <nav aria-label="Applications">
+
+    <div id="scrim" hidden></div>
+    <button id="strip" aria-label="Show menu"><span></span></button>
+
+    <!-- Tablet and computer -->
+    <nav id="side" class="glass" aria-label="Applications">
+        <div class="brand"><img src="https://i.imgur.com/pXIH89h.jpeg" alt=""><b>App Center</b><button class="fold" id="fold"><i class="fas fa-chevron-left"></i></button></div>
         <div id="bar"></div>
-        <a id="railSettings" class="tab c-purple" href="#settings"><i class="fas fa-gear"></i><span>Settings</span></a>
+        <div class="foot">
+            <button class="tab" id="autoHide"><i class="fas fa-thumbtack"></i><span>Auto hide</span><small></small></button>
+            <a id="sideSettings" class="tab" href="#settings" data-view="settings" title="Settings"><i class="fas fa-gear"></i><span>Settings</span></a>
+        </div>
+    </nav>
+
+    <!-- Phone -->
+    <nav id="dock" aria-label="Applications">
+        <div id="dockGlass" class="glass"></div>
+        <svg aria-hidden="true"><defs><linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".7"/><stop offset=".5" stop-color="#fff" stop-opacity=".25"/><stop offset="1" stop-color="#fff" stop-opacity=".45"/></linearGradient></defs><path id="rimPath" fill="none" stroke="url(#rim)" stroke-width="1.3"/></svg>
+        <div id="orb" class="pill" aria-hidden="true"></div>
+        <div id="dockBar"></div>
     </nav>
 </div>
 
@@ -333,6 +397,91 @@
         if (snap.exists()) setApps(snap.data().apps);
     };
 
+    // ---------- Phone bar: the notch and the round button glide to the open app ----------
+    const calm = matchMedia('(prefers-reduced-motion: reduce)');
+    const dock = (() => {
+        const R = 22, HALF = 37, DEEP = 29, EDGE = R + HALF, STEP = 63; // sizes in pixels
+        let w = 0, h = 0, pad = 0, step = STEP, at = -1, x = 0, goal = 0, deep = 0, frame = 0;
+        const list = $('dockBar'), items = () => [...list.children];
+        const paint = () => {
+            const c = Math.min(w - EDGE, Math.max(EDGE, x - list.scrollLeft)), d = deep, n = HALF;
+            const path = `M${R},0 L${c - n},0 C${c - n * .52},0 ${c - n * .56},${d} ${c},${d} C${c + n * .56},${d} ${c + n * .52},0 ${c + n},0 L${w - R},0 A${R},${R} 0 0 1 ${w},${R} L${w},${h - R} A${R},${R} 0 0 1 ${w - R},${h} L${R},${h} A${R},${R} 0 0 1 0,${h - R} L0,${R} A${R},${R} 0 0 1 ${R},0 Z`;
+            $('dockGlass').style.clipPath = `path('${path}')`; $('dockGlass').style.webkitClipPath = `path('${path}')`; $('rimPath').setAttribute('d', path);
+            $('orb').style.transform = `translateX(${c}px) scale(${deep / DEEP})`; $('orb').style.opacity = deep / DEEP;
+        };
+        const deepGoal = () => { const c = x - list.scrollLeft; return at >= 0 && c > EDGE - 14 && c < w - EDGE + 14 ? DEEP : 0; };
+        const run = () => {
+            const dx = goal - x, dd = deepGoal() - deep;
+            if (calm.matches || (Math.abs(dx) < .4 && Math.abs(dd) < .4)) { x = goal; deep = deepGoal(); frame = 0; return paint(); }
+            x += dx * .22; deep += dd * .25; paint(); frame = requestAnimationFrame(run);
+        };
+        const start = () => { if (!frame && w) frame = requestAnimationFrame(run); };
+        const layout = () => {
+            w = $('dock').clientWidth; h = $('dock').clientHeight; if (!w) return;
+            const n = items().length; step = n > 1 ? Math.min(96, Math.max(STEP, (w - 2 * EDGE) / (n - 1))) : STEP;
+            pad = Math.max(EDGE, (w - (n - 1) * step) / 2);
+            items().forEach((e, i) => { e.style.width = `${step}px`; e.style.marginLeft = i ? 0 : `${pad - step / 2}px`; e.style.marginRight = i === n - 1 ? `${pad - step / 2}px` : 0; });
+            if (at >= 0) x = goal = pad + at * step; paint(); start();
+        };
+        const select = view => {
+            const was = at; at = items().findIndex(e => e.dataset.view === view);
+            const e = items()[at];
+            if (e) {
+                goal = pad + at * step; if (was < 0) x = goal;
+                $('orb').className = `pill ${[...e.classList].find(c => c.startsWith('c-'))}`; $('orb').replaceChildren(e.firstElementChild.cloneNode(true));
+                list.scrollTo({ left: goal - w / 2, behavior: calm.matches ? 'auto' : 'smooth' });
+            }
+            start();
+        };
+        list.addEventListener('scroll', () => { paint(); start(); }, { passive: true });
+        new ResizeObserver(layout).observe($('dock'));
+        return { layout, select };
+    })();
+
+    // ---------- Auto hide ----------
+    const wide = matchMedia('(min-width: 768px)');
+    const remember = (k, v) => { try { if (v === undefined) return localStorage.getItem(`appcenter:${k}`); localStorage.setItem(`appcenter:${k}`, v); } catch { /* storage is off */ } return null; };
+    const menu = (() => {
+        const body = document.body, side = $('side');
+        let app = false, open = true, away = false, hover = false, timer = 0, shownAt = 0, touch = false, autoHide = remember('autohide') !== '0', mini = remember('mini');
+        const auto = () => app && (!wide.matches || autoHide);
+        const paint = () => {
+            const hidden = auto() ? !open : !wide.matches && away;
+            body.classList.toggle('auto', auto()); body.classList.toggle('away', hidden);
+            body.classList.toggle('mini', mini === null ? innerWidth < 1100 : mini === '1');
+            side.inert = $('dock').inert = hidden; if (!auto() || !open) show($('scrim'), false);
+            $('strip').setAttribute('aria-expanded', !hidden);
+            $('fold').title = body.classList.contains('mini') ? 'Wide menu' : 'Small menu'; $('fold').setAttribute('aria-label', $('fold').title);
+            $('autoHide').setAttribute('aria-pressed', autoHide); $('autoHide').lastElementChild.textContent = autoHide ? 'On' : 'Off'; $('autoHide').title = `Auto hide: ${autoHide ? 'on' : 'off'}`;
+        };
+        const hide = () => { clearTimeout(timer); if (!auto()) return; open = false; paint(); };
+        const later = ms => { clearTimeout(timer); if (auto() && open) timer = setTimeout(() => hover || side.querySelector(':focus-visible') ? later(1000) : hide(), ms); };
+        const reveal = key => { if (!auto()) return; open = true; show($('scrim'), true); paint(); later(5000); shownAt = Date.now(); if (key) setTimeout(() => (wide.matches ? side : $('dock')).querySelector('[aria-current]')?.focus(), 80); };
+        const setMark = () => { const t = $('bar').querySelector('[aria-current]'), m = $('mark'); m.style.opacity = t ? 1 : 0; if (t) { m.className = `pill ${[...t.classList].find(c => c.startsWith('c-'))}`; m.style.transform = `translateY(${t.offsetTop}px)`; t.scrollIntoView({ block: 'nearest' }); } };
+
+        $('strip').onclick = e => reveal(e.detail === 0);
+        $('strip').onpointerenter = e => { if (e.pointerType === 'mouse' && wide.matches && !touch) reveal(); };
+        addEventListener('pointerdown', e => { touch = e.pointerType !== 'mouse'; }, true); // browsers also report a pretended mouse after a touch
+        $('scrim').onclick = () => { if (Date.now() - shownAt > 400) hide(); }; // a click on the edge must not close what it has just opened
+        $('scrim').onpointermove = e => { if (e.pointerType === 'mouse' && wide.matches && e.clientX > side.getBoundingClientRect().right + 24) hide(); };
+        side.onpointerenter = e => { hover = e.pointerType === 'mouse'; };
+        side.onpointerleave = () => { hover = false; later(500); };
+        ['pointerdown', 'touchmove', 'wheel'].forEach(n => { $('dock').addEventListener(n, () => later(4000), { capture: true, passive: true }); side.addEventListener(n, () => later(4000), { capture: true, passive: true }); });
+        addEventListener('keydown', e => { if (e.key === 'Escape' && auto() && open) { hide(); $('strip').focus(); } });
+        addEventListener('blur', () => { if (document.activeElement?.tagName === 'IFRAME' && !hover) hide(); }); // somebody started to work in the app
+        $('fold').onclick = () => { mini = body.classList.contains('mini') ? '0' : '1'; remember('mini', mini); paint(); };
+        $('autoHide').onclick = () => { autoHide = !autoHide; remember('autohide', autoHide ? '1' : '0'); open = true; paint(); later(1500); };
+        // On Home and Settings the phone bar leaves while scrolling down and comes back while scrolling up
+        document.querySelectorAll('.page').forEach(p => { let last = 0; p.addEventListener('scroll', () => {
+            const y = p.scrollTop, d = y - last; if (Math.abs(d) < 6) return; last = y;
+            const to = d > 0 && y > 24 && y + p.clientHeight < p.scrollHeight - 8; if (to !== away) { away = to; paint(); }
+        }, { passive: true }); });
+        [wide, matchMedia('(min-width: 1100px)')].forEach(q => q.addEventListener('change', () => { open = true; paint(); later(1500); }));
+        // A page was opened: show the menu for a moment, then give the space to the app
+        const moved = (view, isApp) => { const same = view === current; app = isApp; away = false; if (!same) { open = true; show($('scrim'), false); } paint(); setMark(); dock.select(view); if (!same) later(1500); };
+        return { moved };
+    })();
+
     // ---------- Drawing ----------
     const picture = app => { const img = make('img'); img.src = app.picture; img.alt = ''; return img; };
     const icon = app => app.picture ? picture(app) : make('i', `fas fa-${app.icon}`);
@@ -340,8 +489,13 @@
     const linkTo = (app, cls) => { const a = make('a', `${cls} c-${app.color}`); if (app.newTab) { a.href = app.url; a.target = '_blank'; a.rel = 'noopener'; } else a.href = `#app/${app.id}`; a.dataset.view = app.id; a.title = app.name; return a; };
     const draw = () => {
         const seen = apps.filter(a => !a.hidden);
-        const home = make('a', 'tab c-blue'); home.href = '#'; home.dataset.view = 'home'; home.append(make('i', 'fas fa-house'), make('span', '', 'Home'));
-        $('bar').replaceChildren(home, ...seen.map(app => { const t = linkTo(app, 'tab'); t.append(icon(app), make('span', '', app.name)); return t; }));
+        const items = cls => {
+            const home = make('a', `${cls} c-teal`); home.href = '#'; home.dataset.view = 'home'; home.title = 'Home'; home.append(make('i', 'fas fa-house'), make('span', '', 'Home'));
+            return [home, ...seen.map(app => { const t = linkTo(app, cls); t.append(icon(app), make('span', '', app.name)); return t; })];
+        };
+        const mark = make('div', 'pill'); mark.id = 'mark';
+        $('bar').replaceChildren(mark, ...items('tab'));
+        $('dockBar').replaceChildren(...items('dock-item')); dock.layout();
         $('tiles').replaceChildren(...seen.map(app => {
             const t = linkTo(app, 'tile'), face = make('span', 'face'); face.append(badge(app));
             if (app.newTab) face.append(make('i', 'fas fa-arrow-up-right-from-square out'));
@@ -375,10 +529,8 @@
         show($('home'), view === 'home'); show($('settings'), view === 'settings');
         if (app && !frames.has(app.id)) openFrame(app);
         frames.forEach((f, id) => show(f.box, id === view));
-        document.querySelectorAll('nav .tab').forEach(t => {
-            const on = (t.dataset.view || 'settings') === view;
-            if (on) { t.setAttribute('aria-current', 'page'); t.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } else t.removeAttribute('aria-current');
-        });
+        document.querySelectorAll('nav [data-view]').forEach(t => { if (t.dataset.view === view) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current'); });
+        menu.moved(view, !!app);
         if (view === 'settings' && current !== 'settings') enterSettings();
         current = view;
     }
