@@ -14,7 +14,6 @@ const APP_SHELL_PATHS = new Set([
     '/cf.html',
     '/cf-manifest.webmanifest'
 ]);
-
 // JLW App Center (index.html): opened from the saved copy at once, renewed in the background
 const CENTER_PATH = new URL('./', self.registration.scope).pathname;
 const isCenter = (url) => url.origin === self.location.origin && (url.pathname === CENTER_PATH || url.pathname === CENTER_PATH + 'index.html');
