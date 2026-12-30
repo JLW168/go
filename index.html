@@ -11,7 +11,7 @@
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-title" content="Mrg Center">
-    <meta name="apple-mobile-web-app-status-bar-style" content="black"> <!-- "black-translucent" leaves an empty strip at the bottom of the screen on many iPhones -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"> <!-- the page also uses the space behind the clock -->
     <link rel="apple-touch-icon" href="https://i.imgur.com/pXIH89h.jpeg">
     <link rel="icon" type="image/png" href="https://i.imgur.com/pXIH89h.jpeg">
 
@@ -21,6 +21,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Battambang:wght@400;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" media="print" onload="this.media='all'" crossorigin="anonymous" referrerpolicy="no-referrer">
+
     <style>
         :root {
             --bg: #040a1c; --bar: #070f24; --line: #22335a; --line-2: #2f4170; --field: #101d3e; --soft: #121f40;
@@ -39,7 +40,9 @@
 
         *, *::before, *::after { box-sizing: border-box; }
         [hidden] { display: none !important; }
-        html, body { height: 100%; margin: 0; }
+        html, body { height: var(--full, 100%); margin: 0; }
+        /* iPhone icon: iOS reports a height that is too small, so the script sets the real one (see realHeight) */
+        html.tall { overflow: hidden; } html.tall #shell { position: absolute; bottom: auto; height: var(--full); }
         body { font-family: Inter, Battambang, system-ui, sans-serif; background: var(--bg); color: var(--muted); font-size: 0.875rem; line-height: 1.45; overflow: hidden; -webkit-tap-highlight-color: transparent; }
         h1, h2, h3, p, ul { margin: 0; padding: 0; } ul { list-style: none; }
         a { color: inherit; text-decoration: none; }
@@ -130,7 +133,7 @@
         .tile b { display: block; margin-top: .45rem; font-size: .8125rem; font-weight: 600; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
         /* ---------- An opened app ---------- */
-        .app { padding-top: var(--top); background: var(--bg); }
+        .app { padding-top: var(--top); background: var(--bg); } .app.edge { padding-top: 0; } /* edge: the app itself keeps its header below the clock */
         .app iframe { display: block; width: 100%; height: 100%; border: 0; background: var(--bg); }
         .wait { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1rem; background: var(--bg); color: #fff; font-size: 1rem; text-align: center; padding: 1rem; }
         .spin { width: 2.5rem; height: 2.5rem; border: 4px solid #22335a; border-top-color: var(--violet); border-radius: 50%; animation: spin 1s linear infinite; }
@@ -265,9 +268,6 @@
         [data-bar="text"] #dock { height: 3.25rem; --more: 6.1rem; } body[data-bar="text"] :is(#dockGlass, #dockBar) { border-radius: 1.1rem; } body[data-bar="text"] #dockMark { border-radius: .85rem; background: #ffffff2e; border-color: transparent; box-shadow: none; } [data-bar="text"] .dock-item :is(i, img) { display: none; }
         [data-bar="text"] #dockMore { width: 5.6rem; border-radius: 1.1rem; background: linear-gradient(165deg, #5e90f0e6, #2d56b2f0); border: 1px solid #bedaffa6; box-shadow: 0 12px 28px #2654ba6b, inset 0 1.5px 1px #ffffff8c; } [data-bar="text"] #dockMore i { display: none; }
         #dockMore[aria-current] { outline: 2px solid #fff; outline-offset: -4px; }
-
-        /* iPhone icons made with the old setting: fills the empty strip at the bottom */
-        @supports (-webkit-touch-callout: none) { @media (display-mode: standalone) { html { min-height: calc(100% + env(safe-area-inset-top)); } } }
 
         #fullTip { display: flex; align-items: center; gap: .75rem; padding: .75rem; margin-bottom: .75rem; } #fullTip > i { font-size: 1.1rem; color: #c39bff; width: 1.5rem; text-align: center; } #fullTip p { flex: 1; min-width: 0; color: #fff; }
 
@@ -658,6 +658,37 @@
     show($('full'), canFull && phone());
     $('full').onclick = () => { if (nowFull()) { wantsBars = true; (document.exitFullscreen || document.webkitExitFullscreen).call(document); } else { wantsBars = false; goFull(); } };
     ['fullscreenchange', 'webkitfullscreenchange'].forEach(n => document.addEventListener(n, () => { const on = nowFull(); $('full').firstElementChild.className = `fas fa-${on ? 'compress' : 'expand'}`; $('full').setAttribute('aria-label', on ? 'Leave full screen' : 'Full screen'); }));
+    // An iPhone icon opens the page behind the clock but reports a height that is too small by exactly that part.
+    // The real height is the height of the screen.
+    const probe = make('div'); probe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:env(safe-area-inset-top,0px);visibility:hidden;pointer-events:none'; document.body.append(probe);
+    const clockSpace = () => probe.offsetHeight;
+    const realHeight = () => {
+        const tall = iPhone && navigator.standalone === true && clockSpace() > 0 && innerWidth < Math.max(screen.width, screen.height) - 1;
+        root.classList.toggle('tall', tall);
+        if (tall) root.style.setProperty('--full', `${Math.max(screen.width, screen.height)}px`); else root.style.removeProperty('--full');
+        if (tall && (scrollY || scrollX)) scrollTo(0, 0);
+    };
+    realHeight(); [60, 400, 1500].forEach(ms => setTimeout(realHeight, ms));
+    ['resize', 'pageshow', 'orientationchange'].forEach(n => addEventListener(n, () => { realHeight(); setTimeout(realHeight, 350); }));
+    document.addEventListener('visibilitychange', realHeight); document.addEventListener('focusout', () => setTimeout(realHeight, 100));
+
+    // Some apps keep their header below the clock themselves (POS, CashFlow). There the App Center must not add the space again.
+    const EDGE = 'appcenter:edge'; let edges = {}; try { edges = JSON.parse(localStorage.getItem(EDGE)) || {}; } catch { /* storage is off */ }
+    const setEdge = (box, url, on) => { box.classList.toggle('edge', on); if (edges[url] === on) return; edges[url] = on; try { localStorage.setItem(EDGE, JSON.stringify(edges)); } catch { /* storage is off */ } };
+    const checkEdge = async (box, frame, url) => {
+        const space = clockSpace(); if (!space) return;
+        let doc = null; try { doc = frame.contentWindow.document; } catch { /* another website */ }
+        try {
+            const code = doc ? doc.documentElement.outerHTML : await (await fetch(url, { cache: 'force-cache' })).text();
+            let own = code.includes('safe-area-inset-top');
+            if (own && doc) { // look at the page itself: is something to read or press really still under the clock?
+                await new Promise(r => setTimeout(r, 1200));
+                own = ![...doc.querySelectorAll('button, a, h1, h2, h3, input, select')].slice(0, 400).some(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.top >= 0 && r.top < space - 6 && r.left < innerWidth && r.right > 0 && doc.defaultView.getComputedStyle(e).visibility !== 'hidden'; });
+            }
+            if (doc) { const color = [doc.body, doc.documentElement].map(e => doc.defaultView.getComputedStyle(e).backgroundColor).find(c => c && !/, 0\)$|transparent/.test(c)); if (color) box.style.background = color; }
+            setEdge(box, url, own);
+        } catch { /* unknown: keep the space, so nothing is hidden under the clock */ }
+    };
     // A short tip where a tap is not enough
     let installer = null;
     const fullTip = () => {
@@ -707,7 +738,8 @@
         frame.title = app.name; frame.src = app.url;
         frame.allow = 'geolocation; camera; microphone; clipboard-read; clipboard-write; fullscreen; web-share'; // the HR check-in needs GPS and camera
         const slow = setTimeout(() => { const a = make('a', 'btn', 'Open in a new tab'); a.href = app.url; a.target = '_blank'; a.rel = 'noopener'; wait.append(a); }, 12000);
-        frame.onload = () => { clearTimeout(slow); wait.remove(); watchTaps(frame); };
+        frame.onload = () => { clearTimeout(slow); wait.remove(); watchTaps(frame); checkEdge(box, frame, app.url); };
+        box.classList.toggle('edge', edges[app.url] === true);
         box.append(frame, wait); $('main').append(box);
         const entry = { box, url: app.url }; frames.set(app.id, entry); return entry;
     };
