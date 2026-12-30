@@ -114,24 +114,11 @@
         .top > img { width: 2.5rem; height: 2.5rem; border-radius: .75rem; object-fit: cover; }
         .top h1 { font-size: 1.125rem; font-weight: 700; color: #fff; line-height: 1.2; }
         .top .grow { flex: 1; min-width: 0; }
-        .clock { text-align: right; color: #fff; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.25; }
-        .clock small { display: block; font-size: .75rem; font-weight: 500; color: var(--muted); }
         .round-btn { width: 2.75rem; height: 2.75rem; border-radius: .75rem; border: 1px solid var(--line); background: linear-gradient(#0c1836, #081027); color: #fff; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
         .round-btn:hover:not(:disabled) { background: #16233f; }
         .panel { border: 1px solid var(--line); border-radius: .75rem; background: linear-gradient(#0c1836, #081027); }
-        .hello { padding: 1.25rem; text-align: center; }
-        .hello img { width: 5.5rem; height: 5.5rem; border-radius: 1.5rem; object-fit: cover; }
-        .hello h2 { font-size: 1.25rem; font-weight: 700; color: #fff; margin: .75rem 0 .35rem; }
-        .home { display: grid; gap: .75rem; }
-        #tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem .625rem; align-content: start; }
-        .tile { display: block; text-align: center; min-width: 0; }
-        .tile .face { aspect-ratio: 1; border-radius: 1.5rem; border: 1px solid var(--cb); background: linear-gradient(135deg, var(--c1), var(--c2)); display: flex; align-items: center; justify-content: center; position: relative; transition: transform .12s, filter .15s; }
-        .tile:hover .face { filter: brightness(1.25); } .tile:active .face { transform: scale(.96); }
         .badge { border-radius: 50%; background: linear-gradient(135deg, var(--r1), var(--r2)); color: #fff; display: inline-flex; align-items: center; justify-content: center; overflow: hidden; flex-shrink: 0; width: 2.75rem; height: 2.75rem; font-size: 1.1rem; }
         .badge.pic { border-radius: 28%; background: none; } .badge img { width: 100%; height: 100%; object-fit: cover; }
-        .tile .badge { width: 52%; height: 52%; font-size: 1.35rem; } .tile .badge.pic { width: 62%; height: 62%; }
-        .tile .out { position: absolute; top: .6rem; right: .65rem; font-size: .7rem; color: var(--ink); }
-        .tile b { display: block; margin-top: .45rem; font-size: .8125rem; font-weight: 600; color: #fff; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
         /* ---------- An opened app ---------- */
         .app { padding-top: var(--top); background: var(--bg); } .app.edge { padding-top: 0; } /* edge: the app itself keeps its header below the clock */
@@ -192,9 +179,7 @@
 
         @media (min-width: 640px) {
             .page { padding: calc(var(--top) + 1.5rem) 1.5rem calc(var(--bottom) + 7rem); }
-            #tiles { grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: 1rem; }
             .title { font-size: 1.75rem; } .head { padding: 1rem; } .row { padding: .75rem 1rem; }
-            .tile .badge { font-size: 1.6rem; } .tile b { font-size: .875rem; }
             dialog { max-height: calc(100dvh - 3rem); } dialog .body { padding: 1.25rem 1.25rem 0; } dialog .foot { padding: 1rem 1.25rem; }
         }
         @media (min-width: 768px) {
@@ -202,7 +187,7 @@
             main { left: calc(var(--side) + .75rem + var(--orb, 0rem)); } #full { display: none; }
             body.auto main { left: 0; }
             body.away #side { transform: translateX(calc(-100% - 3rem)); visibility: hidden; }
-            #openSettings, #home .top > img { display: none; }
+            #openSettings { display: none; }
             .page { padding: calc(var(--top) + 1.5rem) 1.75rem 1.5rem; }
         }
         /* Phone turned sideways: a lower sidebar, so more apps fit */
@@ -211,9 +196,6 @@
             .tab, #mark { height: 2.5rem; } #bar { gap: .1rem; } .foot { gap: .1rem; padding-top: .3rem; margin-top: .3rem; }
         }
         @media (min-width: 1100px) {
-            .home { grid-template-columns: minmax(18rem, 5fr) minmax(0, 11fr); gap: 1.5rem; align-items: start; }
-            .hello { padding: 2rem 1.5rem; } .hello img { width: 8rem; height: 8rem; }
-            #tiles { grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: 1.25rem; } .tile .badge { font-size: 2rem; }
         }
         /* Big screens: everything grows a little, like the HR app */
         @media screen and (min-width: 1536px) { html { font-size: min(calc(100% + (100vw - 1536px) * 0.0045), 24px); } }
@@ -284,7 +266,6 @@
         .savebar { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; padding: .75rem; border-top: 1px solid var(--line); } .savebar p { flex: 1 1 12rem; }
         @media (min-width: 640px) { .looks { padding: 1rem 1rem 0; } .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0 1.5rem; } .savebar { padding: 1rem; } }
 
-        @media (max-width: 639.98px) { #home .top { gap: .5rem; } #home .top h1 { font-size: 1rem; white-space: nowrap; } }
 
         /* Mouse: the whole left edge opens the menu */
         @media (min-width: 768px) and (pointer: fine) {
@@ -295,35 +276,98 @@
         /* Phone Home: the app buttons use the free height, so nothing is left empty above the bar */
         @media (max-width: 767.98px) {
             #home { display: flex; flex-direction: column; } .page { padding-bottom: calc(var(--bottom) * .6 + 5.6rem); }
-            #home .home { flex: 1 0 auto; grid-template-rows: auto 1fr; } #home #tiles { grid-auto-rows: minmax(min-content, 1fr); }
-            #home .tile { display: flex; flex-direction: column; } #home .tile .face { aspect-ratio: auto; flex: 1 1 0; max-height: 11.5rem; }
-            #home .hello { padding: .875rem 1rem; } @media (max-height: 760px) { #home .hello > img { display: none; } #home .hello h2 { margin-top: 0; } } #home .hello h2 { font-size: 1.125rem; } #home .hello .km { font-size: .8125rem; line-height: 1.75; } #home .tile .face::before { content: ""; padding-top: 100%; }
-            #home .tile .badge { width: 3.6rem; height: 3.6rem; } #home .tile .badge.pic { width: 4.2rem; height: 4.2rem; }
         }
-        @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+        /* ================= HOME =================
+           body[data-day="day"]      05:00 to 17:00  live tiles: every app has its own moving picture
+           body[data-day="evening"]  17:00 to 19:00  sunset sky      body[data-day="night"]  19:00 to 05:00  moon and stars */
+        .c-blue { --t: #124391; --a: #6fb1ff; } .c-green { --t: #0b5a35; --a: #4be388; } .c-purple { --t: #4a2399; --a: #c39bff; } .c-amber { --t: #6b3f0a; --a: #ffe3b3; } .c-red { --t: #7a1c33; --a: #ff9dac; } .c-slate { --t: #27365c; --a: #b4c3e6; }
+        #home { display: flex; flex-direction: column; } #home > * { flex-shrink: 0; }
+        .hi { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; column-gap: .625rem; align-items: center; color: #fff; }
+        .hi img { grid-area: logo; width: 3rem; height: 3rem; border-radius: .9rem; object-fit: cover; } .hi .name { grid-area: name; font-size: .9375rem; font-weight: 600; }
+        .hi h1 { grid-area: greet; font-weight: 700; letter-spacing: -.02em; line-height: 1.2; font-size: 1.375rem; } .hi .date { grid-area: date; font-size: .8125rem; white-space: nowrap; } .hi .time { grid-area: time; font-weight: 600; font-size: 1.5rem; letter-spacing: -.02em; font-variant-numeric: tabular-nums; line-height: 1; } .hi .time i { font-style: normal; animation: blink 2s steps(1) infinite; } .hi .btns { grid-area: btns; display: flex; gap: .4rem; }
+        #welcome { margin: 1rem 0; color: #d5def5; font-family: Battambang, Inter, sans-serif; font-size: .9375rem; line-height: 1.8; } #welcome summary { cursor: pointer; list-style: none; } #welcome summary::-webkit-details-marker { display: none; } #welcome summary i { font-size: .7rem; margin-left: .4rem; transition: transform .2s; } #welcome[open] summary i { transform: rotate(180deg); } #welcome p { font-size: .875rem; max-width: 60rem; }
+        #tiles { display: grid; } .tile { min-width: 0; color: #fff; animation: rise .6s cubic-bezier(.22, 1, .36, 1) calc(var(--n) * .07s) backwards; } .tile b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #tiles.still .tile { animation: none; }
+        .tile .out { font-size: .75rem; opacity: .85; }
+
+        /* Day: live tiles */
+        [data-day="day"] .hi { grid-template-areas: "logo greet time btns" "logo date time btns"; } [data-day="day"] .hi .name { display: none; } [data-day="day"] .hi .date { color: #b9c6e6; }
+        [data-day="day"] #tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(8.25rem, 1fr); gap: .75rem; flex: 1 0 auto; }
+        [data-day="day"] .tile { position: relative; overflow: hidden; border-radius: 1.5rem; background: var(--t); padding: 1rem; display: flex; flex-direction: column; justify-content: flex-end; font-size: 1rem; transition: filter .15s, scale .12s; } [data-day="day"] .tile:hover { filter: brightness(1.14); } [data-day="day"] .tile:active { scale: .98; }
+        [data-day="day"] .tile .out { position: absolute; right: 1rem; bottom: 1.1rem; } [data-day="day"] .tile b { position: relative; padding-right: 1.25rem; }
+        [data-day="day"] .tile.big { grid-column: 1 / -1; padding: 1.25rem; border-radius: 1.75rem; min-height: 9.5rem; } .tile.big b { font-size: 1.625rem; font-weight: 700; letter-spacing: -.02em; line-height: 1.2; } .tile small { position: relative; font-size: .875rem; color: var(--a); } .tile small.first { margin-bottom: auto; font-size: .8125rem; font-weight: 500; }
+        [data-day="day"] .tile.pair { grid-column: 1 / -1; }
+        .art { position: absolute; right: .75rem; top: .75rem; height: 4.9rem; width: auto; color: var(--a); overflow: visible; } .big .art { right: 1.5rem; top: 50%; height: 7.5rem; margin-top: -3.75rem; }
+        .big::before { content: ""; position: absolute; width: 11.5rem; height: 11.5rem; border-radius: 50%; right: -.75rem; top: 50%; margin-top: -5.75rem; background: #ffffff17; }
+        .art.plain { display: flex; align-items: center; justify-content: center; width: 4.4rem; height: 4.4rem; border-radius: 50%; background: #ffffff1f; font-size: 1.7rem; animation: float 4s ease-in-out infinite; } .art.plain img { width: 100%; height: 100%; border-radius: 1.1rem; object-fit: cover; } .art.plain.pic { border-radius: 1.1rem; background: none; } .big .art.plain { width: 6.4rem; height: 6.4rem; margin-top: -3.2rem; font-size: 2.6rem; }
+        .art * { transform-box: view-box; }
+
+        /* Evening and night: the sky */
+        #sky { position: absolute; left: 0; right: 0; top: 0; height: calc(var(--top) + var(--skyh) + 4rem); overflow: hidden; background-size: 100% calc(100% - 4rem) !important; background-repeat: no-repeat !important; -webkit-mask-image: linear-gradient(#000 calc(100% - 4rem), transparent); mask-image: linear-gradient(#000 calc(100% - 4rem), transparent); pointer-events: none; display: none; } #shell { --skyh: 17.5rem; }
+        :is([data-day="evening"], [data-day="night"])[data-page="home"] #sky { display: block; } [data-day="evening"] #sky { background: linear-gradient(#141c52, #5a2f7e 48%, #c0564f 94%); } [data-day="night"] #sky { background: linear-gradient(#050b1e, #15296a 92%); }
+        #sky::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 4.05rem; background: #050b1e; }
+        #sky .orb2 { position: absolute; right: 12%; bottom: 36%; width: 4.75rem; height: 4.75rem; border-radius: 50%; background: #ffb36b; } #sky .orb2::before { content: ""; position: absolute; inset: -1.7rem; border-radius: 50%; background: inherit; opacity: .18; animation: glow 5s ease-in-out infinite; }
+        [data-day="night"] #sky .orb2 { background: #e8eefc; bottom: 50%; } [data-day="night"] #sky .orb2::before { opacity: .1; } #sky .orb2 span { display: none; position: absolute; border-radius: 50%; background: #cbd6f3; } [data-day="night"] #sky .orb2 span { display: block; }
+        #sky .cloud { position: absolute; right: 8%; bottom: 48%; width: 7rem; color: #7a3f7d; animation: drift 11s ease-in-out infinite alternate; } #sky .cloud.small { right: 46%; bottom: 58%; width: 5rem; animation-duration: 15s; opacity: .7; } [data-day="night"] #sky .cloud { color: #22367a; bottom: 46%; } [data-day="night"] #sky .cloud.small { bottom: 60%; }
+        #sky .stars { position: absolute; inset: 0; width: 100%; height: 100%; } #sky .stars circle { animation: twinkle 4s infinite; } #sky .town { position: absolute; left: 0; bottom: 4rem; width: 100%; height: auto; } #sky .far { fill: #33205a; } [data-day="night"] #sky .far { fill: #0c1a45; } #sky .wideTown { display: none; }
+        body:not([data-day="day"]) .hi { height: calc(var(--skyh) - .75rem); align-content: start; grid-template-areas: "logo name name btns" "greet greet greet greet" "time time time time" "date date date date"; row-gap: .4rem; } body:not([data-day="day"]) .hi img { width: 2.5rem; height: 2.5rem; }
+        body:not([data-day="day"]) .hi h1 { font-size: 1.75rem; margin-top: .55rem; } body:not([data-day="day"]) .hi .time { font-size: 2.75rem; letter-spacing: -.03em; } body:not([data-day="day"]) .hi .date { font-size: .875rem; font-weight: 500; }
+        body:not([data-day="day"]) #tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .75rem; }
+        body:not([data-day="day"]) .tile { text-align: center; display: flex; flex-direction: column; } .tile .face { position: relative; overflow: hidden; border-radius: 1.6rem; border: 1px solid var(--cb); background: linear-gradient(135deg, var(--c1), var(--c2)); display: flex; align-items: center; justify-content: center; transition: transform .12s, filter .15s; flex: 1 0 auto; } .tile .face::before { content: ""; padding-top: 100%; }
+        .tile:hover .face { filter: brightness(1.25); } .tile:active .face { transform: scale(.96); } .tile .face::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 30%; background: #fff; opacity: .13; transform: translateX(-160%) skewX(-18deg); animation: sweep 8s ease-in-out calc(1s + var(--n) * .6s) infinite; }
+        .tile .badge { width: 3.6rem; height: 3.6rem; font-size: 1.5rem; } .tile .badge.pic { width: 4.2rem; height: 4.2rem; } .tile .face .out { position: absolute; top: .6rem; right: .65rem; color: var(--ink); } body:not([data-day="day"]) .tile b { margin-top: .45rem; font-size: .875rem; }
+
+        @media (max-width: 767.98px) {
+            #sky .cloud.small { display: none; } [data-day="day"] #tiles { max-height: calc(var(--rows2) * 12rem); }
+            #tiles { flex: 1 0 auto; } body:not([data-day="day"]) #tiles { grid-auto-rows: minmax(min-content, 1fr); } .tile .face { max-height: 10.5rem; }
+            [data-day="day"] #welcome { margin: .75rem 0 .75rem; font-size: .875rem; } [data-day="day"][data-bar="notch"] .hi:has(#full:not([hidden])) img { display: none; }
+        }
+        @media (max-width: 767.98px) and (max-height: 720px) { #shell { --skyh: 14rem; } body:not([data-day="day"]) .hi h1 { font-size: 1.5rem; margin-top: 0; } body:not([data-day="day"]) .hi .time { font-size: 2.25rem; } body:not([data-day="day"]) #welcome { margin: .6rem 0; } [data-day="day"] #tiles { grid-auto-rows: minmax(7rem, 1fr); } [data-day="day"] .tile.big { min-height: 8.25rem; } }
+        @media (max-width: 767.98px) and (max-height: 600px) { [data-day="day"] #tiles { grid-auto-rows: 7rem; } }
+        @media (min-width: 768px) {
+            #shell { --skyh: clamp(15rem, 44vh, 34rem); } .hi img, .hi .name, .hi .btns { display: none; }
+            .hi { grid-template-columns: minmax(0, 1fr) auto; } [data-day="day"] .hi, body:not([data-day="day"]) .hi { grid-template-areas: "greet time" "greet date"; }
+            [data-day] .hi h1, body:not([data-day="day"]) .hi h1 { font-size: clamp(2rem, 3.4vw, 2.75rem); margin: 0; letter-spacing: -.03em; } [data-day] .hi .time, body:not([data-day="day"]) .hi .time { font-size: clamp(2.4rem, 4.2vw, 3.5rem); text-align: right; letter-spacing: -.04em; } [data-day] .hi .date, body:not([data-day="day"]) .hi .date { text-align: right; font-size: .9375rem; margin-top: .4rem; }
+            body:not([data-day="day"]) .hi { height: calc(var(--skyh) - 1.5rem); } #sky .orb2 { right: 30%; width: 6rem; height: 6rem; } #sky .cloud { right: 36%; width: 10rem; } #sky .cloud.small { right: 12%; } #sky .wideTown { display: block; } #sky .phoneTown { display: none; }
+            [data-day="day"] #tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: minmax(12.25rem, 1fr); gap: 1rem; max-height: calc(var(--rows4) * 19rem); } [data-day="day"] .tile { border-radius: 2rem; padding: 1.5rem; font-size: 1.25rem; } [data-day="day"] .tile.big { grid-column: span 2; border-radius: 2rem; padding: 1.6rem; } .tile.big b { font-size: 2.125rem; } [data-day="day"] .tile.pair { grid-column: auto; } [data-day="day"] .tile:last-child { grid-column: span var(--rest); }
+            .art { height: 6.6rem; right: 1.25rem; top: 1.25rem; } .big .art { height: 9.5rem; margin-top: -4.75rem; right: 2.25rem; } .big::before { width: 15rem; height: 15rem; margin-top: -7.5rem; } .art.plain { width: 5.6rem; height: 5.6rem; font-size: 2.2rem; }
+            body:not([data-day="day"]) #tiles { grid-template-columns: repeat(var(--cols), minmax(0, 14rem)); gap: 1.25rem; } .tile .badge { width: 5rem; height: 5rem; font-size: 2.1rem; } .tile .badge.pic { width: 5.6rem; height: 5.6rem; } body:not([data-day="day"]) .tile b { font-size: .9375rem; }
+        }
+        @media (min-width: 768px) and (max-width: 1099.98px) { [data-day="day"] #tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: calc(var(--rows2) * 17rem); } [data-day="day"] .tile.big { grid-column: 1 / -1; } body:not([data-day="day"]) #tiles { grid-template-columns: repeat(var(--colsT), minmax(0, 14rem)); } [data-day="day"] .tile:last-child { grid-column: auto; } [data-day="day"] .tile.pair { grid-column: 1 / -1; } }
+        @media (min-width: 768px) and (max-height: 500px) { #shell { --skyh: 11rem; } }
+
+        @keyframes rise { from { opacity: 0; transform: translateY(20px) scale(.97); } } @keyframes blink { 50% { opacity: .2; } } @keyframes twinkle { 50% { opacity: .2; } } @keyframes glow { 50% { transform: scale(1.12); opacity: .35; } } @keyframes drift { from { transform: translateX(-1.25rem); } to { transform: translateX(1.75rem); } }
+        @keyframes sweep { 0%, 74% { transform: translateX(-160%) skewX(-18deg); } 100% { transform: translateX(480%) skewX(-18deg); } } @keyframes float { 50% { transform: translateY(-5px); } }
+        @keyframes steam { 0% { transform: translateY(8px); opacity: 0; } 40% { opacity: .8; } 100% { transform: translateY(-10px); opacity: 0; } } @keyframes grow { 0%, 12%, 100% { transform: scaleY(.25); } 50%, 85% { transform: scaleY(1); } } @keyframes print { 0%, 100% { transform: translateY(-58px); } 45%, 80% { transform: translateY(0); } }
+        @keyframes ring { 0% { transform: scale(.6); opacity: .9; } 100% { transform: scale(1.65); opacity: 0; } } @keyframes roll { 0% { transform: translateX(60px); opacity: 0; } 12% { opacity: 1; } 45%, 70% { transform: translateX(0); opacity: 1; } 100% { transform: translateX(-60px); opacity: 0; } } @keyframes key { 0%, 60%, 100% { opacity: .35; } 30% { opacity: 1; } }
+        @media (prefers-reduced-motion: reduce) { * { transition: none !important; } #home *, #home *::before, #home *::after, #sky *, #sky *::before { animation: none !important; } }
     </style>
 </head>
 <body>
 <div id="shell">
+    <!-- The evening sky behind Home. It moves away while Home is scrolled. -->
+    <div id="sky" aria-hidden="true">
+        <svg class="stars" fill="#fff"><circle cx="6%" cy="34%" r="1.4" style="animation-delay:-0s"/><circle cx="14%" cy="12%" r="1.1" style="animation-delay:-1s"/><circle cx="24%" cy="44%" r="1.5" style="animation-delay:-2.4s"/><circle cx="33%" cy="16%" r="1.2" style="animation-delay:-3s"/><circle cx="41%" cy="50%" r="1.1" style="animation-delay:-0.6s"/><circle cx="49%" cy="20%" r="1.6" style="animation-delay:-1.7s"/><circle cx="58%" cy="38%" r="1.2" style="animation-delay:-2.9s"/><circle cx="66%" cy="10%" r="1.4" style="animation-delay:-0.3s"/><circle cx="74%" cy="30%" r="1.1" style="animation-delay:-2s"/><circle cx="81%" cy="14%" r="1.5" style="animation-delay:-1.2s"/><circle cx="89%" cy="46%" r="1.2" style="animation-delay:-3.4s"/><circle cx="95%" cy="20%" r="1.4" style="animation-delay:-0.8s"/></svg>
+        <div class="orb2"><span style="left:24%;top:20%;width:18%;height:18%"></span><span style="left:54%;top:50%;width:26%;height:26%"></span></div>
+        <svg class="cloud" viewBox="0 0 130 72" fill="currentColor"><path d="M12 38a22 22 0 0 1 42-11a30 30 0 0 1 56 4a20 20 0 0 1 6 38H27a16 16 0 0 1-15-31z"/></svg>
+        <svg class="cloud small" viewBox="0 0 130 72" fill="currentColor"><path d="M12 38a22 22 0 0 1 42-11a30 30 0 0 1 56 4a20 20 0 0 1 6 38H27a16 16 0 0 1-15-31z"/></svg>
+        <svg class="town phoneTown" viewBox="0 0 390 112"><path class="far" d="M0 62L34 48V30h26v14l22-12V6h34v34h20V26l18-12 18 12v26h22V18h40v22h18V22h24v26l30-14v18h24V38h30l30 14v60H0z"/><path d="M0 90h30V72h28v18h26l10-20h40l10 20h34V68h44v22h24l8-16h36l8 16h30V76h32v14h30v22H0z" fill="#050b1e"/><g fill="#ffcf7a"><rect x="40" y="80" width="6" height="7"/><rect x="104" y="78" width="7" height="8"/><rect x="118" y="78" width="7" height="8"/><rect x="190" y="76" width="6" height="8"/><rect x="204" y="76" width="6" height="8"/><rect x="262" y="80" width="6" height="7"/><rect x="342" y="82" width="6" height="7"/></g></svg>
+        <svg class="town wideTown" viewBox="0 0 1330 110"><path class="far" d="M0 60h90V38h40v22h70l40-24 40 24h80V28h54v32h90l30-26 30 26h110V34h44v26h100l50-22 50 22h84V26h40v34h96l36-22 36 22h140v50H0z"/><path d="M0 84h140V64h40v20h120l20-14h60l20 14h150V60h60v24h170l20-14h70l20 14h160V62h46v22h234v26H0z" fill="#050b1e"/><g fill="#ffcf7a"><rect x="152" y="72" width="8" height="7"/><rect x="336" y="76" width="9" height="7"/><rect x="356" y="76" width="9" height="7"/><rect x="566" y="69" width="8" height="8"/><rect x="816" y="76" width="9" height="7"/><rect x="1064" y="71" width="8" height="7"/></g></svg>
+    </div>
     <main id="main">
         <!-- HOME -->
         <section id="home" class="view page">
-            <header class="top">
-                <img src="https://i.imgur.com/pXIH89h.jpeg" alt="">
-                <h1 class="grow">JLW App Center</h1>
-                <div class="clock"><span id="time"></span><small id="date"></small></div>
+            <header class="hi">
+                <img src="https://i.imgur.com/pXIH89h.jpeg" alt=""><div class="name">JLW App Center</div>
+                <h1 id="greet"></h1><div class="time" id="time"></div><div class="date" id="date"></div>
+                <div class="btns">
                 <button id="full" class="round-btn" aria-label="Full screen" hidden><i class="fas fa-expand"></i></button>
                 <a id="openSettings" class="round-btn" href="#settings" aria-label="Settings"><i class="fas fa-gear"></i></a>
+                </div>
             </header>
             <div id="fullTip" class="panel" hidden><i class="fas fa-expand"></i><p></p><button class="btn main" id="install" hidden>Install</button><button class="round-btn" id="tipClose" aria-label="Close"><i class="fas fa-xmark"></i></button></div>
-            <div class="home">
-                <div class="panel hello">
-                    <img src="https://i.imgur.com/pXIH89h.jpeg" alt="JLW App Center Logo">
-                    <h2>JLW App Center</h2>
-                    <p class="km">សូមស្វាគមន៍មកកាន់មជ្ឈមណ្ឌលកម្មវិធី! ទីនេះបានប្រមូលផ្តុំកម្មវិធីសំខាន់ៗ រួមមាន៖ ការគ្រប់គ្រងលំហូរសាច់ប្រាក់ ការបញ្ជាទិញទំនិញ ការគ្រប់គ្រងធនធានមនុស្ស របាយការណ៍បុគ្គលិកគិតលុយ និងការតាមដានការងារប្រចាំថ្ងៃ។ សូមប្រើប្រាស់កម្មវិធីទាំងនេះ ដើម្បីបង្កើនប្រសិទ្ធភាពការងារ និងការទទួលខុសត្រូវឱ្យកាន់តែខ្ពស់។</p>
-                </div>
-                <div id="tiles"></div>
-            </div>
+            <details id="welcome"><summary>សូមស្វាគមន៍មកកាន់មជ្ឈមណ្ឌលកម្មវិធី!<i class="fas fa-chevron-down"></i></summary><p>ទីនេះបានប្រមូលផ្តុំកម្មវិធីសំខាន់ៗ រួមមាន៖ ការគ្រប់គ្រងលំហូរសាច់ប្រាក់ ការបញ្ជាទិញទំនិញ ការគ្រប់គ្រងធនធានមនុស្ស របាយការណ៍បុគ្គលិកគិតលុយ និងការតាមដានការងារប្រចាំថ្ងៃ។ សូមប្រើប្រាស់កម្មវិធីទាំងនេះ ដើម្បីបង្កើនប្រសិទ្ធភាពការងារ និងការទទួលខុសត្រូវឱ្យកាន់តែខ្ពស់។</p></details>
+            <div id="tiles"></div>
         </section>
 
         <!-- SETTINGS (Admin only) -->
@@ -585,8 +629,11 @@
     const rail = makeNotch({ down: true, shell: $('side'), glass: $('sideGlass'), rim: $('sideRim'), orb: $('sideOrb'), list: $('bar'), on: () => look.side === 'rail', R: 30, HALF: 38, DEEP: 27 });
     const dock = (() => {
         const list = $('dockBar'), isNotch = () => look.bar === 'notch';
+        let watched = null; const sized = new ResizeObserver(() => slide()); // fonts and icons arrive a little later and make the open item wider
         const slide = () => { // the sliding pill of the capsule bar and the text bar
-            const m = $('dockMark'), t = list.querySelector('[aria-current]'); if (!m || isNotch()) return;
+            const m = $('dockMark'), t = list.querySelector('[aria-current]');
+            if (t !== watched) { if (watched) sized.unobserve(watched); if (t) sized.observe(t, { box: 'border-box' }); watched = t; }
+            if (!m || isNotch()) return;
             m.style.opacity = t ? 1 : 0; if (t) { m.className = `pill ${colorOf(t)}`; m.style.left = `${t.offsetLeft}px`; m.style.width = `${t.offsetWidth}px`; }
         };
         const n = makeNotch({ shell: $('dock'), glass: $('dockGlass'), rim: $('rimPath'), orb: $('orb'), list, on: isNotch, R: 22, HALF: 37, DEEP: 29, arrange: (w, items, EDGE) => {
@@ -731,6 +778,42 @@
     $('tipClose').onclick = () => { remember('fulltip', '0'); show($('fullTip'), false); };
     fullTip();
 
+    // ---------- Home: the moving pictures of the live tiles ----------
+    const stroke = 'fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"', anim = (name, time, wait = 0, more = '') => `style="animation:${name} ${time}s ${wait}s ease-in-out infinite;${more}"`;
+    const picture2 = (w, h, body) => `<svg class="art" viewBox="0 0 ${w} ${h}" aria-hidden="true">${body}</svg>`;
+    const ART = {
+        bars: picture2(84, 72, [[4, 40], [25, 28], [46, 35], [67, 10]].map(([x, y], i) => `<rect x="${x}" y="${y}" width="14" height="${70 - y}" rx="3" fill="currentColor" ${anim('grow', 4.5, i * .15, `transform-origin:${x + 7}px 70px`)}/>`).join('')),
+        receipt: () => { const id = `slot${Math.random().toString(36).slice(2, 8)}`; return picture2(80, 80, `<defs><clipPath id="${id}"><rect x="0" y="10" width="80" height="72"/></clipPath></defs><g clip-path="url(#${id})"><g ${anim('print', 5)}><path d="M16 8h48v66l-6-5-6 5-6-5-6 5-6-5-6 5-6-5-6 5z" fill="#f3f7ff"/><path d="M25 24h30M25 35h30M25 46h17" fill="none" stroke="var(--t)" stroke-width="4" stroke-linecap="round"/></g></g><rect x="4" y="2" width="72" height="12" rx="6" fill="currentColor"/>`); },
+        person: picture2(84, 84, `<g ${stroke} stroke-width="3"><circle cx="42" cy="42" r="24" ${anim('ring', 2.8, 0, 'transform-origin:42px 42px')}/><circle cx="42" cy="42" r="24" ${anim('ring', 2.8, 1.4, 'transform-origin:42px 42px')}/></g><circle cx="42" cy="42" r="25" fill="currentColor"/><g fill="var(--t)"><circle cx="42" cy="35" r="8"/><path d="M27 56c2-8 8-11 15-11s13 3 15 11z"/></g>`),
+        coffee: picture2(108, 100, `<g ${stroke} stroke-width="4">${[30, 48, 66].map((x, i) => `<path d="M${x} 10c-6 7 6 11 0 18" ${anim('steam', 3.2, i * .8)}/>`).join('')}</g><path d="M8 36h80v22a30 30 0 0 1-30 30H38A30 30 0 0 1 8 58z" fill="#fff4de"/><path d="M88 44h5a12 12 0 0 1 0 24h-8" fill="none" stroke="#fff4de" stroke-width="7"/><ellipse cx="48" cy="37" rx="40" ry="7" fill="#4a2806"/><path d="M2 96h92" ${stroke} stroke-width="5"/>`),
+        cart: picture2(92, 72, `<g ${anim('roll', 5.5)}><path d="M6 10h12l9 36h42l10-28H22" ${stroke} stroke-width="5"/><circle cx="33" cy="60" r="6" fill="currentColor"/><circle cx="62" cy="60" r="6" fill="currentColor"/></g>`),
+        keys: picture2(112, 60, [[0, 0, 0], [30, 0, .9], [60, 0, .4], [0, 32, 1.6], [30, 32, .2], [60, 32, 1.2]].map(([x, y, w]) => `<rect x="${x}" y="${y}" width="24" height="26" rx="6" fill="currentColor" ${anim('key', 3, w)}/>`).join('') + '<rect x="90" y="0" width="22" height="58" rx="6" fill="#fff" opacity=".9"/><path d="M96 24h10M96 36h10" stroke="var(--t)" stroke-width="4" stroke-linecap="round"/>')
+    };
+    const ART_OF = { 'money-bill-wave': 'bars', wallet: 'bars', coins: 'bars', 'sack-dollar': 'bars', 'building-columns': 'bars', 'chart-line': 'bars', 'chart-pie': 'bars', 'chart-column': 'bars', 'file-invoice': 'receipt', receipt: 'receipt', 'cash-register': 'receipt', 'clipboard-list': 'receipt', 'list-check': 'receipt', users: 'person', 'user-tie': 'person', 'id-card': 'person', fingerprint: 'person', 'mug-hot': 'coffee', 'cart-shopping': 'cart', 'basket-shopping': 'cart', store: 'cart', shop: 'cart', calculator: 'keys' };
+    const artFor = app => {
+        const a = !app.picture && ART[ART_OF[app.icon]];
+        if (a) { const t = make('template'); t.innerHTML = typeof a === 'function' ? a() : a; return t.content.firstElementChild; } // fixed drawings from this file
+        const p = make('span', `art plain${app.picture ? ' pic' : ''}`); p.append(icon(app)); return p;
+    };
+    let tilesShown = '';
+    const drawTiles = seen => {
+        const day = document.body.dataset.day === 'day', last = remember('last');
+        const list = day && seen.some(a => a.id === last) ? [seen.find(a => a.id === last), ...seen.filter(a => a.id !== last)] : seen;
+        const n = list.length, vars = { rows2: 1 + Math.ceil((n - 1) / 2), rows4: Math.ceil((n + 1) / 4), cols: n < 4 ? 4 : n < 8 ? n : Math.min(8, Math.ceil(n / 2)), colsT: n < 7 ? 3 : 4 };
+        for (const k in vars) $('tiles').style.setProperty(`--${k}`, vars[k]);
+        const cells = n + 1, key = document.body.dataset.day + list.map(a => a.id).join(); // the same apps again: no new entrance
+        $('tiles').classList.toggle('still', tilesShown === key); tilesShown = key;
+        $('tiles').replaceChildren(...list.map((app, i) => {
+            const t = linkTo(app, 'tile'), out = app.newTab && make('i', 'fas fa-arrow-up-right-from-square out'); t.style.setProperty('--n', Math.min(i, 9));
+            if (!day) { const face = make('span', 'face'); face.append(badge(app)); if (out) face.append(out); t.append(face, make('b', '', app.name)); return t; }
+            if (!i) { t.classList.add('big'); if (app.id === last) t.append(make('small', 'first', 'Last opened')); }
+            else if (i === list.length - 1) { t.style.setProperty('--rest', cells % 4 ? 5 - cells % 4 : 1); if (list.length % 2 === 0) t.classList.add('pair'); }
+            t.append(artFor(app), make('b', '', app.name)); if (!i && app.id === last) t.append(make('small', '', 'Tap to continue')); if (out) t.append(out);
+            return t;
+        }));
+    };
+    document.addEventListener('click', e => { const a = e.target.closest?.('a[data-view]'); if (a && a.target === '_blank') remember('last', a.dataset.view); });
+
     // ---------- Drawing ----------
     const picture = app => { const img = make('img'); img.src = app.picture; img.alt = ''; return img; };
     const icon = app => app.picture ? picture(app) : make('i', `fas fa-${app.icon}`);
@@ -747,11 +830,7 @@
         $('bar').replaceChildren(mark, make('div', 'sec', 'Main'), first, make('div', 'sec', 'Apps'), ...rest); filter();
         const slide = make('div', 'pill'); slide.id = 'dockMark';
         $('dockBar').replaceChildren(slide, ...items('dock-item')); dock.layout(); rail.layout();
-        $('tiles').replaceChildren(...seen.map(app => {
-            const t = linkTo(app, 'tile'), face = make('span', 'face'); face.append(badge(app));
-            if (app.newTab) face.append(make('i', 'fas fa-arrow-up-right-from-square out'));
-            t.append(face, make('b', '', app.name)); return t;
-        }));
+        drawTiles(seen);
         if (!seen.length) $('tiles').append(make('p', '', 'No apps yet. An Admin can add them in Settings.'));
         drawRows();
     };
@@ -786,12 +865,26 @@
         menu.moved(view, !!app);
         if (view !== 'settings' && current === 'settings') saveLook().then(() => { if (current !== 'settings' && !lookBusy) useLook(savedLook); }); // a choice that could not be saved is dropped
         if (view === 'settings' && current !== 'settings') enterSettings();
-        current = view;
+        if (app && current !== view) { remember('last', app.id); }
+        document.body.dataset.page = view === 'home' || view === 'settings' ? view : 'app';
+        const cameHome = view === 'home' && current && current !== 'home'; current = view;
+        if (cameHome) drawTiles(apps.filter(a => !a.hidden));
     }
     addEventListener('hashchange', route);
 
-    const tick = () => { const d = new Date(); $('time').textContent = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }); $('date').textContent = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }); };
-    tick(); setInterval(tick, 10000);
+    // ---------- Home follows the clock ----------
+    // ?home=day, ?home=evening or ?home=night at the end of the address shows that style at any time
+    const forced = new URLSearchParams(location.search).get('home');
+    const partOf = h => ['day', 'evening', 'night'].includes(forced) ? forced : h >= 5 && h < 17 ? 'day' : h >= 17 && h < 19 ? 'evening' : 'night';
+    const tick = () => {
+        const d = new Date(), part = partOf(d.getHours()), h = { day: 9, evening: 18, night: 20 }[forced] ?? d.getHours(), two = n => String(n).padStart(2, '0');
+        const text = `${two(d.getHours())}:${two(d.getMinutes())}`; if ($('time').textContent !== text) $('time').replaceChildren(two(d.getHours()), make('i', '', ':'), two(d.getMinutes()));
+        $('greet').textContent = h >= 5 && h < 12 ? 'Good morning' : h >= 12 && h < 17 ? 'Good afternoon' : 'Good evening';
+        $('date').textContent = d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: innerWidth < 400 ? 'short' : 'long' });
+        if (document.body.dataset.day !== part) { document.body.dataset.day = part; drawTiles(apps.filter(a => !a.hidden)); }
+    };
+    tick(); setInterval(tick, 5000); document.addEventListener('visibilitychange', tick);
+    $('home').addEventListener('scroll', () => { $('sky').style.transform = `translateY(${-$('home').scrollTop}px)`; }, { passive: true });
 
     // ---------- Settings: login ----------
     let auth = null, admin = null, lastUse = 0;
