@@ -1,7 +1,7 @@
 {
   "id": "./index.html",
   "name": "JLW App Center",
-  "short_name": "Mrg Center",
+  "short_name": "AppCenter",
   "start_url": "./",
   "scope": "./",
   "display": "fullscreen",
