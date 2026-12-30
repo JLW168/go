@@ -22,6 +22,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Battambang:wght@400;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" media="print" onload="this.media='all'" crossorigin="anonymous" referrerpolicy="no-referrer">
+
     <style>
         :root {
             --bg: #040a1c; --bar: #070f24; --line: #22335a; --line-2: #2f4170; --field: #101d3e; --soft: #121f40;
@@ -299,7 +300,7 @@
         .art { position: absolute; right: .75rem; top: .75rem; height: 4.9rem; width: auto; color: var(--a); overflow: visible; } .big .art { right: 1.5rem; top: 50%; height: 7.5rem; margin-top: -3.75rem; }
         .big::before { content: ""; position: absolute; width: 11.5rem; height: 11.5rem; border-radius: 50%; right: -.75rem; top: 50%; margin-top: -5.75rem; background: #ffffff17; }
         .art.plain { display: flex; align-items: center; justify-content: center; width: 4.4rem; height: 4.4rem; border-radius: 50%; background: #ffffff1f; font-size: 1.7rem; animation: float 4s ease-in-out infinite; } .art.plain img { width: 100%; height: 100%; border-radius: 1.1rem; object-fit: cover; } .art.plain.pic { border-radius: 1.1rem; background: none; } .big .art.plain { width: 6.4rem; height: 6.4rem; margin-top: -3.2rem; font-size: 2.6rem; }
-        .art * { transform-box: view-box; }
+        .art * { transform-box: fill-box; transform-origin: 50% 50%; }
 
         /* Evening and night: the sky */
         #sky { position: absolute; left: 0; right: 0; top: 0; height: calc(var(--top) + var(--skyh) + 4rem); overflow: hidden; background-size: 100% calc(100% - 4rem) !important; background-repeat: no-repeat !important; -webkit-mask-image: linear-gradient(#000 calc(100% - 4rem), transparent); mask-image: linear-gradient(#000 calc(100% - 4rem), transparent); pointer-events: none; display: none; } #shell { --skyh: 17.5rem; }
@@ -362,8 +363,12 @@
 
         @keyframes rise { from { opacity: 0; transform: translateY(20px) scale(.97); } } @keyframes blink { 50% { opacity: .2; } } @keyframes twinkle { 50% { opacity: .2; } } @keyframes glow { 50% { transform: scale(1.12); opacity: .35; } } @keyframes drift { from { transform: translateX(-1.25rem); } to { transform: translateX(1.75rem); } }
         @keyframes sweep { 0%, 74% { transform: translateX(-160%) skewX(-18deg); } 100% { transform: translateX(480%) skewX(-18deg); } } @keyframes float { 50% { transform: translateY(-5px); } }
-        @keyframes steam { 0% { transform: translateY(8px); opacity: 0; } 40% { opacity: .8; } 100% { transform: translateY(-10px); opacity: 0; } } @keyframes grow { 0%, 12%, 100% { transform: scaleY(.25); } 50%, 85% { transform: scaleY(1); } } @keyframes print { 0%, 100% { transform: translateY(-58px); } 45%, 80% { transform: translateY(0); } }
-        @keyframes ring { 0% { transform: scale(.6); opacity: .9; } 100% { transform: scale(1.65); opacity: 0; } } @keyframes roll { 0% { transform: translateX(60px); opacity: 0; } 12% { opacity: 1; } 45%, 70% { transform: translateX(0); opacity: 1; } 100% { transform: translateX(-60px); opacity: 0; } } @keyframes key { 0%, 60%, 100% { opacity: .35; } 30% { opacity: 1; } }
+        /* Every picture stays visible all the time: it moves inside its tile, it never leaves it */
+        @keyframes steam { 0% { transform: translateY(7px); opacity: .15; } 45% { opacity: .9; } 100% { transform: translateY(-9px); opacity: .15; } } @keyframes grow { 0%, 100% { transform: scaleY(.55); } 50%, 75% { transform: scaleY(1); } }
+        @keyframes print { 0%, 100% { transform: translateY(-30px); } 45%, 80% { transform: translateY(0); } } @keyframes ring { 0% { transform: scale(.9); opacity: .9; } 100% { transform: scale(1.6); opacity: 0; } } @keyframes key { 0%, 60%, 100% { opacity: .45; } 30% { opacity: 1; } }
+        @keyframes push { 0%, 100% { transform: translateX(-6px); } 50% { transform: translateX(6px); } } @keyframes parcel { 0%, 100% { transform: translateY(-7px); } 40%, 70% { transform: translateY(0); } } @keyframes tilt { 0%, 100% { transform: rotate(-9deg); } 50% { transform: rotate(-3deg); } } @keyframes coin { 0%, 100% { transform: translateY(-5px) scaleX(1); } 50% { transform: translateY(4px) scaleX(.55); } }
+        @keyframes wave { 0%, 100% { transform: scaleY(1); } 50% { transform: scaleY(1.35); } } @keyframes scan { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(56px); } } @keyframes draw { 0% { stroke-dashoffset: 1; } 55%, 100% { stroke-dashoffset: 0; } } @keyframes dot { 0%, 50% { transform: scale(.5); opacity: .4; } 62%, 100% { transform: scale(1); opacity: 1; } }
+        @keyframes swing { 0%, 100% { transform: rotate(-12deg); } 50% { transform: rotate(12deg); } } @keyframes beat { 0%, 40%, 100% { transform: scale(1); } 20% { transform: scale(1.16); } 55% { transform: scale(1.08); } } @keyframes turn { to { transform: rotate(360deg); } } @keyframes side { 0%, 100% { transform: translateX(-4px); } 50% { transform: translateX(4px); } }
         @media (prefers-reduced-motion: reduce) { * { transition: none !important; } #home *, #home *::before, #home *::after, #sky *, #sky *::before { animation: none !important; } }
     </style>
 </head>
@@ -806,19 +811,27 @@
     // ---------- Home: the moving pictures of the live tiles ----------
     const stroke = 'fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"', anim = (name, time, wait = 0, more = '') => `style="animation:${name} ${time}s ${wait}s ease-in-out infinite;${more}"`;
     const picture2 = (w, h, body) => `<svg class="art" viewBox="0 0 ${w} ${h}" aria-hidden="true">${body}</svg>`;
+    // One picture for one icon, so two different icons never look the same
     const ART = {
-        bars: picture2(84, 72, [[4, 40], [25, 28], [46, 35], [67, 10]].map(([x, y], i) => `<rect x="${x}" y="${y}" width="14" height="${70 - y}" rx="3" fill="currentColor" ${anim('grow', 4.5, i * .15, `transform-origin:${x + 7}px 70px`)}/>`).join('')),
-        receipt: () => { const id = `slot${Math.random().toString(36).slice(2, 8)}`; return picture2(80, 80, `<defs><clipPath id="${id}"><rect x="0" y="10" width="80" height="72"/></clipPath></defs><g clip-path="url(#${id})"><g ${anim('print', 5)}><path d="M16 8h48v66l-6-5-6 5-6-5-6 5-6-5-6 5-6-5-6 5z" fill="#f3f7ff"/><path d="M25 24h30M25 35h30M25 46h17" fill="none" stroke="var(--t)" stroke-width="4" stroke-linecap="round"/></g></g><rect x="4" y="2" width="72" height="12" rx="6" fill="currentColor"/>`); },
-        person: picture2(84, 84, `<g ${stroke} stroke-width="3"><circle cx="42" cy="42" r="24" ${anim('ring', 2.8, 0, 'transform-origin:42px 42px')}/><circle cx="42" cy="42" r="24" ${anim('ring', 2.8, 1.4, 'transform-origin:42px 42px')}/></g><circle cx="42" cy="42" r="25" fill="currentColor"/><g fill="var(--t)"><circle cx="42" cy="35" r="8"/><path d="M27 56c2-8 8-11 15-11s13 3 15 11z"/></g>`),
-        coffee: picture2(108, 100, `<g ${stroke} stroke-width="4">${[30, 48, 66].map((x, i) => `<path d="M${x} 10c-6 7 6 11 0 18" ${anim('steam', 3.2, i * .8)}/>`).join('')}</g><path d="M8 36h80v22a30 30 0 0 1-30 30H38A30 30 0 0 1 8 58z" fill="#fff4de"/><path d="M88 44h5a12 12 0 0 1 0 24h-8" fill="none" stroke="#fff4de" stroke-width="7"/><ellipse cx="48" cy="37" rx="40" ry="7" fill="#4a2806"/><path d="M2 96h92" ${stroke} stroke-width="5"/>`),
-        cart: picture2(92, 72, `<g ${anim('roll', 5.5)}><path d="M6 10h12l9 36h42l10-28H22" ${stroke} stroke-width="5"/><circle cx="33" cy="60" r="6" fill="currentColor"/><circle cx="62" cy="60" r="6" fill="currentColor"/></g>`),
-        keys: picture2(112, 60, [[0, 0, 0], [30, 0, .9], [60, 0, .4], [0, 32, 1.6], [30, 32, .2], [60, 32, 1.2]].map(([x, y, w]) => `<rect x="${x}" y="${y}" width="24" height="26" rx="6" fill="currentColor" ${anim('key', 3, w)}/>`).join('') + '<rect x="90" y="0" width="22" height="58" rx="6" fill="#fff" opacity=".9"/><path d="M96 24h10M96 36h10" stroke="var(--t)" stroke-width="4" stroke-linecap="round"/>')
+        'money-bill-wave': picture2(98, 74, `<g ${anim('tilt', 5)}><rect x="12" y="12" width="66" height="38" rx="6" fill="currentColor" opacity=".5"/></g><rect x="4" y="28" width="74" height="42" rx="7" fill="currentColor"/><circle cx="41" cy="49" r="11" fill="var(--t)"/><path d="M14 40v0M14 58v0M68 40v0M68 58v0" stroke="var(--t)" stroke-width="7" stroke-linecap="round"/><g ${anim('coin', 3.2)}><circle cx="82" cy="20" r="14" fill="#ffe07a"/><path d="M82 13v14" stroke="#9a6a00" stroke-width="4" stroke-linecap="round"/></g>`),
+        'chart-column': picture2(84, 74, `<path d="M2 72h80" ${stroke} stroke-width="4" opacity=".7"/>` + [[6, 40], [26, 28], [46, 35], [66, 10]].map(([x, y], i) => `<rect x="${x}" y="${y}" width="13" height="${66 - y}" rx="3" fill="currentColor" ${anim('grow', 4, i * .35, 'transform-origin:50% 100%')}/>`).join('')),
+        'chart-line': picture2(92, 74, `<path d="M4 4v66h84" ${stroke} stroke-width="4" opacity=".6"/><path d="M12 56l20-18 16 10 32-34" ${stroke} stroke-width="5" opacity=".3"/><path pathLength="1" d="M12 56l20-18 16 10 32-34" ${stroke} stroke-width="6" stroke-dasharray="1" ${anim('draw', 4.5)}/><circle cx="80" cy="14" r="7" fill="#fff" ${anim('dot', 4.5)}/>`),
+        'file-invoice': picture2(80, 82, `<svg x="0" y="9" width="80" height="73" viewBox="0 9 80 73"><g ${anim('print', 5)}><path d="M16 8h48v66l-6-5-6 5-6-5-6 5-6-5-6 5-6-5-6 5z" fill="#f3f7ff"/><path d="M25 24h30M25 35h30M25 46h17M25 57h24" fill="none" stroke="var(--t)" stroke-width="4" stroke-linecap="round"/></g></svg><rect x="4" y="2" width="72" height="12" rx="6" fill="currentColor"/>`),
+        users: picture2(84, 84, `<g ${stroke} stroke-width="3"><circle cx="42" cy="42" r="24" ${anim('ring', 2.8)}/><circle cx="42" cy="42" r="24" ${anim('ring', 2.8, -1.4)}/></g><circle cx="42" cy="42" r="25" fill="currentColor"/><g fill="var(--t)"><circle cx="42" cy="35" r="8"/><path d="M27 56c2-8 8-11 15-11s13 3 15 11z"/></g>`),
+        fingerprint: picture2(84, 84, `<g ${stroke} stroke-width="4"><path d="M4 18V8a4 4 0 0 1 4-4h10M66 4h10a4 4 0 0 1 4 4v10M80 66v10a4 4 0 0 1-4 4H66M18 80H8a4 4 0 0 1-4-4V66" opacity=".55"/><path d="M20 58V40a22 22 0 0 1 44 0v14M31 66V40a11 11 0 0 1 22 0v24M42 40v30"/></g><path d="M10 14h64" stroke="#fff" stroke-width="4" stroke-linecap="round" ${anim('scan', 3.6)}/>`),
+        'mug-hot': picture2(108, 100, `<g ${stroke} stroke-width="4">${[30, 48, 66].map((x, i) => `<path d="M${x} 10c-6 7 6 11 0 18" ${anim('steam', 3.2, -i * .9)}/>`).join('')}</g><path d="M8 36h80v22a30 30 0 0 1-30 30H38A30 30 0 0 1 8 58z" fill="#fff4de"/><path d="M88 44h5a12 12 0 0 1 0 24h-8" fill="none" stroke="#fff4de" stroke-width="7"/><ellipse cx="48" cy="37" rx="40" ry="7" fill="#4a2806"/><path d="M2 96h92" ${stroke} stroke-width="5"/>`),
+        'cart-shopping': picture2(92, 78, `<g ${anim('push', 3.4)}><rect x="36" y="2" width="24" height="24" rx="4" fill="#ffd98a" ${anim('parcel', 3.4)}/><path d="M6 14h12l9 36h42l10-28H22" ${stroke} stroke-width="5"/><circle cx="33" cy="66" r="6" fill="currentColor"/><circle cx="62" cy="66" r="6" fill="currentColor"/></g>`),
+        shop: picture2(92, 80, `<rect x="12" y="30" width="68" height="47" rx="4" fill="#fff" opacity=".93"/><rect x="20" y="46" width="26" height="19" rx="3" fill="#ffcf5a" ${anim('key', 3)}/><rect x="55" y="45" width="17" height="32" rx="2" fill="var(--t)"/><circle cx="67" cy="62" r="2" fill="#fff"/><path d="M14 6h64l8 22H6z" fill="currentColor"/>${[0, 1, 2, 3, 4].map(i => `<path d="M${6 + i * 16} 27h16v5a8 8 0 0 1-16 0z" fill="${i % 2 ? '#fff' : 'currentColor'}" ${anim('wave', 2.6, -i * .4, 'transform-origin:50% 0')}/>`).join('')}`),
+        calculator: picture2(112, 60, [[0, 0, 0], [30, 0, -.9], [60, 0, -.4], [0, 32, -1.6], [30, 32, -.2], [60, 32, -1.2]].map(([x, y, w]) => `<rect x="${x}" y="${y}" width="24" height="26" rx="6" fill="currentColor" ${anim('key', 3, w)}/>`).join('') + '<rect x="90" y="0" width="22" height="58" rx="6" fill="#fff" opacity=".9"/><path d="M96 24h10M96 36h10" stroke="var(--t)" stroke-width="4" stroke-linecap="round"/>'),
+        'boxes-stacked': picture2(92, 78, `<g stroke="var(--t)" stroke-width="3"><rect x="4" y="42" width="40" height="34" rx="4" fill="currentColor"/><rect x="48" y="42" width="40" height="34" rx="4" fill="currentColor" opacity=".8"/><g ${anim('parcel', 3.4)}><rect x="26" y="8" width="40" height="34" rx="4" fill="#ffd98a"/><path d="M46 8v12"/></g><path d="M24 42v12M68 42v12"/></g>`),
+        clock: picture2(80, 80, `<circle cx="40" cy="40" r="35" ${stroke} stroke-width="5"/><svg x="0" y="0" width="80" height="80" overflow="visible"><g ${anim('turn', 8, 0, 'animation-timing-function:linear')}><circle cx="40" cy="40" r="30" fill="none"/><path d="M40 40V16" stroke="#fff" stroke-width="5" stroke-linecap="round"/></g></svg><path d="M40 40l13 8" ${stroke} stroke-width="5"/>`)
     };
-    const ART_OF = { 'money-bill-wave': 'bars', wallet: 'bars', coins: 'bars', 'sack-dollar': 'bars', 'building-columns': 'bars', 'chart-line': 'bars', 'chart-pie': 'bars', 'chart-column': 'bars', 'file-invoice': 'receipt', receipt: 'receipt', 'cash-register': 'receipt', 'clipboard-list': 'receipt', 'list-check': 'receipt', users: 'person', 'user-tie': 'person', 'id-card': 'person', fingerprint: 'person', 'mug-hot': 'coffee', 'cart-shopping': 'cart', 'basket-shopping': 'cart', store: 'cart', shop: 'cart', calculator: 'keys' };
-    const artFor = app => {
-        const a = !app.picture && ART[ART_OF[app.icon]];
-        if (a) { const t = make('template'); t.innerHTML = typeof a === 'function' ? a() : a; return t.content.firstElementChild; } // fixed drawings from this file
-        const p = make('span', `art plain${app.picture ? ' pic' : ''}`); p.append(icon(app)); return p;
+    // The other icons are shown themselves, large, each with a movement that suits it
+    const MOVE = { bell: 'swing', phone: 'swing', wrench: 'swing', tags: 'swing', 'ice-cream': 'swing', 'wine-glass': 'swing', utensils: 'swing', heart: 'beat', star: 'beat', envelope: 'beat', comments: 'beat', coins: 'beat', 'sack-dollar': 'beat', truck: 'side', video: 'side', link: 'side', wallet: 'side', 'credit-card': 'side', 'basket-shopping': 'side' };
+    const artFor = (app, used) => {
+        const a = !app.picture && !used.has(app.icon) && ART[app.icon]; used.add(app.icon);
+        if (a) { const t = make('template'); t.innerHTML = a; return t.content.firstElementChild; } // fixed drawings from this file
+        const p = make('span', `art plain${app.picture ? ' pic' : ''}`), i = icon(app); p.append(i); if (MOVE[app.icon] && !app.picture) { p.style.animation = 'none'; i.style.animation = `${MOVE[app.icon]} 3.2s ease-in-out infinite`; } return p;
     };
     let tilesShown = '';
     const drawTiles = seen => {
@@ -826,14 +839,14 @@
         const list = day && seen.some(a => a.id === last) ? [seen.find(a => a.id === last), ...seen.filter(a => a.id !== last)] : seen;
         const n = list.length, vars = { rows2: 1 + Math.ceil((n - 1) / 2), rows4: Math.ceil((n + 1) / 4), cols: n < 4 ? 4 : n < 8 ? n : Math.min(8, Math.ceil(n / 2)), colsT: n < 7 ? 3 : 4 };
         for (const k in vars) $('tiles').style.setProperty(`--${k}`, vars[k]);
-        const cells = n + 1, key = document.body.dataset.day + list.map(a => a.id).join(); // the same apps again: no new entrance
+        const used = new Set(), cells = n + 1, key = document.body.dataset.day + list.map(a => a.id).join(); // the same apps again: no new entrance
         $('tiles').classList.toggle('still', tilesShown === key); tilesShown = key;
         $('tiles').replaceChildren(...list.map((app, i) => {
             const t = linkTo(app, 'tile'), out = app.newTab && make('i', 'fas fa-arrow-up-right-from-square out'); t.style.setProperty('--n', Math.min(i, 9));
             if (!day) { const face = make('span', 'face'); face.append(badge(app)); if (out) face.append(out); t.append(face, make('b', '', app.name)); return t; }
             if (!i) { t.classList.add('big'); if (app.id === last) t.append(make('small', 'first', 'Last opened')); }
             else if (i === list.length - 1) { t.style.setProperty('--rest', cells % 4 ? 5 - cells % 4 : 1); if (list.length % 2 === 0) t.classList.add('pair'); }
-            t.append(artFor(app), make('b', '', app.name)); if (!i && app.id === last) t.append(make('small', '', 'Tap to continue')); if (out) t.append(out);
+            t.append(artFor(app, used), make('b', '', app.name)); if (!i && app.id === last) t.append(make('small', '', 'Tap to continue')); if (out) t.append(out);
             return t;
         }));
     };
