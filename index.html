@@ -6,11 +6,12 @@
     <title>JLW App Center</title>
 
     <!-- PWA -->
-    <link rel="manifest" href="./manifest.json">
+    <link rel="manifest" href="./index-manifest.json">
     <meta name="theme-color" content="#070f24">
+    <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-title" content="Mrg Center">
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black"> <!-- "black-translucent" leaves an empty strip at the bottom of the screen on many iPhones -->
     <link rel="apple-touch-icon" href="https://i.imgur.com/pXIH89h.jpeg">
     <link rel="icon" type="image/png" href="https://i.imgur.com/pXIH89h.jpeg">
 
@@ -266,6 +267,11 @@
         [data-bar="text"] #dockMore { width: 5.6rem; border-radius: 1.1rem; background: linear-gradient(165deg, #5e90f0e6, #2d56b2f0); border: 1px solid #bedaffa6; box-shadow: 0 12px 28px #2654ba6b, inset 0 1.5px 1px #ffffff8c; } [data-bar="text"] #dockMore i { display: none; }
         #dockMore[aria-current] { outline: 2px solid #fff; outline-offset: -4px; }
 
+        /* iPhone icons made with the old setting: fills the empty strip at the bottom */
+        @supports (-webkit-touch-callout: none) { @media (display-mode: standalone) { html { min-height: calc(100% + env(safe-area-inset-top)); } } }
+
+        #fullTip { display: flex; align-items: center; gap: .75rem; padding: .75rem; margin-bottom: .75rem; } #fullTip > i { font-size: 1.1rem; color: #c39bff; width: 1.5rem; text-align: center; } #fullTip p { flex: 1; min-width: 0; color: #fff; }
+
         /* Choosing a look */
         .looks { padding: .875rem .75rem .25rem; } .choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; } .choices.five { grid-template-columns: repeat(auto-fit, minmax(5.2rem, 1fr)); }
         .choices label { position: relative; margin: 0; text-align: center; } .choices input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
@@ -298,6 +304,7 @@
                 <button id="full" class="round-btn" aria-label="Full screen" hidden><i class="fas fa-expand"></i></button>
                 <a id="openSettings" class="round-btn" href="#settings" aria-label="Settings"><i class="fas fa-gear"></i></a>
             </header>
+            <div id="fullTip" class="panel" hidden><i class="fas fa-expand"></i><p></p><button class="btn main" id="install" hidden>Install</button><button class="round-btn" id="tipClose" aria-label="Close"><i class="fas fa-xmark"></i></button></div>
             <div class="home">
                 <div class="panel hello">
                     <img src="https://i.imgur.com/pXIH89h.jpeg" alt="JLW App Center Logo">
@@ -345,7 +352,7 @@
                         <fieldset class="field"><legend class="label">Background</legend><div class="choices five" id="pickBg"></div></fieldset>
                         <fieldset class="field"><legend class="label">Phone full screen</legend>
                             <div class="two" style="max-width:24rem"><label><input type="radio" name="full" value="on"><span>On</span></label><label><input type="radio" name="full" value="off"><span>Off</span></label></div>
-                            <p class="hint">On: opening an app hides the browser bars, on phones that allow it.</p>
+                            <p class="hint">On: the first tap hides the browser bars, on phones that allow it.</p>
                         </fieldset>
                     </div>
                     <div class="savebar" id="lookSave" hidden><p>You see this look now. Save it to show it to everyone.</p><button type="button" class="btn" id="lookUndo">Undo</button><button class="btn main" id="lookButton">Save look</button></div>
@@ -611,14 +618,39 @@
     $('find').oninput = () => { filter(); menu.setMark(); };
     $('find').onkeydown = e => { if (e.key === 'Enter') { const t = $('bar').querySelector('.tab:not([hidden])'); if (t && $('find').value.trim()) { $('find').value = ''; t.click(); filter(); menu.setMark(); } } };
 
-    // ---------- Phone full screen: hides the browser bars (Android; an iPhone needs "Add to Home Screen") ----------
-    const root = document.documentElement, phone = () => Math.min(screen.width, screen.height) < 600;
-    const canFull = !!root.requestFullscreen && document.fullscreenEnabled, isFull = () => !!document.fullscreenElement || matchMedia('(display-mode: fullscreen)').matches;
-    const goFull = () => root.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+    // ---------- Phone full screen ----------
+    // A website may only hide the browser bars after a tap, so the first tap anywhere does it, on Home and inside our own apps.
+    // Opened from its icon (index-manifest.json), the App Center is full screen from the start.
+    const root = document.documentElement, ua = navigator.userAgent, iPhone = /iPhone|iPod/.test(ua);
+    const phone = () => matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 768;
+    const canFull = !iPhone && !!(root.requestFullscreen || root.webkitRequestFullscreen) && (document.fullscreenEnabled ?? document.webkitFullscreenEnabled);
+    const nowFull = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+    const fromIcon = () => navigator.standalone === true || ['standalone', 'fullscreen'].some(m => matchMedia(`(display-mode: ${m})`).matches);
+    const goFull = async () => { try { await (root.requestFullscreen ? root.requestFullscreen({ navigationUI: 'hide' }) : root.webkitRequestFullscreen()); } catch { /* the phone said no */ } };
+    let wantsBars = false; // the person pressed the button to get the browser bars back
+    const typing = t => !!t?.closest?.('input, textarea, select, label, [contenteditable], a[target="_blank"], #full');
+    const onTap = e => { if (look.full === 'on' && !wantsBars && canFull && phone() && !nowFull() && !matchMedia('(display-mode: fullscreen)').matches && !typing(e.target)) goFull(); };
+    document.addEventListener('click', onTap, true);
+    // Camera, GPS questions and the Back button end full screen. A tap inside an app on the same website brings it back.
+    const watchTaps = frame => { try { frame.contentWindow.document.addEventListener('click', onTap, true); } catch { /* an app on another website: not allowed */ } };
     show($('full'), canFull && phone());
-    $('full').onclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else goFull(); };
-    document.addEventListener('fullscreenchange', () => { const on = !!document.fullscreenElement; $('full').firstElementChild.className = `fas fa-${on ? 'compress' : 'expand'}`; $('full').setAttribute('aria-label', on ? 'Leave full screen' : 'Full screen'); });
-    document.addEventListener('click', e => { if (e.target.closest?.('a[href^="#app/"]') && look.full === 'on' && phone() && canFull && !isFull()) goFull(); });
+    $('full').onclick = () => { if (nowFull()) { wantsBars = true; (document.exitFullscreen || document.webkitExitFullscreen).call(document); } else { wantsBars = false; goFull(); } };
+    ['fullscreenchange', 'webkitfullscreenchange'].forEach(n => document.addEventListener(n, () => { const on = nowFull(); $('full').firstElementChild.className = `fas fa-${on ? 'compress' : 'expand'}`; $('full').setAttribute('aria-label', on ? 'Leave full screen' : 'Full screen'); }));
+    // A short tip where a tap is not enough
+    let installer = null;
+    const fullTip = () => {
+        const inside = /FBAN|FBAV|Instagram|Line\/|Telegram|TikTok|musical_ly|; wv\)/i.test(ua) || (iPhone && !/Safari\//.test(ua));
+        const text = !phone() || fromIcon() || remember('fulltip') === '0' ? ''
+            : inside && !canFull ? `For full screen, open this page in ${iPhone ? 'Safari' : 'Chrome'}.`
+            : installer ? 'Install the App Center to open it in full screen.'
+            : iPhone ? 'For full screen: tap Share, then "Add to Home Screen", and open it from the new icon.' : '';
+        $('fullTip').querySelector('p').textContent = text; show($('install'), !!installer); show($('fullTip'), !!text);
+    };
+    addEventListener('beforeinstallprompt', e => { if (!phone()) return; e.preventDefault(); installer = e; fullTip(); });
+    addEventListener('appinstalled', () => { installer = null; show($('fullTip'), false); });
+    $('install').onclick = async () => { const i = installer; installer = null; show($('fullTip'), false); await i?.prompt(); };
+    $('tipClose').onclick = () => { remember('fulltip', '0'); show($('fullTip'), false); };
+    fullTip();
 
     // ---------- Drawing ----------
     const picture = app => { const img = make('img'); img.src = app.picture; img.alt = ''; return img; };
@@ -653,7 +685,7 @@
         frame.title = app.name; frame.src = app.url;
         frame.allow = 'geolocation; camera; microphone; clipboard-read; clipboard-write; fullscreen; web-share'; // the HR check-in needs GPS and camera
         const slow = setTimeout(() => { const a = make('a', 'btn', 'Open in a new tab'); a.href = app.url; a.target = '_blank'; a.rel = 'noopener'; wait.append(a); }, 12000);
-        frame.onload = () => { clearTimeout(slow); wait.remove(); };
+        frame.onload = () => { clearTimeout(slow); wait.remove(); watchTaps(frame); };
         box.append(frame, wait); $('main').append(box);
         const entry = { box, url: app.url }; frames.set(app.id, entry); return entry;
     };
