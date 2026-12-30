@@ -6,7 +6,6 @@
     <title>JLW App Center</title>
     <!-- Asks for the newest app list before anything else loads -->
     <script>if (!/[?&]trial/.test(location.search)) { window.firstList = fetch('https://firestore.googleapis.com/v1/projects/jlwhr168/databases/(default)/documents/appCenter/links', { cache: 'no-store' }); window.firstList.catch(function () {}); }</script>
-
     <!-- PWA -->
     <link rel="manifest" href="./index-manifest.json">
     <meta name="theme-color" content="#070f24">
