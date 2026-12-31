@@ -11,7 +11,7 @@
      ============================================================================ -->
 <html lang="en">
     <head>
-    <meta name="solaris-build" content="Inventory - Phase 26 - 28 Dec 2026">
+    <meta name="solaris-build" content="Inventory - Phase 26.1 - 31 Dec 2026">
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <!-- Zoom with two fingers is allowed. On iPhone and iPad this limit only stops the jump into a field, not the zoom -->
@@ -42779,7 +42779,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
 
     const UserManagement = ({ userProfile }) => {
         const { shops, users, usersLoading: loading } = useData();
-        const initialFormState = { name: '', email: '', role: 'Staff', status: 'Active', uid: '', photoUrl: '', allowAddProductPhoto: false, assignedShops: [], permissions: [] };
+        const initialFormState = { name: '', email: '', role: 'Staff', status: 'Active', uid: '', photoUrl: '', allowAddProductPhoto: false, allowInvSp: false, assignedShops: [], permissions: [] };
         const [formData, setFormData] = useState(initialFormState);
         const [password, setPassword] = useState(''); // NEW: Password state
         const [showPassword, setShowPassword] = useState(false);
@@ -43066,6 +43066,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                 uid: user.uid || user.id || '',
                 photoUrl: user.photoUrl || user.photoURL || '',
                 allowAddProductPhoto: Boolean(user.allowAddProductPhoto),
+                allowInvSp: user.allowInvSp === true,
                 assignedShops: Array.isArray(user.assignedShops) ? user.assignedShops : [],
                 permissions: Array.isArray(user.permissions) ? user.permissions : []
             });
@@ -43205,6 +43206,8 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                     status: formData.status || 'Active',
                     photoUrl: String(formData.photoUrl || '').trim(),
                     allowAddProductPhoto: Boolean(formData.allowAddProductPhoto),
+                    // Login to InvSp (stock count and product photos on a phone). InvSp reads this field; an Admin can always log in
+                    allowInvSp: Boolean(formData.allowInvSp),
                     assignedShops: formData.role === 'Admin' ? [] : (formData.assignedShops || []),
                     permissions: formData.role === 'Admin'
                         ? ['inventory', 'sales-report', 'customer-management', 'settings']
@@ -43236,6 +43239,8 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                 setIsSubmitting(false);
             }
         };
+
+        const isInvSpOn = formData.role === 'Admin' || Boolean(formData.allowInvSp);
 
         const handleToggleUserStatus = async (user) => {
             if (!user?.id) return;
@@ -43727,6 +43732,47 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                                         </button>
                                     </div>
 
+                                    {/* InvSp login (stock count and product photos on a phone). An Admin can always log in */}
+                                    <div className="bg-slate-900/60 p-3.5 rounded-xl border border-slate-700 flex items-center justify-between gap-3">
+                                        <div className="min-w-0">
+                                            <div className="text-xs font-bold uppercase text-slate-200 flex items-center gap-2">
+                                                <i className={`fas fa-mobile-alt ${isInvSpOn ? 'text-emerald-400' : 'text-slate-500'}`}></i>
+                                                <span>InvSp App</span>
+                                                <span className={`px-2 py-0.5 rounded-full text-[11px] font-black uppercase border ${
+                                                    isInvSpOn
+                                                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                                        : 'bg-slate-800 text-slate-400 border-slate-600'
+                                                }`}>
+                                                    {isInvSpOn ? 'ON' : 'OFF'}
+                                                </span>
+                                            </div>
+                                            <p className="text-[11px] text-slate-400 mt-0.5">
+                                                {formData.role === 'Admin' ? 'An Admin can always log in to InvSp.' : 'Turn ON to let this user log in to InvSp to count stock and update product photos.'}
+                                            </p>
+                                            {isInvSpOn && formData.role !== 'Admin' && (formData.assignedShops || []).length === 0 && (
+                                                <p className="text-[11px] text-amber-300 font-bold mt-0.5">Also choose at least one shop under Assigned Shops.</p>
+                                            )}
+                                        </div>
+                                        <button
+                                            type="button"
+                                            role="switch"
+                                            aria-checked={isInvSpOn}
+                                            aria-label="InvSp App"
+                                            disabled={formData.role === 'Admin'}
+                                            onClick={() => setFormData(prev => ({ ...prev, allowInvSp: !prev.allowInvSp }))}
+                                            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed ${
+                                                isInvSpOn ? 'bg-emerald-500' : 'bg-slate-600'
+                                            }`}
+                                            title={formData.role === 'Admin' ? 'An Admin can always log in to InvSp' : isInvSpOn ? 'Click to turn OFF InvSp for this user' : 'Click to turn ON InvSp for this user'}
+                                        >
+                                            <span
+                                                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                                                    isInvSpOn ? 'translate-x-5' : 'translate-x-0'
+                                                }`}
+                                            />
+                                        </button>
+                                    </div>
+
                                     {formData.role !== 'Admin' && (
                                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                                             <div className="bg-slate-900/60 p-3.5 rounded-xl border border-slate-700 space-y-2">
@@ -43968,7 +44014,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                                                 </td>
                                                 <td className="px-4 py-3 text-xs font-bold text-blue-300">
                                                     <div>{user.role || 'Staff'}</div>
-                                                    <div className="mt-1">
+                                                    <div className="mt-1 flex flex-wrap gap-1">
                                                         <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-semibold border ${
                                                             user.allowAddProductPhoto
                                                                 ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
@@ -43976,6 +44022,14 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                                                         }`}>
                                                             <i className="fas fa-camera text-[9px]"></i>
                                                             <span>Photo: {user.allowAddProductPhoto ? 'ON' : 'OFF'}</span>
+                                                        </span>
+                                                        <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-semibold border ${
+                                                            (user.role === 'Admin' || user.allowInvSp === true)
+                                                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                                                : 'bg-slate-800 text-slate-400 border-slate-700'
+                                                        }`}>
+                                                            <i className="fas fa-mobile-alt text-[9px]"></i>
+                                                            <span>InvSp: {user.role === 'Admin' || user.allowInvSp === true ? 'ON' : 'OFF'}</span>
                                                         </span>
                                                     </div>
                                                 </td>
