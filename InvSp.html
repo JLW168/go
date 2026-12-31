@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>InvSp</title>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="solaris-build" content="InvSp 1.1 - 31 Dec 2026">
+<meta name="solaris-build" content="InvSp 1.2 - 31 Dec 2026">
 <meta name="description" content="Daily stock count and product photos">
 <meta name="theme-color" content="#14233C">
 <meta name="mobile-web-app-capable" content="yes">
@@ -162,6 +162,7 @@ main{flex:1;padding-bottom:calc(86px + env(safe-area-inset-bottom))}
 @media (max-height:640px){.sure .info{display:none}.shot{width:76px;height:76px}.big{min-height:74px}.big output{font-size:56px}.save{height:52px}}
 @media (min-width:700px) and (min-height:760px){.layer{inset:24px 0;border-radius:20px;overflow:hidden;box-shadow:0 0 0 100vmax rgba(10,18,32,.55)}}
 @media (prefers-reduced-motion:reduce){*,*::before{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+.void .code{display:block;margin-top:14px;font-size:13px;opacity:.75;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -169,7 +170,7 @@ main{flex:1;padding-bottom:calc(86px + env(safe-area-inset-bottom))}
 <script>'use strict';
 // ---- InvSp: daily stock count and product photos. One file, no framework, plain web requests to Firestore ----
 const CFG = {"apiKey": "AIzaSyBamL7vk9oq4_lxIFgtTHtLrLMabne3b4A", "projectId": "pos2027-0101"};
-const VERSION = 'InvSp 1.1 - 31 Dec 2026';
+const VERSION = 'InvSp 1.2 - 31 Dec 2026';
 const DOCS = `projects/${CFG.projectId}/databases/(default)/documents`;
 const API = `https://firestore.googleapis.com/v1/${DOCS}`;
 const MAX_PHOTO = 40000;              // characters of the saved photo text: always below 40 KB
@@ -281,10 +282,10 @@ const path = (...parts) => parts.map(p => /^[A-Za-z_]\w*$/.test(p) ? p : `\`${p.
 const idOf = doc => doc.name.slice(doc.name.lastIndexOf('/') + 1);
 
 const cloud = {
-    async call(url, options = {}) {
+    async call(url, options = {}, ms) {
         for (let attempt = 0; ; attempt++) {
             const token = await auth.getToken(attempt > 0);
-            try { return await request(url, { ...options, headers: { Authorization: `Bearer ${token}`, ...(options.body ? { 'content-type': 'application/json' } : {}) } }); }
+            try { return await request(url, { ...options, headers: { Authorization: `Bearer ${token}`, ...(options.body ? { 'content-type': 'application/json' } : {}) } }, ms); }
             catch (e) { if (e.code !== 'UNAUTHENTICATED' || attempt) throw e; }
         }
     },
@@ -295,10 +296,25 @@ const cloud = {
             return { data: fromFields(d.fields), updateTime: d.updateTime };
         } catch (e) { if (e.code === 'NOT_FOUND') return null; throw e; }
     },
-    async query(from, { select, where }) {
+    // A request that got lost or came at a busy moment is tried again
+    async retry(work, tries = 3) {
+        for (let i = 1; ; i++) try { return await work(); } catch (e) { if (i >= tries || !['OFFLINE', 'UNAVAILABLE', 'INTERNAL', 'DEADLINE_EXCEEDED', 'ABORTED'].includes(e.code)) throw e; await wait(800 * i); }
+    },
+    // A long list comes in parts of 300, so a slow line does not have to finish all of it in one go
+    async all(from, select, onPart) {
+        const rows = [];
+        for (let after = ''; ;) {
+            const part = await this.retry(() => this.query(from, { select, after, limit: 300 }));
+            rows.push(...part); onPart?.(rows.length);
+            if (part.length < 300) return rows;
+            after = part[part.length - 1].id;
+        }
+    },
+    async query(from, { select, where, after, limit }) {
         const q = { from: [{ collectionId: from }], select: { fields: select.map(fieldPath => ({ fieldPath })) } };
+        if (limit) { q.orderBy = [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }]; q.limit = limit; if (after) q.startAt = { values: [{ referenceValue: `${DOCS}/${from}/${after}` }], before: false }; }
         if (where) q.where = { fieldFilter: { field: { fieldPath: where[0] }, op: where[1], value: where[2] } };
-        const rows = await this.call(`${API}:runQuery`, { method: 'POST', body: JSON.stringify({ structuredQuery: q }) });
+        const rows = await this.call(`${API}:runQuery`, { method: 'POST', body: JSON.stringify({ structuredQuery: q }) }, 45000);
         const last = rows.map(r => r.readTime).filter(Boolean).pop();
         if (last) skew = Date.parse(last) - Date.now();
         return rows.filter(r => r.document).map(r => ({ id: idOf(r.document), ...fromFields(r.document.fields) }));
@@ -308,7 +324,7 @@ const cloud = {
         return Number(r[0].result.aggregateFields.n.integerValue);
     },
     async commit(writes) {
-        const r = await this.call(`${API}:commit`, { method: 'POST', body: JSON.stringify({ writes }) });
+        const r = await this.call(`${API}:commit`, { method: 'POST', body: JSON.stringify({ writes }) }, 30000);
         if (r.commitTime) skew = Date.parse(r.commitTime) - Date.now();
         return r;
     },
@@ -436,7 +452,7 @@ const scanner = {
 // ---- What the app knows ----
 const S = {
     user: null, shops: [], shop: null, index: null, byId: new Map(), day: null, out: new Map(), again: {}, live: new Map(), pics: new Map(),
-    waiting: new Map(), items: [], shopId: '', tab: 'count', filter: 'todo', cat: '', find: '', lastError: ''
+    waiting: new Map(), items: [], allShops: null, isStockOff: false, problem: null, notes: [], step: '', loaded: 0, shopId: '', tab: 'count', filter: 'todo', cat: '', find: '', lastError: ''
 };
 const INDEX = 'system_settings/invsp_products';
 const HOUR = 3600e3;
@@ -465,61 +481,98 @@ function useIndex(index) {
     const items = index.rows.map(([id, code, barcode, name, cat, photo, off]) => ({ id, code, barcode, name: name || code, cat, photo: !!(photo || index.photos[id]), off: off || [], key: `${name} ${code} ${barcode}`.toLowerCase() }));
     items.sort((a, b) => a.cat.localeCompare(b.cat) || a.name.localeCompare(b.name, undefined, { numeric: true }));
     S.items = items; S.byId = new Map(items.map(p => [p.id, p]));
-    useShops(index.shops);
 }
 function useShops(all) {
-    S.shops = all.filter(s => s.stock !== false && (S.user.role === 'Admin' || (S.user.assignedShops || []).includes(s.id)));
+    if (!all) return;
+    S.allShops = all;
+    const mine = all.filter(s => S.user.role === 'Admin' || (S.user.assignedShops || []).includes(s.id)), managed = mine.filter(s => s.stock !== false);
+    // Shops without stock management are hidden, but never all of them: then the app would be empty
+    S.shops = managed.length ? managed : mine; S.isStockOff = !managed.length && mine.length > 0;
     S.shop = S.shops.find(s => s.id === (S.shop?.id || S.shopId)) || S.shops[0] || null;
 }
 const keepIndex = index => { useIndex(index); return store.set('kv', 'index', index); };
 const PRODUCT_FIELDS = ['name', 'code', 'barcode', 'category', 'categoryName', 'availableByShop'];
-const readShops = async () => (await cloud.query('shops', { select: ['name', 'manageStock'] })).map(s => ({ id: s.id, name: s.name || s.id, stock: s.manageStock !== false }));
+const readShops = () => cloud.retry(async () => (await cloud.query('shops', { select: ['name', 'manageStock'] })).map(s => ({ id: s.id, name: s.name || s.id, stock: s.manageStock !== false })));
+// Shops are few: read again after 12 hours, or at once while this login sees no shop with stock
+async function loadShops(isForced = false) {
+    const saved = await store.get('kv', 'shops');
+    if (saved) useShops(saved.list);
+    if (!isForced && saved && S.shop && !S.isStockOff && now() - saved.at < 12 * HOUR) return;
+    const list = await readShops(); useShops(list); await store.set('kv', 'shops', { list, at: now() });
+}
 
-async function buildIndex(doc) {
-    // Only one phone builds the list, the others wait for it
-    try { await cloud.commit([cloud.write(INDEX, [[['buildingAt'], now()]], { only: doc ? { updateTime: doc.updateTime } : { exists: false } })]); }
-    catch (e) { if (['FAILED_PRECONDITION', 'ALREADY_EXISTS'].includes(e.code)) return null; throw e; }
-    const [products, withPhoto, shops] = await Promise.all([
-        cloud.query('products', { select: PRODUCT_FIELDS }),
-        cloud.query('products', { select: ['__name__'], where: ['imageUrl', 'GREATER_THAN', { stringValue: '' }] }),
-        readShops()
-    ]);
-    const photos = new Set(withPhoto.map(p => p.id));
+// One document holds 1 MB at most, so a very long list is saved in parts
+const partId = i => (i ? `${INDEX}_${i + 1}` : INDEX);
+function listWrites(index, values, only) {
+    const parts = [[]], size = row => new Blob([JSON.stringify(row)]).size + 1; let n = 0;
+    for (const row of index.rows) { const k = size(row); if (n + k > 700000) { parts.push([]); n = 0; } parts[parts.length - 1].push(row); n += k; }
+    return parts.map((rows, i) => (i ? cloud.write(partId(i), [[['json'], JSON.stringify(rows)], [['asOf'], index.asOf]])
+        : cloud.write(INDEX, [[['json'], JSON.stringify(rows)], [['parts'], parts.length], [['n'], index.n], [['asOf'], index.asOf], ...values], { only })));
+}
+async function readParts(d) {
+    const rows = JSON.parse(d.json);
+    for (let i = 1; i < (d.parts || 1); i++) { const doc = await cloud.read(partId(i)); if (doc?.data.asOf !== d.asOf) return null; rows.push(...JSON.parse(doc.data.json)); }
+    return rows;
+}
+async function phoneId() { let id = await store.get('kv', 'phone'); if (!id) { id = newId(); await store.set('kv', 'phone', id); } return id; }
+
+// Reads all products once. Only the product list itself must work: when marking, photo check or sharing fails, this phone still gets its list
+async function buildIndex(doc, isAlone) {
+    let isShared = !isAlone;
+    if (isShared) try { await cloud.commit([cloud.write(INDEX, [[['buildingAt'], now()], [['buildingBy'], await phoneId()]], { only: doc ? { updateTime: doc.updateTime } : { exists: false } })]); }
+    catch (e) { if (['FAILED_PRECONDITION', 'ALREADY_EXISTS'].includes(e.code)) return null; isShared = false; S.notes.push(`mark: ${e.code}`); }
+    let products, withPhoto;
+    try {
+        S.step = 'products';
+        [products, withPhoto] = await Promise.all([
+            cloud.all('products', PRODUCT_FIELDS, n => { S.loaded = n; paintTop(); }),
+            cloud.retry(() => cloud.query('products', { select: ['__name__'], where: ['imageUrl', 'GREATER_THAN', { stringValue: '' }] })).catch(e => { S.notes.push(`photo check: ${e.code}`); return null; })
+        ]);
+    } catch (e) { if (isShared) cloud.commit([cloud.write(INDEX, [[['buildingAt'], 0]])]).catch(() => {}); throw e; }
+    const photos = new Set((withPhoto || []).map(p => p.id));
     const rows = products.filter(p => p.name || p.code).map(p => pack({ ...p, photo: photos.has(p.id) }));
-    const index = { rows, shops, n: products.length, asOf: now() - 60000, builtAt: now(), photos: {}, mode: modeOf(doc?.data.mode) };
-    const json = JSON.stringify(rows);
-    if (new Blob([json]).size > 950000) throw fail('TOO_MANY', 'Too many products for one list. Please tell the developer.');
-    await cloud.commit([cloud.write(INDEX, [[['json'], json], [['shops'], JSON.stringify(shops)], [['n'], index.n], [['asOf'], index.asOf], [['builtAt'], index.builtAt], [['photoAdds'], {}], [['buildingAt'], 0]])]);
+    // Without the photo check the list is made again the next day
+    const index = { rows, n: products.length, asOf: now() - 60000, builtAt: withPhoto ? now() : now() - 6 * 24 * HOUR, photos: {}, mode: modeOf(doc?.data.mode), isLocal: true };
+    if (isShared && products.length) try {
+        S.step = 'save list';
+        await cloud.commit(listWrites(index, [[['shops'], JSON.stringify(S.allShops || [])], [['builtAt'], index.builtAt], [['photoAdds'], {}], [['buildingAt'], 0]]));
+        index.isLocal = false;
+    } catch (e) { S.notes.push(`share: ${e.code}`); }
     return index;
 }
 async function loadIndex(isForced = false) {
-    if (!isForced && S.index && now() - S.index.checkedAt < 12 * HOUR) { // 1 small read: did an Admin change the setting, is there a newer list?
+    S.step = 'list';
+    if (!isForced && S.index?.rows.length && now() - S.index.checkedAt < 12 * HOUR) { // 1 small read: did an Admin change the setting, is there a newer list?
         const doc = await cloud.read(INDEX, ['mode', 'asOf']);
         if (doc && modeOf(doc.data.mode) !== S.index.mode) { S.index.mode = modeOf(doc.data.mode); await store.set('kv', 'index', S.index); }
-        if (doc && doc.data.asOf <= S.index.asOf) return;
+        if (doc?.data.asOf ? doc.data.asOf <= S.index.asOf : S.index.isLocal) return;
     }
-    for (let attempt = 0; attempt < 12; attempt++) {
-        const [doc, count] = await Promise.all([cloud.read(INDEX), cloud.count('products')]);
+    const me = await phoneId();
+    for (let attempt = 0; ; attempt++) {
+        S.step = 'list';
+        const [doc, count] = await Promise.all([cloud.retry(() => cloud.read(INDEX)), cloud.count('products').catch(e => { if (!attempt) S.notes.push(`number of products: ${e.code}`); return null; })]);
         const d = doc?.data;
-        const isBuilding = d?.buildingAt > now() - 90000;
-        if (d?.json && (isBuilding || (!isForced && now() - d.builtAt < 7 * 24 * HOUR))) {
-            const index = { rows: JSON.parse(d.json), shops: JSON.parse(d.shops), n: d.n, asOf: d.asOf, builtAt: d.builtAt, photos: d.photoAdds || {}, mode: modeOf(d.mode), checkedAt: now() };
-            if (count !== d.n && !isBuilding) {
+        const isBuilding = d?.buildingAt > now() - 60000 && d.buildingBy && d.buildingBy !== me; // another phone is making the list now
+        const rows = d?.json && (isBuilding || (!isForced && now() - d.builtAt < 7 * 24 * HOUR)) ? await readParts(d) : null;
+        if (rows?.length) {
+            const index = { rows, n: d.n, asOf: d.asOf, builtAt: d.builtAt, photos: d.photoAdds || {}, mode: modeOf(d.mode), checkedAt: now() };
+            if (count !== null && count !== d.n && !isBuilding) {
                 // New products only: they are read once and added to the shared list
+                S.step = 'new products';
                 const known = new Set(index.rows.map(r => r[0]));
-                const fresh = (await cloud.query('products', { select: PRODUCT_FIELDS, where: ['createdAt', 'GREATER_THAN', { timestampValue: new Date(d.asOf - 300000).toISOString() }] })).filter(p => !known.has(p.id));
+                const fresh = (await cloud.query('products', { select: PRODUCT_FIELDS, where: ['createdAt', 'GREATER_THAN', { timestampValue: new Date(d.asOf - 300000).toISOString() }] }).catch(e => { S.notes.push(`new products: ${e.code}`); return []; })).filter(p => !known.has(p.id));
                 if (d.n + fresh.length !== count && now() - d.builtAt > 24 * HOUR) { const built = await buildIndex(doc); if (built) return keepIndex({ ...built, checkedAt: now() }); }
-                else {
+                else if (d.n + fresh.length === count || fresh.length) {
                     index.rows.push(...fresh.filter(p => p.name || p.code).map(pack)); index.n = count; index.asOf = now() - 60000;
-                    await cloud.commit([cloud.write(INDEX, [[['json'], JSON.stringify(index.rows)], [['n'], count], [['asOf'], index.asOf]], { only: { updateTime: doc.updateTime } })]).catch(e => { if (e.code !== 'FAILED_PRECONDITION') throw e; });
+                    await cloud.commit(listWrites(index, [], { updateTime: doc.updateTime })).catch(e => { if (e.code !== 'FAILED_PRECONDITION') S.notes.push(`share: ${e.code}`); });
                 }
             }
             return keepIndex(index);
         }
-        if (!isBuilding) { const built = await buildIndex(doc); if (built) return keepIndex({ ...built, checkedAt: now() }); }
-        await wait(3000);
+        // Waits at most half a minute for the other phone, then makes its own list
+        if (!isBuilding || attempt >= 7) { const built = await buildIndex(doc, isBuilding || attempt >= 7); if (built) return keepIndex({ ...built, checkedAt: now() }); }
+        await wait(4000);
     }
-    throw fail('OFFLINE', 'The product list is not ready yet. Try again in a minute.');
 }
 
 // ---- Count sheet of one shop and one day: one document for everybody. Entry: counted|in system|time|name|approved by ----
@@ -770,6 +823,7 @@ const LOGIN_TEXT = {
     INVALID_EMAIL: 'This email address is not written correctly.', USER_DISABLED: 'This login is switched off. Ask an Admin.', TOO_MANY_ATTEMPTS_TRY_LATER: 'Too many tries. Wait about 15 minutes, then try again.',
     OFFLINE: 'No answer from the internet. Check the connection and try again.', PERMISSION_DENIED: 'The database refused to open your staff profile. Ask an Admin.', RESOURCE_EXHAUSTED: 'The daily database limit is used up. Try again later.'
 };
+const LOAD_TEXT = { ...LOGIN_TEXT, PERMISSION_DENIED: 'The database refused this. Send a picture of this page to the person who looks after the rules.' };
 function showLogin(message = '') {
     app.innerHTML = `<form class="login"><div class="brand">${LOGO}<b>InvSp</b></div><p>Count stock and update product photos. Use your Inventory login.</p>
         <div class="msg" role="alert" ${message ? '' : 'hidden'}>${esc(message)}</div>
@@ -808,10 +862,11 @@ function paintNet() {
     const n = S.out.size, off = !navigator.onLine || S.lastError === 'OFFLINE';
     el.className = 'net' + (off ? ' off' : n ? ' wait' : ''); el.lastElementChild.textContent = off ? (n ? `Offline, ${n} waiting` : 'Offline') : n ? (sender.isBusy ? `Sending ${n}` : `${n} to send`) : 'Saved';
 }
-const shopItems = () => S.shop ? S.items.filter(p => !p.off.includes(S.shop.id)) : [];
+// Photos need no shop: without one, all products are shown there
+const shopItems = () => S.shop ? S.items.filter(p => !p.off.includes(S.shop.id)) : S.tab === 'photo' ? S.items : [];
 function paintTop() {
     const top = $('.top'); if (!top) return;
-    $('.shop span', top).textContent = S.shop?.name || 'No shop';
+    $('.shop span', top).textContent = S.shop?.name || (S.allShops || S.problem ? 'No shop' : 'Loading...');
     const items = shopItems(), sum = { ok: 0, short: 0, over: 0 };
     items.forEach(p => { const e = entryOf(p.id); if (e && !isAgain(p.id)) sum[kindOf(e)]++; });
     const done = sum.ok + sum.short + sum.over, ticks = top.querySelectorAll('.ticks i'), n = ticks.length;
@@ -819,7 +874,7 @@ function paintTop() {
     const share = k => sum[k] ? Math.max(1, Math.round(sum[k] / Math.max(1, items.length) * n)) : 0;
     const marks = ['ok', 'over', 'short'].flatMap(k => Array(share(k)).fill(k));
     ticks.forEach((t, i) => { t.style.transitionDelay = (t.className || '') !== (marks[i] || '') ? `${Math.min(i, 24) * 12}ms` : ''; t.className = marks[i] || ''; });
-    $('.tape span', top).textContent = !items.length ? 'Loading products...' : done === items.length ? 'Everything is counted today' : 'Counted today'; $('.tape b', top).textContent = items.length ? `${fmt(done)} of ${fmt(items.length)}` : '';
+    $('.tape span', top).textContent = !items.length ? stateText()[0] + (!S.index && !S.problem && S.loaded ? `, ${fmt(S.loaded)} so far` : '') : done === items.length ? 'Everything is counted today' : 'Counted today'; $('.tape b', top).textContent = items.length ? `${fmt(done)} of ${fmt(items.length)}` : '';
     paintNet();
 }
 let paintTimer = 0;
@@ -861,16 +916,27 @@ function rowHtml(p) {
     const right = S.tab === 'photo' ? '' : again ? '<span class="tag again">Count again</span>' : e ? `<span class="qty ${kindOf(e)}"><b class="num">${fmt(e.q)}</b><small class="num">${e.q === e.s ? 'Match' : signed(e.q - e.s)}</small></span>` : '';
     return `<button class="row" data-id="${esc(p.id)}">${picHtml(p)}<span class="nm"><b>${esc(p.name)}</b><small>${esc([p.code, p.cat].filter(Boolean).join(', '))}</small></span>${right}</button>`;
 }
+// Why is nothing shown? [title, what to do, code for the developer]
+function stateText() {
+    const code = p => `${VERSION}. Step: ${p.step}. Code: ${p.code}`;
+    if (S.problem) return [S.problem.step === 'shops' ? 'The shops did not load' : 'The products did not load', S.problem.text, code(S.problem)];
+    if (!S.index) return ['Loading products', 'The first time takes a few seconds.'];
+    if (!S.items.length) return ['No products found', 'The product list of Inventory is empty for this login.', code({ step: 'products', code: 'EMPTY' })];
+    if (!S.allShops) return ['Loading shops', 'One moment.'];
+    if (!S.allShops.length) return ['No shops found', 'Inventory has no shop yet. Add one in Settings, Shop & Location.', code({ step: 'shops', code: 'EMPTY' })];
+    if (!S.shop) return ['No shop for this login', 'An Admin can assign a shop to you in Inventory: Settings, User & Permissions.', code({ step: 'shops', code: `NOT_ASSIGNED, ${S.user.role || 'no role'}` })];
+    return ['No products in this shop', 'All products are switched off for this shop in Inventory.'];
+}
 let more = null;
 function paintList(isKept = false) {
     const spot = $('.spot', app); if (!spot) return;
     app.querySelectorAll('[data-f]').forEach(b => b.setAttribute('aria-pressed', !S.find && b.dataset.f === S.filter));
     const items = visible(); more?.disconnect();
     if (!items.length) {
-        const text = !S.index ? ['Loading the product list', 'The first time takes a few seconds.'] : !S.shop ? ['No shop for this login', 'Ask an Admin to assign a shop to you in Inventory.']
+        const isState = !S.items.length || (!S.shop && S.tab !== 'photo'), text = isState ? stateText()
             : S.find ? ['Nothing found', `No product with "${S.find}" in this shop.`] : S.filter === 'todo' ? ['All counted', 'Nothing left to count in this list.'] : S.filter === 'nophoto' ? ['Every product has a photo', 'New products without a photo show here.'] : ['Nothing here yet', 'Tap "To count" and start with the first product.'];
-        spot.innerHTML = `<div class="void">${icon('frame', 56)}<b>${esc(text[0])}</b>${esc(text[1])}${S.find ? '<div><button class="btn quiet">Look in the database</button></div>' : ''}</div>`;
-        const b = $('.void button', spot); if (b) b.onclick = () => findInCloud(S.find);
+        spot.innerHTML = `<div class="void">${icon('frame', 56)}<b>${esc(text[0])}</b>${esc(text[1])}${text[2] ? `<small class="code">${esc(text[2])}</small><div><button class="btn main">Try again</button></div>` : S.find && !isState ? '<div><button class="btn quiet">Look in the database</button></div>' : ''}</div>`;
+        const b = $('.void button', spot); if (b) b.onclick = () => (text[2] ? loadAll(true) : findInCloud(S.find));
         return;
     }
     let shown = isKept ? Math.max(40, spot.querySelectorAll('.row').length) : 40;
@@ -1105,14 +1171,14 @@ function showSettings() {
         <div class="seg" role="group" aria-label="Colours">${[['auto', 'Automatic'], ['light', 'Day'], ['dark', 'Night']].map(([id, t]) => `<button data-t="${id}" aria-pressed="${id === mode}">${t}</button>`).join('')}</div>
         ${admin ? `<p>When staff save a count that is different:</p><button class="opt" data-m="direct" aria-pressed="${isDirect()}"><span>Change the stock at once<small>Fast, nobody checks it first</small></span></button><button class="opt" data-m="ask" aria-pressed="${!isDirect()}"><span>Ask for approval<small>Supervisor, Shop Manager or Admin updates the stock in Results</small></span></button>` : ''}
         ${isApprover() ? `<button class="opt" data-a="list">${icon('reload')}<span>Load the product list again<small>After many names or codes changed. Costs about ${fmt((S.index?.rows.length || 0) * 2)} reads</small></span></button>` : ''}
-        <button class="btn quiet wide" data-a="out">Sign out</button><p>${VERSION}</p>`);
+        <button class="btn quiet wide" data-a="out">Sign out</button><p>${VERSION}<br>${esc(S.user.role || 'No role')}, shops ${S.shops.length} of ${S.allShops?.length ?? '?'}, products ${S.items.length}${S.index ? ` (list of ${new Date(S.index.asOf + 7 * HOUR).toISOString().slice(0, 16).replace('T', ' ')}${S.index.isLocal ? ', this phone only' : ''})` : ''}${S.notes.length ? `<br>${esc(S.notes.join(', '))}` : ''}</p>`);
     v.addEventListener('click', async e => {
         const b = e.target.closest('button'); if (!b) return;
         if (b.dataset.t) { setTheme(b.dataset.t); v.querySelectorAll('[data-t]').forEach(x => x.setAttribute('aria-pressed', x === b)); }
         else if (b.dataset.m) {
             try { await cloud.commit([cloud.write(INDEX, [[['mode'], b.dataset.m]], { only: { exists: true } })]); S.index.mode = b.dataset.m; keepIndex(S.index); v.querySelectorAll('[data-m]').forEach(x => x.setAttribute('aria-pressed', x === b)); toast('Saved. Other phones follow the next time they open the app.'); }
             catch (err) { toast('Not saved. Check the internet and try again.'); }
-        } else if (b.dataset.a === 'list') { await closeLayer(); toast('Loading the product list...'); try { await loadIndex(true); go(S.tab); toast('The product list is new.'); } catch (err) { toast('Not loaded. Check the internet and try again.'); } }
+        } else if (b.dataset.a === 'list') { await closeLayer(); toast('Loading the product list...'); { const isDone = await loadAll(true) && !S.notes.length; go(S.tab); toast(isDone ? 'Products and shops are new.' : `Not everything loaded (${S.notes.join(', ') || S.problem?.code}). Check the internet and try again.`, '', null, 7000); } }
         else if (b.dataset.a === 'out') {
             if (S.out.size) { toast('Sending your work first...'); clearTimeout(sender.timer); S.out.forEach(x => { x.readyAt = 0; }); await sender.run(); const refused = [...S.out.values()].filter(x => x.isHeld);
                 if (refused.length && refused.length === S.out.size) return toast(`The database refused ${refused.length} of your updates. They cannot be sent.`, 'Delete them', async () => { for (const x of refused) await dropOut(x); paintNet(); $('[data-a=out]', v)?.click(); }, 12000);
@@ -1128,15 +1194,34 @@ async function start() {
     if (!S.user) return;
     S.shopId = await store.get('kv', 'shop') || ''; await openOut();
     const saved = await store.get('kv', 'index'); if (saved) useIndex(saved);
+    useShops((await store.get('kv', 'shops'))?.list);
     showApp(); if (S.shop) refreshDay(0);
-    try { await loadIndex(); if (!S.user || !$('.top')) return; const had = !!saved; if (!had || S.tab !== 'result') { const q = $('.box input', app)?.value; if (!q) showFinder(); } paintTop(); if (!S.day && S.shop) refreshDay(0); }
-    catch (e) {
-        console.warn('Product list:', e.code, e.message);
-        if (!S.index && $('.spot', app)) { $('.spot', app).innerHTML = `<div class="void">${icon('frame', 56)}<b>The product list did not load</b>${esc(LOGIN_TEXT[e.code] || e.message)}<div><button class="btn main">Try again</button></div></div>`; $('.void button', app).onclick = () => start(); }
-    }
-    sender.soon(300);
+    await loadAll(); sender.soon(300);
 }
-addEventListener('online', () => { S.lastError = ''; sender.tries = 0; sender.soon(300); paintNet(); });
+// Shops and products load one after the other. A problem is shown with its reason and can be tried again
+let loading = null;
+const loadAll = isForced => (loading = loading || loadNow(isForced).finally(() => { loading = null; }));
+async function loadNow(isForced = false) {
+    const user = S.user, hadShop = S.shop?.id, isGone = () => S.user !== user && S.user?.uid !== user.uid || !$('.top');
+    S.problem = null; S.notes = []; S.loaded = 0; paintSoon();
+    const work = async (step, run) => {
+        S.step = step;
+        try { await run(); } catch (e) {
+            if (e.code === 'SIGNED_OUT') return;
+            console.warn('Loading:', S.step, e.code, e.message); S.notes.push(`${S.step}: ${e.code || e.name}`);
+            if (step === 'shops' ? !S.shop : !S.index) S.problem = S.problem || { step: S.step, code: e.code || `${e.name} ${e.message}`, text: LOAD_TEXT[e.code] || e.message };
+        }
+    };
+    await work('shops', () => loadShops(isForced)); if (isGone()) return false;
+    if (S.shop && S.shop.id !== hadShop) refreshDay(0);
+    paintTop();
+    const before = S.index; await work('list', () => loadIndex(isForced)); if (isGone()) return false;
+    if (S.index !== before && S.tab !== 'result' && !layers.length && !$('.box input', app)?.value) showFinder();
+    paintTop(); paintSoon();
+    if (S.isStockOff && !S.problem) toast('Stock is switched off for all your shops. In Inventory, Settings, Shop & Location, turn on "Manage Inventory Stock for this Shop".', '', null, 9000);
+    return !S.problem;
+}
+addEventListener('online', () => { if (S.user && S.problem) loadAll(); S.lastError = ''; sender.tries = 0; sender.soon(300); paintNet(); });
 addEventListener('offline', paintNet);
 document.addEventListener('visibilitychange', () => {
     if (!S.user || !auth.user) return;
@@ -1151,7 +1236,7 @@ matchMedia('(prefers-color-scheme:dark)').addEventListener?.('change', () => the
     if (!await auth.restore()) return showLogin();
     S.user = await store.get('kv', 'profile');
     if (S.user?.uid === auth.user.uid) { // open at once from this phone, check the rights in the background
-        start(); loadProfile().then(() => S.index && useIndex(S.index)).catch(e => { if (e.code === 'NO_PROFILE' || /TOKEN_EXPIRED|USER_|INVALID_REFRESH|INVALID_GRANT/.test(e.code)) signedOut(e.code === 'NO_PROFILE' ? e.message : 'Please sign in again.'); });
+        start(); loadProfile().then(() => { useShops(S.allShops); paintSoon(); }).catch(e => { if (e.code === 'NO_PROFILE' || /TOKEN_EXPIRED|USER_|INVALID_REFRESH|INVALID_GRANT/.test(e.code)) signedOut(e.code === 'NO_PROFILE' ? e.message : 'Please sign in again.'); });
     } else {
         try { await loadProfile(); await start(); } catch (e) { if (e.code === 'OFFLINE') return showLogin(LOGIN_TEXT.OFFLINE); signedOut(e.code === 'NO_PROFILE' ? e.message : 'Please sign in again.'); }
     }
