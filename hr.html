@@ -683,7 +683,7 @@
     </script>
     
     <!-- 0MS PHASE 2: React Application JSX Source (compiled once & cached in IndexedDB) -->
-    <script type="text/jsx-source" id="app-jsx-source">
+    <script type="text/jsx-source" id="app-jsx-source" data-ready="v1_1dfxrjd_164ujlv">
         // --- SERVICE WORKER REGISTRATION (ROBUST UPDATE HANDLER) ---
         // This logic runs outside React to ensure it catches updates even if React fails.
         if ('serviceWorker' in navigator) {
@@ -29723,17 +29723,20 @@ service cloud.firestore {
 
             try {
                 // 4. Attempt Cache HIT first (0ms Babel download & 0ms transpile)
-                let compiledCode = await idb.get(codeHash);
+                // data-ready = fingerprint of the complete hr-compiled.js. A file that was cut off or changed while uploading is never used or saved.
+                const ready = sourceEl.dataset.ready;
+                const readyKey = codeHash + ':' + ready, ownKey = codeHash + ':own';
+                let compiledCode = await idb.get(readyKey) || await idb.get(ownKey);
 
                 // First start after an update: use the ready-compiled companion file if it belongs to exactly this code
                 if (!compiledCode) {
                     try {
-                        const res = await fetch('./hr-compiled.js?v=' + codeHash);
-                        const text = res.ok ? await res.text() : '';
-                        if (text.startsWith('/*hra:' + codeHash + '*/')) {
+                        const res = await fetch('./hr-compiled.js?v=' + codeHash + '-' + ready);
+                        const text = res.ok ? (await res.text()).replace(/\r\n/g, '\n').trimEnd() : '';
+                        if (text.startsWith('/*hra:' + codeHash + '*/') && hashSource(text) === ready) {
                             compiledCode = text;
-                            idb.set(codeHash, compiledCode);
-                        }
+                            idb.set(readyKey, compiledCode);
+                        } else console.warn('hr-compiled.js is missing, incomplete or from another version. The app prepares its code itself (slower first start).');
                     } catch (err) { /* file not uploaded or offline: compile here instead */ }
                 }
 
@@ -29749,15 +29752,20 @@ service cloud.firestore {
                         document.head.appendChild(babelScript);
                     });
                     compiledCode = window.Babel.transform(jsxCode, { presets: ['react'] }).code;
-                    idb.set(codeHash, compiledCode); // Persist asynchronously in background
+                    idb.set(ownKey, compiledCode); // Persist asynchronously in background
                 }
 
                 await waitForFirebase();
 
                 // 5. Execute pre-compiled JS directly
+                let broken = null;
+                const notice = (e) => { broken = e.error || new Error(e.message); };
+                window.addEventListener('error', notice);
                 const execScript = document.createElement('script');
                 execScript.textContent = compiledCode;
                 document.body.appendChild(execScript);
+                window.removeEventListener('error', notice);
+                if (broken) throw broken; // show the message below instead of an endless spinner
             } catch (error) {
                 console.error('JIT Bootstrapper failed:', error);
                 const splash = document.getElementById('splash-screen');
