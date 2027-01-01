@@ -3,9 +3,16 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <!-- SECURITY: only the scripts of this page and the addresses listed here may run or be contacted. Code that a hacker adds is blocked.
+         The two sha256 codes belong to the two scripts of this file. If you change even one letter INSIDE a script, its code must be made again,
+         or the page stays empty. Changing the title or the texts of the page is fine. -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-UFmzGpaVoJwKihYrjMKs44HyK8Etf0JSQ5iyDIDEGEU=' 'sha256-KK7DHCIb8vojlWjfDCsVer5dssLHs/E1EAC79T8UCNY=' https://www.gstatic.com/firebasejs/11.6.1/; style-src 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/; font-src https://fonts.gstatic.com https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/; img-src 'self' data: blob: https://i.imgur.com https://www.google.com/images/cleardot.gif; connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com; frame-src 'self' https:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+    <meta name="referrer" content="strict-origin-when-cross-origin">
     <title>JLW App Center</title>
     <!-- Asks for the newest app list before anything else loads -->
-    <script>if (!/[?&]trial/.test(location.search)) { window.firstList = fetch('https://firestore.googleapis.com/v1/projects/jlwhr168/databases/(default)/documents/appCenter/links', { cache: 'no-store' }); window.firstList.catch(function () {}); }</script>
+    <script>if (!/[?&]trial/.test(location.search)) { window.firstList = fetch('https://firestore.googleapis.com/v1/projects/jlwhr168/databases/(default)/documents/appCenter/links', { cache: 'no-store' }); window.firstList.catch(function () {}); }
+        // The fonts and icons further down load in the background and are switched on when they arrive
+        document.addEventListener('load', function (e) { if (e.target.dataset && 'late' in e.target.dataset) e.target.media = 'all'; }, true);</script>
     <!-- PWA -->
     <link rel="manifest" href="./index-manifest.json">
     <meta name="theme-color" content="#070f24">
@@ -20,8 +27,8 @@
     <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Battambang:wght@400;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" media="print" onload="this.media='all'" crossorigin="anonymous" referrerpolicy="no-referrer">
+    <link href="https://fonts.googleapis.com/css2?family=Battambang:wght@400;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" data-late>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" integrity="sha512-iecdLmaskl7CVkqkXNQ/ZH/XLlvWZOJyj7Yy7tcenmpD1ypASozpmT/E0iPtmFIB46ZmdtAc9eNBvH0H/ZpiBw==" media="print" data-late crossorigin="anonymous" referrerpolicy="no-referrer">
 
     <style>
         :root {
@@ -501,6 +508,7 @@
                     <label><input type="radio" name="show" value="yes"><span>Show</span></label>
                     <label><input type="radio" name="show" value="no"><span>Hide</span></label>
                 </div>
+                <p class="hint">Hide only removes the icon. Other people can still find the link, so never use a secret link here.</p>
             </fieldset>
             <fieldset class="field"><legend class="label">Color</legend><div class="colors" id="colors"></div></fieldset>
             <fieldset class="field"><legend class="label">Icon</legend>
@@ -521,6 +529,13 @@
 </dialog>
 
 <script type="module">
+    // Another website may not show the App Center inside itself. It could put invisible buttons on top and steal taps or the Admin password.
+    const trapped = (() => { if (window.top === window.self) return false; try { return window.top.location.origin !== location.origin; } catch { return true; } })();
+    if (trapped) {
+        const a = document.createElement('a'); a.href = location.origin + location.pathname; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Open the JLW App Center'; a.style.cssText = 'display:block;padding:2rem;color:#fff;text-align:center';
+        document.body.replaceChildren(a); throw new Error('The App Center does not run inside another website.');
+    }
+
     // ===================================================================================
     // Firebase project of the HR app. These values are public by design:
     // the database is protected by firestore.rules (only an Admin can change the app list).
@@ -560,6 +575,9 @@
     const PICTURE = /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/;
     // Only safe web links may ever be opened, whatever is in the database
     const safeUrl = value => { try { const u = new URL(value); return u.protocol === 'https:' || u.origin === location.origin ? u.href : ''; } catch { return ''; } };
+    // Our own addresses. Only apps from here may use the camera, GPS, microphone and clipboard, and only they are trusted with the whole window
+    const OWN = [location.origin, 'https://jlwapp.us', 'https://jlw168.github.io'];
+    const isOwn = url => { try { return OWN.includes(new URL(url).origin); } catch { return false; } };
     const clean = list => (Array.isArray(list) ? list : []).filter(a => a && a.id && a.name && safeUrl(a.url)).map(a => ({
         id: String(a.id), name: String(a.name).slice(0, 24), url: safeUrl(a.url),
         icon: ICONS.includes(a.icon) ? a.icon : 'globe', color: COLORS.includes(a.color) ? a.color : 'blue',
@@ -779,7 +797,7 @@
     const EDGE = 'appcenter:edge'; let edges = {}; try { edges = JSON.parse(localStorage.getItem(EDGE)) || {}; } catch { /* storage is off */ }
     const setEdge = (box, url, on) => { box.classList.toggle('edge', on); if (edges[url] === on) return; edges[url] = on; try { localStorage.setItem(EDGE, JSON.stringify(edges)); } catch { /* storage is off */ } };
     const checkEdge = async (box, frame, url) => {
-        const space = clockSpace(); if (!space) return;
+        const space = clockSpace(); if (!space || new URL(url).origin !== location.origin) return; // only our own pages can be looked at
         let doc = null; try { doc = frame.contentWindow.document; } catch { /* another website */ }
         try {
             const code = doc ? doc.documentElement.outerHTML : await (await fetch(url, { cache: 'force-cache' })).text();
@@ -878,8 +896,13 @@
     const openFrame = app => {
         const box = make('section', 'view app'), wait = make('div', 'wait'), frame = make('iframe');
         wait.append(make('div', 'spin'), make('span', '', `Loading ${app.name}…`));
-        frame.title = app.name; frame.src = app.url;
-        frame.allow = 'geolocation; camera; microphone; clipboard-read; clipboard-write; fullscreen; web-share'; // the HR check-in needs GPS and camera
+        frame.title = app.name;
+        if (isOwn(app.url)) frame.allow = 'geolocation; camera; microphone; clipboard-read; clipboard-write; fullscreen; web-share'; // the HR check-in needs GPS and camera
+        else { // a page of somebody else: it works, but cannot use the camera or GPS and cannot replace the App Center with a false login page
+            frame.allow = 'fullscreen';
+            frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads');
+        }
+        frame.src = app.url;
         const slow = setTimeout(() => { const a = make('a', 'btn', 'Open in a new tab'); a.href = app.url; a.target = '_blank'; a.rel = 'noopener'; wait.append(a); }, 12000);
         frame.onload = () => { clearTimeout(slow); wait.remove(); watchTaps(frame); checkEdge(box, frame, app.url); };
         box.classList.toggle('edge', edges[app.url] === true);
@@ -888,7 +911,7 @@
     };
     let current = '';
     function route() {
-        const hash = decodeURIComponent(location.hash.slice(1));
+        let hash = ''; try { hash = decodeURIComponent(location.hash.slice(1)); } catch { /* a broken link: show Home */ }
         const id = hash.startsWith('app/') ? hash.slice(4) : '';
         const app = id && (apps.find(a => a.id === id && !a.hidden && !a.newTab) || (id === current && frames.get(id)?.app)); // somebody working in an app keeps it, also when it was just removed
         const view = hash === 'settings' ? 'settings' : app ? app.id : 'home';
@@ -928,12 +951,13 @@
 
     // ---------- Settings: login ----------
     let auth = null, admin = null, lastUse = 0;
-    // This login is separate from the login inside the HR app and ends when the App Center is closed
+    // This login is separate from the login inside the HR app. It is kept only in memory, never saved on the device, and ends when the page is closed or reloaded
+    try { Object.keys(sessionStorage).filter(k => k.startsWith('firebase:') && k.endsWith(':app-center-settings')).forEach(k => sessionStorage.removeItem(k)); } catch { /* storage is off */ } // left by older versions
     const loadAuth = async () => {
         if (auth) return auth;
         const { a } = await loadStore(), m = await import(`${SDK}auth.js`);
         const own = a.initializeApp(firebaseConfig, 'app-center-settings');
-        auth = { m, own, it: m.initializeAuth(own, { persistence: m.browserSessionPersistence }) };
+        auth = { m, own, it: m.initializeAuth(own, { persistence: m.inMemoryPersistence }) };
         return auth;
     };
     const settingsView = name => ['checking', 'login', 'manage'].forEach(id => show($(id), id === name));
@@ -963,7 +987,7 @@
         try {
             const { it } = await loadAuth(); await it.authStateReady();
             if (it.currentUser) await letIn(it.currentUser); else settingsView('login');
-        } catch (e) { console.error(e); loginError(offline(e) ? 'No internet connection. Please try again.' : 'Settings could not be opened. Please try again.'); settingsView('login'); }
+        } catch (e) { console.error('Settings:', e.code || e.name); loginError(offline(e) ? 'No internet connection. Please try again.' : 'Settings could not be opened. Please try again.'); settingsView('login'); }
     }
     async function lock(text) {
         admin = null; useLook(savedLook); if ($('editor').open) $('editor').close();
@@ -980,7 +1004,7 @@
             const { m, it } = await loadAuth();
             await letIn((await m.signInWithEmailAndPassword(it, $('email').value.trim(), $('password').value)).user);
         } catch (err) {
-            console.error(err);
+            console.error('Login:', err.code || err.name); // never the whole error: it can hold the e-mail
             loginError(['auth/invalid-credential', 'auth/user-not-found', 'auth/wrong-password', 'auth/invalid-email'].includes(err.code) ? 'Wrong email or password.'
                 : err.code === 'auth/too-many-requests' ? 'Too many tries. Please wait a few minutes.'
                 : offline(err) ? 'No internet connection. Please try again.'
@@ -1004,7 +1028,7 @@
         });
     };
     const change = async edit => setApps((await save((list, l) => ({ apps: clean(edit(list)), look: l }))).apps);
-    const why = e => { console.error(e); return e.code === 'permission-denied' ? NO_RULES : e.code === 'full' ? 'The list is too big. Remove an app or a picture first.' : offline(e) ? 'Not saved: no internet connection.' : 'Not saved. Please try again.'; };
+    const why = e => { console.error('Save:', e.code || e.name); return e.code === 'permission-denied' ? NO_RULES : e.code === 'full' ? 'The list is too big. Remove an app or a picture first.' : offline(e) ? 'Not saved: no internet connection.' : 'Not saved. Please try again.'; };
 
     function drawRows() {
         if (!admin) return;
