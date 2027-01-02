@@ -11,7 +11,7 @@
      ============================================================================ -->
 <html lang="en">
     <head>
-    <meta name="solaris-build" content="Inventory - Phase 26.3 - 2 Jan 2027">
+    <meta name="solaris-build" content="Inventory - Phase 26.4 - 2 Jan 2027">
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <!-- Zoom with two fingers is allowed. On iPhone and iPad this limit only stops the jump into a field, not the zoom -->
@@ -9390,6 +9390,8 @@
         { auditing: po.updatedAt, 'pending-approval': po.auditSubmittedAt, audited: po.approvedAt || po.auditedAt }[po.status]
     ];
     const transferDates = (t) => [t.transferDate || t.createdAt || t.updatedAt, { active: t.approvedAt, done: t.completedAt }[t.status]];
+    // Ordered cost minus audited cost per unit. null (shown as "-"): nothing received or no cost entered, so there is nothing to compare
+    const getCheckUp = (orderedCost, costPerUnit) => (costPerUnit > 0 ? (Number(orderedCost) || 0) - costPerUnit : null);
     const firstOfThisMonth = () => { const now = new Date(); return new Date(now.getFullYear(), now.getMonth(), 1); };
 
     // Generates a unique, non-duplicate product code.
@@ -17494,7 +17496,7 @@
                                 costPerUnit = (parseFloat(item.auditedTotalUSD) * rate) / auditedQty;
                             }
                         }
-                        const checkUp = originalCost - costPerUnit;
+                        const checkUp = getCheckUp(originalCost, costPerUnit);
 
                         // Only assign numeric type 'n' when value is a valid number; output clean blank string otherwise
                         const khrCell = hasAuditedKHR
@@ -17514,7 +17516,9 @@
                             khrCell,
                             usdCell,
                             { v: Number.isFinite(costPerUnit) ? costPerUnit : 0, t: 'n', s: { ...defaultStyle, numFmt: '#,##0' } },
-                            { v: Number.isFinite(checkUp) ? checkUp : 0, t: 'n', s: { ...defaultStyle, numFmt: '#,##0.00' } }
+                            checkUp === null
+                                ? { v: '-', s: { ...defaultStyle, alignment: { horizontal: 'right' } } }
+                                : { v: Number.isFinite(checkUp) ? checkUp : 0, t: 'n', s: { ...defaultStyle, numFmt: '#,##0.00' } }
                         ]);
                     } else {
                         const qty = Number(item.quantity) || 0;
@@ -17653,7 +17657,7 @@
                                                     costPerUnit = ((parseFloat(item.auditedTotalUSD) || 0) * rate) / auditedQty;
                                                 }
                                             }
-                                            const checkUp = originalCost - costPerUnit;
+                                            const checkUp = getCheckUp(originalCost, costPerUnit);
                                             const audTotalKHR = item.auditedTotalKHR != null ? khrFormatter.format(item.auditedTotalKHR) : '';
                                             const audTotalUSD = item.auditedTotalUSD != null ? usdFormatter.format(item.auditedTotalUSD) : '';
                                             
@@ -17669,7 +17673,7 @@
                                                     <td className="border border-slate-300 p-1 text-right font-bold bg-slate-100" style={{ textAlign: 'right' }}>{audTotalUSD}</td>
                                                     <td className="border border-slate-300 p-1 text-right" style={{ textAlign: 'right' }}>{khrFormatter.format(costPerUnit.toFixed(2))}</td>
                                                     <td className="border border-slate-300 p-1 text-right" style={{ textAlign: 'right' }}>
-                                                        <div>{checkUp > 0 ? '+' : ''}{khrFormatter.format(checkUp.toFixed(2))}</div>
+                                                        <div>{checkUp === null ? '-' : `${checkUp > 0 ? '+' : ''}${khrFormatter.format(checkUp.toFixed(2))}`}</div>
                                                         {item.auditNote && <div className="text-[11px] text-slate-600 italic mt-0.5">Note: {item.auditNote}</div>}
                                                     </td>
                                                 </tr>
@@ -17834,7 +17838,7 @@
                         costPerUnit = (safeTotalUSD * rate) / auditedQty;
                     }
                 }
-                const checkUp = (Number(item.originalCost) || 0) - costPerUnit;
+                const checkUp = getCheckUp(item.originalCost, costPerUnit);
 
                 // Explicitly construct the object to be saved to prevent any 'undefined' fields.
                 return {
@@ -17856,7 +17860,7 @@
                     auditedQty: auditedQty,
                     auditedTotalKHR: safeTotalKHR,
                     auditedTotalUSD: safeTotalUSD,
-                    checkUp: parseFloat(checkUp.toFixed(2)) || 0,
+                    checkUp: checkUp === null ? null : parseFloat(checkUp.toFixed(2)) || 0,
                 };
             });
         };
@@ -18622,7 +18626,7 @@
                                         costPerUnit = (Math.max(0, parseFloat(item.auditedTotalUSD) || 0) * rate) / audQty;
                                     }
                                 }
-                                const checkUp = (Number(item.originalCost) || 0) - costPerUnit;
+                                const checkUp = getCheckUp(item.originalCost, costPerUnit);
 
                                 return (
                                     <tr key={`${item.productId}_${idx}`} className={!liveCatalogProduct ? 'bg-red-950/25 hover:bg-red-950/35' : 'hover:bg-slate-700/40'}>
@@ -18679,7 +18683,7 @@
                                             ៛{khrFormatter.format(Math.round(costPerUnit))}
                                         </td>
                                         <td className={`px-2 py-2 text-right font-mono text-xs sm:text-sm font-bold ${checkUp < 0 ? 'text-red-400' : checkUp > 0 ? 'text-emerald-400' : 'text-slate-400'}`}>
-                                            {checkUp > 0 ? '+' : ''}{khrFormatter.format(Math.round(checkUp))}
+                                            {checkUp === null ? '-' : `${checkUp > 0 ? '+' : ''}${khrFormatter.format(Math.round(checkUp))}`}
                                         </td>
                                         <td className="px-2 py-2 text-center space-x-2">
                                             <button type="button" disabled={isSubmitting} onClick={() => handleOpenNoteModal(idx)} className="text-amber-400 hover:text-amber-300 p-1 disabled:opacity-50" title="Add/Edit Audit Note">
