@@ -11,7 +11,7 @@
      ============================================================================ -->
 <html lang="en">
     <head>
-    <meta name="solaris-build" content="Inventory - Phase 26.2 - 2 Jan 2027">
+    <meta name="solaris-build" content="Inventory - Phase 26.3 - 2 Jan 2027">
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <!-- Zoom with two fingers is allowed. On iPhone and iPad this limit only stops the jump into a field, not the zoom -->
@@ -7861,18 +7861,31 @@
                     const store = this.getOverrides(collectionName);
                     const metaMap = this._getMetaMap(collectionName);
 
+                    // The other tab's save reached the cloud: from now on the cloud's copy counts here, too
+                    if (type === 'SAVED') {
+                        const meta = metaMap.get(docId);
+                        if (meta) metaMap.set(docId, { ...meta, persisted: true, persistedAtMs: Date.now() });
+                        setTimeout(() => this.notify(collectionName), 2100);
+                        return;
+                    }
+                    if (type === 'REFUSED') {
+                        this._dropOverride(collectionName, docId);
+                        this.notify(collectionName);
+                        return;
+                    }
+
                     if (type === 'UPSERT' && data) {
                         const nextUpserts = { ...store.upserts, [docId]: { ...(store.upserts[docId] || {}), ...data, id: docId } };
                         const nextDeleted = (Array.isArray(store.deleted) ? store.deleted : []).filter(id => id !== docId);
                         this._setOverridesStore(collectionName, { upserts: nextUpserts, deleted: nextDeleted }, false);
-                        metaMap.set(docId, { createdAtMs: Date.now(), persisted: false, persistedAtMs: 0, type: 'upsert' });
+                        metaMap.set(docId, { createdAtMs: Date.now(), persisted: false, persistedAtMs: 0, type: 'upsert', isFromOtherTab: true });
                         this.notify(collectionName);
                     } else if (type === 'DELETE') {
                         const nextUpserts = { ...store.upserts };
                         delete nextUpserts[docId];
                         const nextDeleted = Array.from(new Set([...(Array.isArray(store.deleted) ? store.deleted : []), docId]));
                         this._setOverridesStore(collectionName, { upserts: nextUpserts, deleted: nextDeleted }, false);
-                        metaMap.set(docId, { createdAtMs: Date.now(), persisted: false, persistedAtMs: 0, type: 'delete' });
+                        metaMap.set(docId, { createdAtMs: Date.now(), persisted: false, persistedAtMs: 0, type: 'delete', isFromOtherTab: true });
                         this.notify(collectionName);
                     }
                 };
@@ -7951,6 +7964,24 @@
             this._getMetaMap(collectionName).delete(docId);
         },
 
+        // The cloud refused a save or delete: show the cloud's copy again and tell the user
+        _dropOverride(collectionName, docId) {
+            this.clearOverride(collectionName, docId);
+            const current = this.getOverrides(collectionName);
+            if ((current.deleted || []).includes(docId)) this._setOverridesStore(collectionName, { ...current, deleted: current.deleted.filter(id => id !== docId) }, true);
+        },
+        _onRefused(collectionName, docId, err) {
+            console.error(`Cloud refused ${collectionName}/${docId}:`, err?.code || err?.message);
+            this._dropOverride(collectionName, docId);
+            this.notify(collectionName);
+            this._broadcastMutation({ type: 'REFUSED', collectionName, docId });
+            window.dispatchEvent(new CustomEvent('solaris-save-refused', { detail: { code: err?.code || '' } }));
+        },
+        // Confirmed by the cloud. A tab that was closed before it could say so counts as confirmed after one minute.
+        _isConfirmed(meta) {
+            return !meta || meta.persisted || Boolean(meta.isFromOtherTab && Date.now() - meta.createdAtMs > 60000);
+        },
+
         // Reconciles RAM overrides against a fresh Firestore snapshot so confirmed docs never stay pinned
         reconcileWithSnapshot(collectionName, cloudDocs = []) {
             if (!collectionName || !Array.isArray(cloudDocs)) return;
@@ -7962,7 +7993,7 @@
             const nextUpserts = { ...(store.upserts || {}) };
             Object.keys(nextUpserts).forEach(docId => {
                 const meta = metaMap.get(docId);
-                if (cloudIdSet.has(docId) && (!meta || meta.persisted)) {
+                if (cloudIdSet.has(docId) && this._isConfirmed(meta)) {
                     delete nextUpserts[docId];
                     metaMap.delete(docId);
                     changed = true;
@@ -7971,7 +8002,7 @@
 
             const nextDeleted = (Array.isArray(store.deleted) ? store.deleted : []).filter(docId => {
                 const meta = metaMap.get(docId);
-                if (!cloudIdSet.has(docId) && (!meta || meta.persisted)) {
+                if (!cloudIdSet.has(docId) && this._isConfirmed(meta)) {
                     metaMap.delete(docId);
                     changed = true;
                     return false;
@@ -8170,9 +8201,16 @@
 
             // Always persist to Firestore / IndexedDB with automatic retry if a transient stream error occurs
             const performWrite = (attempt = 1) => {
-                const writePromise = isNew
-                    ? targetRef.set(dataWithTimestamp)
-                    : targetRef.set(dataWithTimestamp, { merge: true });
+                let writePromise;
+                try {
+                    writePromise = isNew
+                        ? targetRef.set(dataWithTimestamp)
+                        : targetRef.set(dataWithTimestamp, { merge: true });
+                } catch (err) { // data that cannot be saved; the caller shows the message
+                    this._dropOverride(collectionName, finalId);
+                    this.notify(collectionName);
+                    throw err;
+                }
 
                 writePromise
                     .then(() => {
@@ -8181,6 +8219,7 @@
                         if (existingMeta && existingMeta.type === 'upsert') {
                             metaMap.set(finalId, { ...existingMeta, persisted: true, persistedAtMs: Date.now() });
                         }
+                        this._broadcastMutation({ type: 'SAVED', collectionName, docId: finalId });
                         this.notify(collectionName);
                     })
                     .catch(err => {
@@ -8192,6 +8231,7 @@
                         if (err?.code === 'resource-exhausted' || /quota|exhausted|backoff/i.test(msg)) {
                             window.SolarisQuotaGuard?.trip();
                         }
+                        this._onRefused(collectionName, finalId, err);
                     });
             };
             performWrite(1);
@@ -8267,6 +8307,7 @@
                         if (existingMeta && existingMeta.type === 'delete') {
                             metaMap.set(docId, { ...existingMeta, persisted: true, persistedAtMs: Date.now() });
                         }
+                        this._broadcastMutation({ type: 'SAVED', collectionName, docId });
                         if (recordStores[collectionName]) {
                             recordStores[collectionName].remove(docId);
                             logRecordDelete(collectionName, docId);
@@ -8281,6 +8322,7 @@
                         if (err?.code === 'resource-exhausted' || /quota|exhausted|backoff/i.test(msg)) {
                             window.SolarisQuotaGuard?.trip();
                         }
+                        this._onRefused(collectionName, docId, err);
                     });
             };
             performDelete(1);
@@ -8385,8 +8427,9 @@
                     if (!meta.result) return;
                     docs.result.forEach(row => this.docs.set(row.id, reviveTimestamps(row.data)));
                     this.cachedList = null;
-                    this.watermarkMs = meta.result.watermarkMs;
-                    this.downloadedAtMs = meta.result.downloadedAtMs;
+                    const isMarkWrong = meta.result.watermarkMs > this.latestMark(); // changes were missed: download all once
+                    this.watermarkMs = isMarkWrong ? 0 : meta.result.watermarkMs;
+                    this.downloadedAtMs = isMarkWrong ? 0 : meta.result.downloadedAtMs;
                     this.verifiedAtMs = meta.result.verifiedAtMs;
                     this.isLoading = false;
                     this.applyDeleteLog(this.deleteLog);
@@ -8410,12 +8453,14 @@
             }
         }
 
+        // One record with a wrong date in the future would otherwise hide all later changes
+        latestMark() { return Date.now() + 600000; }
         _put(doc) {
             const data = { ...doc.data(), id: doc.id };
             this.docs.set(doc.id, data);
             this.cachedList = null;
             const ms = safeToDate(data.updatedAt)?.getTime() || 0;
-            if (!doc.metadata?.hasPendingWrites && ms > this.watermarkMs) this.watermarkMs = ms;
+            if (!doc.metadata?.hasPendingWrites && ms > this.watermarkMs && ms <= this.latestMark()) this.watermarkMs = ms;
             return data;
         }
         _changedQuery() {
@@ -9338,6 +9383,13 @@
             <button type="button" onClick={onShowAll} className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold">Show all dates</button>
         </div>
     ));
+    // A record belongs to the day it was made for, and to the day it reached its present status
+    const isInDates = (dates, start, end) => dates.some(value => { const d = safeToDate(value); return d && d >= start && d <= end; });
+    const poDates = (po) => [
+        po.requestDate || po.createdAt || po.updatedAt, // same as the Dashboard
+        { auditing: po.updatedAt, 'pending-approval': po.auditSubmittedAt, audited: po.approvedAt || po.auditedAt }[po.status]
+    ];
+    const transferDates = (t) => [t.transferDate || t.createdAt || t.updatedAt, { active: t.approvedAt, done: t.completedAt }[t.status]];
     const firstOfThisMonth = () => { const now = new Date(); return new Date(now.getFullYear(), now.getMonth(), 1); };
 
     // Generates a unique, non-duplicate product code.
@@ -16738,7 +16790,8 @@
         const [viewPO, setViewPO] = useState(null);
 
         const [shopFilter, setShopFilter] = useState('');
-        const [dateFilter, setDateFilter] = useState(status === 'draft' ? 'all' : 'thisMonth'); // 'all' | 'today' | 'yesterday' | 'thisWeek' | 'lastWeek' | 'thisMonth' | 'lastMonth' | 'monthYear' | 'custom'
+        // Open work is shown from all dates: an order of last month must not disappear when its status changes
+        const [dateFilter, setDateFilter] = useState(status === 'audited' ? 'thisMonth' : 'all'); // 'all' | 'today' | 'yesterday' | 'thisWeek' | 'lastWeek' | 'thisMonth' | 'lastMonth' | 'monthYear' | 'custom'
         const [monthFilter, setMonthFilter] = useState(() => String(new Date().getMonth()));
         const [yearFilter, setYearFilter] = useState(() => String(new Date().getFullYear()));
         const [customStartDate, setCustomStartDate] = useState(() => getLocalDateString());
@@ -16835,10 +16888,7 @@
                         break;
                 }
                 if (startDate && endDate) {
-                    filtered = filtered.filter(p => {
-                        const poDate = safeToDate(p.requestDate || p.createdAt || p.updatedAt); // same as the Dashboard
-                        return poDate && poDate >= startDate && poDate <= endDate;
-                    });
+                    filtered = filtered.filter(p => isInDates(poDates(p), startDate, endDate));
                 }
             }
 
@@ -16852,12 +16902,15 @@
                 .map(entry => entry.po);
         }, [pos, status, shopFilter, dateFilter, monthFilter, yearFilter, customStartDate, customEndDate, userProfile, debouncedSearch, localTodayKey]);
 
+        const hiddenByFilters = useMemo(() => (filteredPOs.length > 0 ? 0 : (pos || []).filter(p => p?.status === status &&
+            (userProfile?.role === 'Admin' || (userProfile?.assignedShops || []).includes(p.shopId))).length), [filteredPOs, pos, status, userProfile]);
+
         const olderOpenCount = useMemo(() => {
             if (dateFilter !== 'thisMonth' || !['submitted', 'auditing', 'pending-approval'].includes(status)) return 0;
             const isMine = (p) => userProfile?.role === 'Admin' || (userProfile?.assignedShops || []).includes(p.shopId);
             const monthStart = firstOfThisMonth();
             return (pos || []).filter(p => p?.status === status && isMine(p) && (!shopFilter || p.shopId === shopFilter) &&
-                safeToDate(p.requestDate || p.createdAt || p.updatedAt) < monthStart).length;
+                poDates(p).every(value => !value || safeToDate(value) < monthStart)).length;
         }, [pos, status, dateFilter, shopFilter, userProfile, localTodayKey]);
 
         const totalPages = Math.max(1, Math.ceil(filteredPOs.length / itemsPerPage));
@@ -17087,7 +17140,12 @@
 
                 <OlderOpenNotice count={olderOpenCount} onShowAll={() => setDateFilter('all')} />
                 <TableCard title={`${baseTitle} (${filteredPOs.length})`}>
-                    {loading ? <p className="text-center p-4 text-slate-400">Loading...</p> : filteredPOs.length === 0 ? <p className="text-center p-4 text-slate-400">No purchase orders found.</p> : (
+                    {loading ? <p className="text-center p-4 text-slate-400">Loading...</p> : filteredPOs.length === 0 ? (
+                        <p className="text-center p-4 text-slate-400">
+                            {hiddenByFilters > 0 ? `No order matches these filters. ${hiddenByFilters} ${hiddenByFilters === 1 ? 'order is' : 'orders are'} hidden. ` : 'No purchase orders found.'}
+                            {hiddenByFilters > 0 && <button type="button" onClick={() => { setDateFilter('all'); setShopFilter(''); setSearchTerm(''); }} className="font-bold text-blue-400 underline">Show all</button>}
+                        </p>
+                    ) : (
                         <>
                             <table className="min-w-full divide-y divide-slate-700 whitespace-nowrap">
                                 <thead className="bg-slate-900/50">
@@ -17113,7 +17171,7 @@
                                                 )}
                                                 {po.status === 'audited' && po.approvedBy && (
                                                     <div className="text-[11px] font-sans text-emerald-400/90 mt-0.5">
-                                                        <i className="fas fa-check-circle mr-1"></i>Approved by {po.approvedBy}
+                                                        <i className="fas fa-check-circle mr-1"></i>Approved by {po.approvedBy}{po.approvedAt ? `, ${formatLocalDateDisplay(safeToDate(po.approvedAt))}` : ''}
                                                     </div>
                                                 )}
                                             </td>
@@ -19125,13 +19183,13 @@
         const [fromShopFilter, setFromShopFilter] = useState('');
         const [toShopFilter, setToShopFilter] = useState('');
         const localTodayKey = useLocalTodayKey();
-        const [transferDates, setTransferDates] = useState({
+        const [transferDateFilters, setTransferDateFilters] = useState({
             drafts: { preset: 'all' },
             'pending-transfer': { preset: 'all' },
-            'active-transfer': { preset: 'thisMonth' },
+            'active-transfer': { preset: 'all' },
             'transfer-report': { preset: 'thisMonth' }
         });
-        const transferDateFilter = transferDates[activeTab] || transferDates.drafts;
+        const transferDateFilter = transferDateFilters[activeTab] || transferDateFilters.drafts;
         const [searchTerm, setSearchTerm] = useState('');
 
         useEffect(() => {
@@ -19181,10 +19239,7 @@
             }
             const range = getListDateRange(transferDateFilter);
             if (range) {
-                filtered = filtered.filter(t => {
-                    const d = safeToDate(t.transferDate || t.createdAt || t.updatedAt);
-                    return d && d >= range.start && d <= range.end;
-                });
+                filtered = filtered.filter(t => isInDates(transferDates(t), range.start, range.end));
             }
             return filtered
                 .map(t => {
@@ -19200,7 +19255,7 @@
             const monthStart = firstOfThisMonth();
             return allActiveTransfers.filter(t => (userProfile?.role === 'Admin' || assigned.includes(t.fromShopId) || assigned.includes(t.toShopId)) &&
                 (!fromShopFilter || t.fromShopId === fromShopFilter) && (!toShopFilter || t.toShopId === toShopFilter) &&
-                safeToDate(t.transferDate || t.createdAt || t.updatedAt) < monthStart).length;
+                transferDates(t).every(value => !value || safeToDate(value) < monthStart)).length;
         }, [activeTab, allActiveTransfers, transferDateFilter, userProfile, fromShopFilter, toShopFilter, localTodayKey]);
 
         const transferFilters = useMemo(() => ({
@@ -19213,7 +19268,7 @@
         const transferFilterHandlers = useMemo(() => ({
             setFromShop: setFromShopFilter,
             setToShop: setToShopFilter,
-            setDateFilter: (filter) => setTransferDates(prev => ({ ...prev, [activeTab]: filter })),
+            setDateFilter: (filter) => setTransferDateFilters(prev => ({ ...prev, [activeTab]: filter })),
             setSearchTerm: setSearchTerm
         }), [activeTab]);
 
@@ -19270,15 +19325,13 @@
                 (userProfile?.role === 'Admin' || assigned.includes(t.fromShopId) || assigned.includes(t.toShopId))).length;
         }, [allTransfers, userProfile]);
 
-        const pendingApprovalPoCount = useMemo(() => {
-            if (!allPOs) return 0;
-            return allPOs.filter(p => {
-                if (p.status !== 'pending-approval') return false;
-                if (userProfile?.role !== 'Admin') {
-                    return (userProfile?.assignedShops || []).includes(p.shopId);
-                }
-                return true;
-            }).length;
+        // Open orders behind each menu line, e.g. " (3)"
+        const openPoCounts = useMemo(() => {
+            const counts = {};
+            (allPOs || []).forEach(p => {
+                if (userProfile?.role === 'Admin' || (userProfile?.assignedShops || []).includes(p?.shopId)) counts[p.status] = (counts[p.status] || 0) + 1;
+            });
+            return Object.fromEntries(Object.entries(counts).map(([status, n]) => [status, ` (${n})`]));
         }, [allPOs, userProfile]);
 
         return (
@@ -19309,10 +19362,10 @@
                                         {!isPOActive && <option value="" disabled>Select...</option>}
                                         <option value="create-po">Create PO</option>
                                         <option value="drafts-po">Drafts PO</option>
-                                        <option value="active-po">Active PO</option>
-                                        <option value="auditing-po">Auditing PO</option>
+                                        <option value="active-po">Active PO{openPoCounts.submitted || ''}</option>
+                                        <option value="auditing-po">Auditing PO{openPoCounts.auditing || ''}</option>
                                         <option value="pending-approval-po">
-                                            Pending Approval PO{pendingApprovalPoCount > 0 ? ` (${pendingApprovalPoCount})` : ''}
+                                            Pending Approval PO{openPoCounts['pending-approval'] || ''}
                                         </option>
                                         <option value="audited-po">Audited PO</option>
                                         <option value="loss-breakage">Loss & Breakage</option>
@@ -44257,7 +44310,8 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
     const EMPTY_PO_METRICS = {
         drafts: 0,
         activePO: 0,
-        auditing: 0,
+        auditing: 0, // auditing or waiting for approval
+        waiting: 0,  // only waiting for approval
         audited: 0,
         lossAndBreak: 0,
         lossValue: 0
@@ -44325,10 +44379,11 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
         </div>
     );
 
+    const auditTab = (total, waiting) => (waiting > 0 && waiting === total ? 'pending-approval-po' : 'auditing-po');
     const purchaseSteps = (po, open) => [
         { name: 'Drafts', count: po.drafts, onOpen: open('drafts-po') },
         { name: 'Active', count: po.activePO, onOpen: open('active-po') },
-        { name: 'Auditing', count: po.auditing, onOpen: open('auditing-po'), hint: 'Auditing or waiting for approval' },
+        { name: 'Auditing', count: po.auditing, onOpen: open(auditTab(po.auditing, po.waiting)), hint: 'Auditing or waiting for approval' },
         { name: 'Audited', count: po.audited, onOpen: open('audited-po') },
         { name: 'Loss', count: po.lossAndBreak, onOpen: open('loss-breakage'), hint: `Loss and breakage reports, value ${riel(po.lossValue)}` }
     ];
@@ -44873,7 +44928,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                 const applyStatus = (bucket) => {
                     if (po.status === 'draft') bucket.drafts += 1;
                     else if (po.status === 'submitted') bucket.activePO += 1;
-                    else if (po.status === 'auditing' || po.status === 'pending-approval') bucket.auditing += 1;
+                    else if (po.status === 'auditing' || po.status === 'pending-approval') { bucket.auditing += 1; if (po.status === 'pending-approval') bucket.waiting += 1; }
                     else if (po.status === 'audited') bucket.audited += 1;
                 };
 
@@ -45057,7 +45112,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                 return min > 0 && (Number(p.stockByShop?.[id]) || 0) < min;
             })).length;
             return {
-                approve: count(pos, 'auditing', 'pending-approval'), onTheWay: count(pos, 'submitted'), poDrafts: count(pos, 'draft'),
+                approve: count(pos, 'auditing', 'pending-approval'), waiting: count(pos, 'pending-approval'), onTheWay: count(pos, 'submitted'), poDrafts: count(pos, 'draft'),
                 requests: count((allTransfers || []).filter(tr => tr && isMine(tr.fromShopId)), TRANSFER_WAITING), transfers: count(transfers, 'active'), transferDrafts: count(transfers, 'draft'), lowStock
             };
         }, [allPOs, allTransfers, products, visibleShops, visibleShopMap, scopeShopId, isAdmin]);
@@ -45069,7 +45124,7 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
         const attention = [
             { id: 'bank', count: metrics.tgUnverified, icon: 'fa-building-columns', tone: 'sr-pill-rose', name: 'Bank payments without a receipt', hint: 'Money came in, but no receipt has it', done: 'bank payments', onOpen: toSales({ activeTab: 'bank-state', bankStateStatusFilter: 'UNVERIFIED' }) },
             { id: 'online', count: metrics.b2cPendingSyncCount, icon: 'fa-bag-shopping', tone: 'sr-pill-rose', name: 'Online orders not finished in POS', hint: 'A cashier must complete them in POS', done: 'online orders', onOpen: toSales({ activeTab: 'details', bizTypeFilter: 'B2C' }) },
-            { id: 'approve', count: openWork.approve, icon: 'fa-clipboard-check', tone: 'sr-pill-amber', name: 'Purchase orders to audit or approve', hint: 'All dates', done: 'approvals', onOpen: toInventory('auditing-po') },
+            { id: 'approve', count: openWork.approve, icon: 'fa-clipboard-check', tone: 'sr-pill-amber', name: 'Purchase orders to audit or approve', hint: 'All dates', done: 'approvals', onOpen: toInventory(auditTab(openWork.approve, openWork.waiting)) },
             { id: 'request', count: openWork.requests, icon: 'fa-hand', tone: 'sr-pill-amber', name: 'Transfer requests to approve', hint: 'Another shop asks for products', done: 'transfer requests', onOpen: toInventory('pending-transfer') },
             { id: 'stock', count: openWork.lowStock, icon: 'fa-box-open', tone: 'sr-pill-amber', name: 'Products under their minimum stock', hint: isOneShop ? 'In this shop' : 'In one shop or more', done: 'low stock', onOpen: toInventory('product-list') },
             { id: 'onway', count: openWork.onTheWay, icon: 'fa-truck', tone: 'sr-pill-blue', name: 'Purchase orders not received yet', hint: 'All dates', done: 'open purchase orders', onOpen: toInventory('active-po') },
@@ -45236,6 +45291,13 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
         const [pageData, setPageData] = useState(null);
         const [isSidebarOpen, setIsSidebarOpen] = useState(false);
         const [showInstallModal, setShowInstallModal] = useState(false);
+        const [refusedSave, setRefusedSave] = useState(null); // error code of a save that the cloud refused
+
+        useEffect(() => {
+            const onRefused = (e) => setRefusedSave(e.detail?.code || 'unknown');
+            window.addEventListener('solaris-save-refused', onRefused);
+            return () => window.removeEventListener('solaris-save-refused', onRefused);
+        }, []);
 
         // Reports saved on this device are read into memory right after login
         const canSeeSales = userProfile?.role === 'Admin' || (userProfile?.permissions || []).includes('sales-report');
@@ -45292,6 +45354,8 @@ PAYWAY_BOT_TOKEN=${secretFormData.paywayBotToken || ''}`}
                     className="solaris-dashboard-shell fixed top-0 left-0 right-0 w-full flex flex-col bg-slate-950 text-slate-100 overflow-hidden"
                     style={{ height: 'var(--app-height, 100vh)' }}
                 >
+                    <MessageModal show={refusedSave !== null} title="Not Saved" isError={true} onClose={() => setRefusedSave(null)}
+                        message={`The cloud refused your last change, so it was taken back. ${refusedSave === 'permission-denied' ? 'Your login may not do this, or it ended. Log in again, or ask an Admin.' : 'Please try again.'} (${refusedSave})`} />
                     {isSidebarOpen && (
                         <div
                             onClick={() => setIsSidebarOpen(false)}
