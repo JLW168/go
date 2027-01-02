@@ -11,7 +11,7 @@
      ============================================================================ -->
 <html lang="en">
     <head>
-    <meta name="solaris-build" content="Inventory - Phase 26.1 - 31 Dec 2026">
+    <meta name="solaris-build" content="Inventory - Phase 26.2 - 2 Jan 2027">
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <!-- Zoom with two fingers is allowed. On iPhone and iPad this limit only stops the jump into a field, not the zoom -->
@@ -18782,6 +18782,9 @@
                                             {(t.status === 'active' || t.status === 'done') && t.approvedBy && (
                                                 <div className="text-[11px] font-sans font-medium text-emerald-400 mt-0.5"><i className="fas fa-check-circle mr-1"></i>Approved by {t.approvedBy}</div>
                                             )}
+                                            {t.status === 'active' && t.qtyChangedBy && (
+                                                <div className="text-[11px] font-sans font-medium text-amber-300 mt-0.5"><i className="fas fa-pen mr-1"></i>Quantity changed by {t.qtyChangedBy}</div>
+                                            )}
                                             {t.status === 'done' && t.completedBy && (
                                                 <div className="text-[11px] font-sans font-medium text-slate-300 mt-0.5"><i className="fas fa-box mr-1"></i>Completed by {t.completedBy}</div>
                                             )}
@@ -18801,7 +18804,7 @@
                                             {t.status !== 'draft' && onViewReq && (
                                                 <button type="button" onClick={() => onViewReq(t)} className="text-cyan-400 hover:text-cyan-300" title={t.status === 'done' ? 'View Report' : t.status !== TRANSFER_WAITING ? 'Review / Audit Transfer' : canApproveTransfer(t, userProfile) ? 'Approve or Reject' : 'View Request'}>
                                                     <i className={`fas ${t.status === 'done' || (t.status === TRANSFER_WAITING && !canApproveTransfer(t, userProfile)) ? 'fa-eye' : 'fa-check-double'}`}></i>
-                                                    {t.status === TRANSFER_WAITING && <span className="ml-1.5 text-sm font-semibold">{canApproveTransfer(t, userProfile) ? 'Approve or Reject' : 'View'}</span>}
+                                                    {t.status === TRANSFER_WAITING && <span className="ml-1.5 text-sm font-semibold">{canApproveTransfer(t, userProfile) ? 'Adjust, Approve or Reject' : 'View'}</span>}
                                                 </button>
                                             )}
                                             {onDelete && (
@@ -20501,6 +20504,35 @@
     const TRANSFER_WAITING = 'pending-approval';
     const canApproveTransfer = (transfer, userProfile) => userProfile?.role === 'Admin' || (userProfile?.assignedShops || []).includes(transfer?.fromShopId);
 
+    // Both shops may correct the quantities of an approved transfer until it is completed
+    const canAdjustTransfer = (transfer, userProfile) => canApproveTransfer(transfer, userProfile) || (userProfile?.assignedShops || []).includes(transfer?.toShopId);
+    const transferQty = (item) => Math.max(0, Number(item?.receivedQty ?? item?.quantity) || 0);
+    // Compares the quantities only. Different = the other shop changed them after this window was opened
+    const transferQtyKey = (items) => (items || []).map(item => `${item.code || item.productId}:${transferQty(item)}`).join('|');
+    // One line of the quantity history: who changed what. null: nothing changed
+    const makeQtyLog = (action, before, after, userProfile) => {
+        const lines = after.map((item, i) => ({ name: item.name || item.code || '', from: Number(before[i]) || 0, to: transferQty(item) })).filter(line => line.from !== line.to);
+        if (lines.length === 0) return null;
+        return { action, by: userProfile?.name || userProfile?.email?.split('@')[0] || 'Staff', atMs: Date.now(), lines };
+    };
+    const TransferQtyHistory = ({ log }) => {
+        if (!Array.isArray(log) || log.length === 0) return null;
+        const words = { approved: 'approved', changed: 'changed', completed: 'completed' };
+        return (
+            <div className="mt-4 text-sm text-slate-300">
+                <h3 className="font-semibold text-slate-200">Quantity changes</h3>
+                <ul className="mt-1 space-y-1">
+                    {log.map((entry, i) => (
+                        <li key={i}>
+                            <span className="text-slate-400">{new Date(entry.atMs).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>{' '}
+                            <b>{entry.by}</b> {words[entry.action] || 'changed'}: {(entry.lines || []).map(line => `${line.name} ${line.from} → ${line.to}`).join(', ')}
+                        </li>
+                    ))}
+                </ul>
+            </div>
+        );
+    };
+
     const renderModalForView = (viewReqTransfer, setViewReqTransfer, activeTransfers, userProfile) => {
         if (!viewReqTransfer) return null;
         if (viewReqTransfer.status === 'done') {
@@ -21381,6 +21413,9 @@
         const { shops, products } = useData();
         const isWaiting = transferData.status === TRANSFER_WAITING;
         const canApprove = canApproveTransfer(transferData, userProfile);
+        const canEdit = isWaiting ? canApprove : canAdjustTransfer(transferData, userProfile);
+        const openedItemsRef = useRef(transferData.items || []); // as last read from the cloud, to notice changes of the other shop
+        const [hasAgreed, setHasAgreed] = useState(false);       // the From Shop agreed to give more than it approved
         const [rejectReason, setRejectReason] = useState(null); // null: the reason box is closed
         const [items, setItems] = useState([]);
         const [modalInfo, setModalInfo] = useState({ show: false, title: '', message: '', isError: false });
@@ -21463,6 +21498,7 @@
                         barcode: item.barcode || (liveProd?.barcode || '')
                     };
                 }));
+                openedItemsRef.current = transferData.items;
                 initializedTransferIdRef.current = transferData.id;
             } else if (productMap.size > 0) {
                 // 2. Soft-update missing metadata (like barcode) when background products finish loading
@@ -21482,70 +21518,107 @@
             const parsedVal = newQty === '' ? '' : Math.max(0, Number(newQty) || 0);
             setItems(prev => prev.map((item, idx) => idx === index ? { ...item, receivedQty: parsedVal, quantity: parsedVal } : item));
             setIsValidated(false); // Reset validation on change
+            setHasAgreed(false);
+        };
+
+        // The other shop saved new quantities: show them at once, unless this user has changes that are not saved
+        useEffect(() => {
+            const opened = transferQtyKey(openedItemsRef.current);
+            if (!Array.isArray(transferData.items) || transferQtyKey(transferData.items) === opened || transferQtyKey(items) !== opened) return;
+            openedItemsRef.current = transferData.items;
+            setItems(transferData.items.map(item => ({ ...item, requestedQty: Math.max(0, Number(item.requestedQty ?? item.quantity) || 0), receivedQty: transferQty(item), quantity: transferQty(item) })));
+            setIsValidated(false);
+            setHasAgreed(false);
+        }, [transferData.items]);
+
+        const readyItems = () => items.map(item => {
+            const qty = transferQty(item);
+            const { resolvedId, product } = resolveLiveProduct(item);
+            return {
+                ...item,
+                productId: resolvedId || item.productId || '',
+                code: product?.code || item.code || '',
+                barcode: product?.barcode || item.barcode || '',
+                requestedQty: Math.max(0, Number(item.requestedQty ?? item.quantity) || 0),
+                receivedQty: qty,
+                quantity: qty
+            };
+        });
+
+        // Lines where this user takes more than the From Shop approved
+        const aboveApproved = isWaiting || canApprove ? [] : items.filter(item => item.approvedQty !== undefined && transferQty(item) > Number(item.approvedQty));
+
+        // The other shop changed the quantities while this window was open: show the new ones, save nothing
+        const showNewQuantities = (live) => {
+            openedItemsRef.current = live.items || [];
+            setItems((live.items || []).map(item => ({ ...item, requestedQty: Math.max(0, Number(item.requestedQty ?? item.quantity) || 0), receivedQty: transferQty(item), quantity: transferQty(item) })));
+            setIsValidated(false);
+            setHasAgreed(false);
+            setModalInfo({
+                show: true,
+                title: 'Quantities Changed',
+                message: `${live.qtyChangedBy || 'Another person'} changed the quantities while this window was open. Nothing was saved. You see the new quantities now. Please check them again.`,
+                isError: true
+            });
         };
 
         const handleSaveReview = async () => {
-            const sanitizedItems = items.map(item => {
-                const reqQty = Math.max(0, Number(item.requestedQty ?? item.quantity) || 0);
-                const recQty = item.receivedQty === '' || item.quantity === '' ? 0 : Math.max(0, Number(item.receivedQty ?? item.quantity) || 0);
-                const { resolvedId, product } = resolveLiveProduct(item);
-                return {
-                    ...item,
-                    productId: resolvedId || item.productId || '',
-                    code: product?.code || item.code || '',
-                    barcode: product?.barcode || item.barcode || '',
-                    requestedQty: reqQty,
-                    receivedQty: recQty,
-                    quantity: recQty
-                };
-            });
-            const newTotalAmount = sanitizedItems.reduce((sum, item) => sum + ((item.receivedQty || 0) * (item.cost || 0)), 0);
+            if (loading || !canEdit || !isQuantityOk()) return;
+            setLoading(true);
             try {
-                const updatePayload = {
-                    items: sanitizedItems, 
-                    totalAmount: newTotalAmount,
-                    updatedAt: firebase.firestore.FieldValue.serverTimestamp()
-                };
-                if (window.SolarisCollectionMutator) {
-                    window.SolarisCollectionMutator.upsertDoc("internalTransfers", transferData.id, updatePayload, false);
-                } else {
-                    await db.collection("internalTransfers").doc(transferData.id).update(updatePayload);
-                }
-                setModalInfo({ show: true, title: 'Success', message: 'Review progress has been saved.' });
+                const transferRef = db.collection("internalTransfers").doc(transferData.id);
+                const savedItems = readyItems().map(item => (canApprove ? { ...item, approvedQty: item.receivedQty } : item));
+                const log = makeQtyLog('changed', openedItemsRef.current.map(transferQty), savedItems, userProfile);
+                const live = await db.runTransaction(async (tx) => {
+                    const snap = await tx.get(transferRef);
+                    if (!snap.exists || snap.data().status !== 'active') throw Object.assign(new Error('Not open'), { code: 'not-open' });
+                    if (transferQtyKey(snap.data().items) !== transferQtyKey(openedItemsRef.current)) return snap.data();
+                    tx.update(transferRef, {
+                        items: savedItems,
+                        totalAmount: savedItems.reduce((sum, item) => sum + item.receivedQty * (item.cost || 0), 0),
+                        ...(log ? {
+                            qtyChangedBy: log.by,
+                            qtyChangedByUid: userProfile.uid || '',
+                            qtyChangedAt: firebase.firestore.FieldValue.serverTimestamp(),
+                            qtyLog: [...(snap.data().qtyLog || []), log].slice(-30)
+                        } : {}),
+                        updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+                    });
+                    return null;
+                });
+                window.SolarisCollectionMutator?.clearOverride("internalTransfers", transferData.id);
+                window.SolarisCollectionMutator?.notify("internalTransfers");
+                if (live) { showNewQuantities(live); return; }
+                openedItemsRef.current = savedItems;
+                setItems(savedItems);
+                setModalInfo({ show: true, title: 'Saved', message: 'The quantities are saved. Both shops see them now. The stock moves when the transfer is completed.' });
             } catch (error) {
                 console.error("Error saving transfer review:", error);
                 setModalInfo({
                     show: true,
-                    title: 'Error',
-                    message: 'Failed to save review progress.',
+                    title: 'Not Saved',
+                    message: error?.code === 'not-open' ? 'This transfer was completed or deleted by another person.' : 'The quantities were not saved. Check the internet and try again.',
                     isError: true
                 });
+            } finally {
+                setLoading(false);
             }
         };
 
-        const handleValidate = () => {
+        const findQuantityProblems = () => {
             const validationErrors = [];
             const remappedNotes = [];
             const skippedDeletedZeroQty = [];
             const fromShopObj = shopMap.get(fromShopId);
             const shouldCheckStock = !fromShopObj || fromShopObj.manageStock !== false;
+            const word = isWaiting ? 'Approve QTY' : 'Rec.QTY';
 
             items.forEach((item) => {
-                const receivedQty = Number(item.receivedQty ?? item.quantity) || 0;
-                if (receivedQty < 0) {
-                    validationErrors.push(`- ${item.name}: Received quantity cannot be negative.`);
-                    return;
-                }
-                const mostQty = isWaiting ? Number(item.requestedQty) : canApprove ? NaN : Number(item.approvedQty ?? NaN);
-                if (receivedQty > mostQty) {
-                    validationErrors.push(isWaiting ? `- ${item.name}: Only ${mostQty} requested.` : `- ${item.name}: Only ${mostQty} approved.`);
-                    return;
-                }
-
+                const qty = transferQty(item);
                 const { resolvedId, product, wasRemapped } = resolveLiveProduct(item);
                 if (!product || !resolvedId) {
-                    if (receivedQty > 0) {
-                        validationErrors.push(`- ${item.name} (${item.code || 'No Code'}): Deleted from Product List. Set Rec.QTY to 0 to skip this item.`);
+                    if (qty > 0) {
+                        validationErrors.push(`- ${item.name} (${item.code || 'No Code'}): Deleted from Product List. Set ${word} to 0 to skip this item.`);
                     } else {
                         skippedDeletedZeroQty.push(item.name || item.code || 'Unknown');
                     }
@@ -21556,42 +21629,55 @@
                     remappedNotes.push(`${item.name} (${item.code})`);
                 }
 
-                if (!shouldCheckStock) return;
+                if (!shouldCheckStock || qty === 0) return;
 
                 const physicalStock = Number(product.stockByShop?.[fromShopId]) || 0;
-                const committedForOtherTransfers = committedByOtherTransfers[resolvedId] || 0;
-                const availableStock = physicalStock - committedForOtherTransfers;
-
-                if (receivedQty > availableStock) {
-                    validationErrors.push(`- ${item.name}: Trying to ${isWaiting ? 'approve' : 'receive'} ${receivedQty}, but only ${availableStock} is available.`);
+                const availableStock = physicalStock - (committedByOtherTransfers[resolvedId] || 0);
+                if (qty > availableStock) {
+                    validationErrors.push(`- ${item.name}: ${qty} is too many. ${fromShopObj?.name || 'The From Shop'} has only ${Math.max(0, availableStock)} available.`);
                 }
             });
-            if (isWaiting && validationErrors.length === 0) return true;
+            return { validationErrors, remappedNotes, skippedDeletedZeroQty };
+        };
 
+        // Used by Approve, Save and Validate: shows what is wrong and returns false
+        const isQuantityOk = () => {
+            const { validationErrors } = findQuantityProblems();
             if (validationErrors.length > 0) {
+                setModalInfo({ show: true, title: 'Please Check the Quantities', message: validationErrors.join('\n'), isError: true });
+                setIsValidated(false);
+                return false;
+            }
+            if (aboveApproved.length > 0 && !hasAgreed) {
                 setModalInfo({
                     show: true,
-                    title: 'Validation Failed',
-                    message: `Please check product lines again:\n${validationErrors.join('\n')}`,
+                    title: 'Did the Other Shop Agree?',
+                    message: `You take more than ${shopMap.get(fromShopId)?.name || 'the From Shop'} approved:\n${aboveApproved.map(item => `- ${item.name}: approved ${item.approvedQty}, now ${transferQty(item)}`).join('\n')}\n\nAsk them first, then tick the box under the table.`,
                     isError: true
                 });
                 setIsValidated(false);
-            } else {
-                const extraNotes = [];
-                if (remappedNotes.length > 0) {
-                    extraNotes.push(`Auto-matched ${remappedNotes.length} re-imported product(s) by code.`);
-                }
-                if (skippedDeletedZeroQty.length > 0) {
-                    extraNotes.push(`${skippedDeletedZeroQty.length} deleted catalog item(s) have Rec.QTY = 0 and will be skipped safely.`);
-                }
-                setModalInfo({
-                    show: true,
-                    title: 'Validation Successful',
-                    message: `All active items are verified in the live catalog and have sufficient stock.${extraNotes.length > 0 ? '\n' + extraNotes.join(' ') : ''}`,
-                    isError: false
-                });
-                setIsValidated(true);
+                return false;
             }
+            return true;
+        };
+
+        const handleValidate = () => {
+            if (!isQuantityOk()) return;
+            const { remappedNotes, skippedDeletedZeroQty } = findQuantityProblems();
+            const extraNotes = [];
+            if (remappedNotes.length > 0) {
+                extraNotes.push(`Auto-matched ${remappedNotes.length} re-imported product(s) by code.`);
+            }
+            if (skippedDeletedZeroQty.length > 0) {
+                extraNotes.push(`${skippedDeletedZeroQty.length} deleted catalog item(s) have Rec.QTY = 0 and will be skipped safely.`);
+            }
+            setModalInfo({
+                show: true,
+                title: 'Validation Successful',
+                message: `All active items are verified in the live catalog and have sufficient stock.${extraNotes.length > 0 ? '\n' + extraNotes.join(' ') : ''}`,
+                isError: false
+            });
+            setIsValidated(true);
         };
 
         // The answer to a request is saved only while the request still waits, so two people cannot answer it twice
@@ -21601,7 +21687,7 @@
                 const transferRef = db.collection("internalTransfers").doc(transferData.id);
                 await db.runTransaction(async (tx) => {
                     const snap = await tx.get(transferRef);
-                    if (!snap.exists || snap.data().status !== TRANSFER_WAITING) throw Object.assign(new Error('Already answered'), { code: 'already-answered' });
+                    if (!snap.exists || snap.data().status !== TRANSFER_WAITING || (changes.items && transferQtyKey(snap.data().items) !== transferQtyKey(openedItemsRef.current))) throw Object.assign(new Error('Already answered'), { code: 'already-answered' });
                     tx.update(transferRef, { ...changes, updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
                 });
                 window.SolarisCollectionMutator?.clearOverride("internalTransfers", transferData.id);
@@ -21622,23 +21708,18 @@
         };
 
         const handleApprove = () => {
-            if (loading || !canApprove || handleValidate() !== true) return;
-            const approvedItems = items.map(item => {
-                const qty = Math.max(0, Number(item.receivedQty ?? item.quantity) || 0);
-                const { resolvedId, product } = resolveLiveProduct(item);
-                return {
-                    ...item,
-                    productId: resolvedId || item.productId || '', code: product?.code || item.code || '', barcode: product?.barcode || item.barcode || '',
-                    approvedQty: qty, receivedQty: qty, quantity: qty
-                };
-            });
+            if (loading || !canApprove || !isQuantityOk()) return;
+            const approvedItems = readyItems().map(item => ({ ...item, approvedQty: item.receivedQty }));
             if (!approvedItems.some(item => item.approvedQty > 0)) {
                 setModalInfo({ show: true, title: 'Nothing to Approve', message: 'All quantities are 0. Use Reject if you cannot give these products.', isError: true });
                 return;
             }
+            const log = makeQtyLog('approved', approvedItems.map(item => item.requestedQty), approvedItems, userProfile);
             answerRequest({
                 status: 'active',
                 items: approvedItems,
+                qtyLog: log ? [log] : [],
+                qtyChangedBy: '',
                 totalAmount: approvedItems.reduce((sum, item) => sum + item.approvedQty * (item.cost || 0), 0),
                 approvedBy: userProfile.name || userProfile.email?.split('@')[0] || 'Staff',
                 approvedByUid: userProfile.uid || '',
@@ -21689,20 +21770,12 @@
                     });
                     return;
                 }
-                const sanitizedItems = items.map(item => {
-                    const reqQty = Math.max(0, Number(item.requestedQty ?? item.quantity) || 0);
-                    const recQty = item.receivedQty === '' || item.quantity === '' ? 0 : Math.max(0, Number(item.receivedQty ?? item.quantity) || 0);
-                    const { resolvedId, product } = resolveLiveProduct(item);
-                    return {
-                        ...item,
-                        productId: resolvedId || item.productId || '',
-                        code: product?.code || item.code || '',
-                        barcode: product?.barcode || item.barcode || '',
-                        requestedQty: reqQty,
-                        receivedQty: recQty,
-                        quantity: recQty
-                    };
-                });
+                if (transferQtyKey(liveTransfer.data().items) !== transferQtyKey(openedItemsRef.current)) {
+                    showNewQuantities(liveTransfer.data());
+                    return;
+                }
+                const sanitizedItems = readyItems();
+                const log = makeQtyLog('completed', openedItemsRef.current.map(transferQty), sanitizedItems, userProfile);
 
                 const fromShopObj = shopMap.get(transferData.fromShopId);
                 const toShopObj = shopMap.get(transferData.toShopId);
@@ -21745,6 +21818,7 @@
                     status: 'done',
                     items: sanitizedItems,
                     totalAmount: newTotalAmount,
+                    ...(log ? { qtyLog: [...(liveTransfer.data().qtyLog || []), log].slice(-30) } : {}),
                     completedBy: userProfile.name || userProfile.email?.split('@')[0] || 'Staff',
                     completedByUid: userProfile.uid || '',
                     completedAt: firebase.firestore.FieldValue.serverTimestamp(),
@@ -22017,6 +22091,8 @@
         const transferDate = formatDateDDMMYYYY(resolveDateWithActualTime(transferData.transferDate, transferData.createdAt || transferData.updatedAt, transferData.transferNo));
         const newTotalAmount = useMemo(() => items.reduce((sum, item) => sum + ((Math.max(0, Number(item.receivedQty ?? item.quantity) || 0)) * (item.cost || 0)), 0), [items]);
 
+        const hasApproved = !isWaiting && items.some(item => item.approvedQty !== undefined);
+
         return (
             <Modal show={true} maxWidth="max-w-5xl">
                 <MessageModal {...modalInfo} show={modalInfo.show} onClose={() => setModalInfo({ show: false })} />
@@ -22024,18 +22100,19 @@
                 <ModalBody>
                     <p className="mb-3 text-sm text-slate-300">
                         {isWaiting
-                            ? `${transferData.createdBy || 'A user'} requests products from ${fromShop} to ${toShop}. ${canApprove ? 'You can approve less than requested. The stock moves when the transfer is completed.' : `Waiting for ${fromShop} or an Admin to approve.`}`
-                            : `From ${fromShop} to ${toShop}.${transferData.approvedBy ? ` Approved by ${transferData.approvedBy}.` : ''}`}
+                            ? `${transferData.createdBy || 'A user'} requests products from ${fromShop} to ${toShop}. ${canApprove ? `You can give more or less than requested, up to the available stock of ${fromShop}. The stock moves when the transfer is completed.` : `Waiting for ${fromShop} or an Admin to approve.`}`
+                            : `From ${fromShop} to ${toShop}.${transferData.approvedBy ? ` Approved by ${transferData.approvedBy}.` : ''}${canEdit ? ' Both shops can still correct the quantities, up to the available stock.' : ''}`}
                     </p>
                     <div className="overflow-x-auto">
                     <table className="min-w-full divide-y divide-slate-700 whitespace-nowrap">
                         <thead className="bg-slate-900/50">
                             <tr>
-                                <th className="px-2 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Product Code</th>
-                                <th className="px-2 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Barcode</th>
+                                <th className="hidden md:table-cell px-2 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Product Code</th>
+                                <th className="hidden lg:table-cell px-2 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Barcode</th>
                                 <th className="px-2 py-3 text-left text-xs font-semibold text-slate-400 uppercase">Name</th>
-                                <th className="px-2 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Available QTY</th>
-                                <th className="px-2 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Req.QTY</th>
+                                <th className="px-2 py-3 text-center text-xs font-semibold text-slate-400 uppercase"><span className="md:hidden">Avail.</span><span className="hidden md:inline">Available QTY</span></th>
+                                <th className="px-2 py-3 text-center text-xs font-semibold text-slate-400 uppercase"><span className="md:hidden">Req.</span><span className="hidden md:inline">Req.QTY</span></th>
+                                {hasApproved && <th className="hidden md:table-cell px-2 py-3 text-center text-xs font-semibold text-slate-400 uppercase">Approved</th>}
                                 <th className="px-2 py-3 text-center text-xs font-semibold text-slate-400 uppercase">{isWaiting ? 'Approve QTY' : 'Rec.QTY'}</th>
                             </tr>
                     </thead>
@@ -22047,12 +22124,19 @@
                             const availableStock = physicalStock - committedForOtherTransfers;
                             const reqQty = item.requestedQty ?? transferData.items[index]?.requestedQty ?? transferData.items[index]?.quantity ?? 0;
 
+                            const qty = transferQty(item);
+                            const baseQty = Number(isWaiting ? reqQty : item.approvedQty ?? reqQty) || 0;
+                            const isStockChecked = Boolean(product) && shopMap.get(fromShopId)?.manageStock !== false;
+                            const isTooMany = isStockChecked && qty > 0 && qty > availableStock;
+
                             return (
                                 <tr key={index} className={!product ? 'bg-red-950/25' : ''}>
-                                    <td className="px-2 py-2 text-sm text-slate-300">{item.code}</td>
-                                    <td className="px-2 py-2 text-sm text-slate-300">{item.barcode || ''}</td>
-                                    <td className="px-2 py-2 text-sm text-slate-300">
+                                    <td className="hidden md:table-cell px-2 py-2 text-sm text-slate-300">{item.code}</td>
+                                    <td className="hidden lg:table-cell px-2 py-2 text-sm text-slate-300">{item.barcode || ''}</td>
+                                    <td className="px-2 py-2 text-sm text-slate-300 whitespace-normal min-w-[96px]">
                                         <span>{item.name}</span>
+                                        <span className="block md:hidden text-xs text-slate-400">{item.code}</span>
+                                        {hasApproved && item.approvedQty !== undefined && <span className="block md:hidden text-xs text-slate-400">Approved {item.approvedQty}</span>}
                                         {!product && (
                                             <span className="ml-2 px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 border border-red-500/40 text-[11px] font-bold uppercase">
                                                 Deleted in Catalog
@@ -22068,22 +22152,44 @@
                                         {product ? availableStock : 'Missing'}
                                     </td>
                                     <td className="px-2 py-2 text-sm text-center text-slate-400">{reqQty}</td>
+                                    {hasApproved && <td className="hidden md:table-cell px-2 py-2 text-sm text-center text-slate-400">{item.approvedQty ?? '-'}</td>}
                                     <td className="px-2 py-2 text-sm text-center">
-                                        <input 
-                                            type="number"
-                                            min="0"
-                                            disabled={isWaiting && !canApprove}
-                                            aria-label={`${isWaiting ? 'Approve' : 'Received'} quantity of ${item.name}`}
-                                            value={item.receivedQty ?? item.quantity} 
-                                            onChange={(e) => handleQtyChange(index, e.target.value)} 
-                                            className="w-24 bg-slate-700 text-slate-100 px-2 py-1 border border-slate-600 rounded-md text-center"
-                                        />
+                                        <div className="inline-flex items-stretch">
+                                            {canEdit && <button type="button" disabled={loading || qty <= 0} onClick={() => handleQtyChange(index, Math.max(0, qty - 1))} aria-label={`1 less of ${item.name}`} className="w-9 h-10 sm:w-10 rounded-l-md border border-r-0 border-slate-600 bg-slate-700 text-slate-100 font-bold hover:bg-slate-600 disabled:opacity-50">&minus;</button>}
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                inputMode="decimal"
+                                                disabled={!canEdit || loading}
+                                                aria-label={`${isWaiting ? 'Approve' : 'Received'} quantity of ${item.name}`}
+                                                aria-invalid={isTooMany}
+                                                value={item.receivedQty ?? item.quantity}
+                                                onChange={(e) => handleQtyChange(index, e.target.value)}
+                                                onFocus={(e) => e.target.select()}
+                                                className={`w-14 sm:w-16 h-10 bg-slate-700 text-slate-100 px-1 border text-center ${isTooMany ? 'border-red-500' : 'border-slate-600'} ${canEdit ? '' : 'rounded-md'}`}
+                                            />
+                                            {canEdit && <button type="button" disabled={loading || !product || (isStockChecked && qty >= availableStock)} onClick={() => handleQtyChange(index, qty + 1)} aria-label={`1 more of ${item.name}`} className="w-9 h-10 sm:w-10 rounded-r-md border border-l-0 border-slate-600 bg-slate-700 text-slate-100 font-bold hover:bg-slate-600 disabled:opacity-50">+</button>}
+                                        </div>
+                                        {isTooMany ? (
+                                            <button type="button" disabled={!canEdit} onClick={() => handleQtyChange(index, Math.max(0, availableStock))} className="block mx-auto mt-1 text-xs font-semibold text-red-400 underline">Only {Math.max(0, availableStock)}, use this</button>
+                                        ) : qty !== baseQty && (
+                                            <span className={`block mt-1 text-xs font-semibold ${qty > baseQty ? 'text-emerald-400' : 'text-amber-300'}`}>{+Math.abs(qty - baseQty).toFixed(3)} {qty > baseQty ? 'more' : 'less'} than {isWaiting || item.approvedQty === undefined ? 'requested' : 'approved'}</span>
+                                        )}
                                     </td>
                                 </tr>
                             )})}
                         </tbody>
                     </table>
                     </div>
+
+                    {aboveApproved.length > 0 && (
+                        <label className="mt-4 flex items-start gap-3 p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-sm text-amber-300 cursor-pointer">
+                            <input type="checkbox" checked={hasAgreed} onChange={(e) => { setHasAgreed(e.target.checked); setIsValidated(false); }} className="mt-0.5 w-5 h-5 shrink-0" />
+                            <span>{fromShop} agreed to give more than approved ({aboveApproved.map(item => `${item.name}: ${item.approvedQty} → ${transferQty(item)}`).join(', ')}). Your name is saved with this change.</span>
+                        </label>
+                    )}
+
+                    <TransferQtyHistory log={transferData.qtyLog} />
 
                     {isWaiting && rejectReason !== null && (
                         <label className="block mt-4 text-sm text-slate-300">
@@ -22148,7 +22254,7 @@
                 </ModalBody>
                 <ModalFooter>
                     <button onClick={onClose} type="button" className="bg-slate-600 text-slate-100 font-bold py-2 px-6 rounded-lg hover:bg-slate-500">{isWaiting ? 'Close' : 'Cancel'}</button>
-                    {!isWaiting && <button onClick={handleSaveReview} type="button" className="bg-yellow-500 text-white font-bold py-2 px-6 rounded-lg hover:bg-yellow-600">Save Progress</button>}
+                    {!isWaiting && canEdit && <button onClick={handleSaveReview} disabled={loading} type="button" className="bg-amber-700 text-white font-bold py-2 px-6 rounded-lg hover:bg-amber-600 disabled:opacity-50">Save Quantities</button>}
                     <button onClick={handlePrintPdf} disabled={loading} type="button" className="bg-red-600 text-white font-bold py-2 px-6 rounded-lg hover:bg-red-700 transition flex items-center gap-2 disabled:bg-red-800">
                         {loading ? <div className="loader"></div> : <i className="fas fa-file-pdf"></i>}
                         {loading ? 'Generating...' : 'Print as PDF'}
@@ -22161,7 +22267,7 @@
                             <button onClick={handleReject} disabled={loading} type="button" className="bg-rose-700 text-white font-bold py-2 px-6 rounded-lg hover:bg-rose-600 disabled:opacity-50">{rejectReason === null ? 'Reject' : 'Confirm Reject'}</button>
                             <button onClick={handleApprove} disabled={loading} type="button" className="bg-green-700 text-white font-bold py-2 px-6 rounded-lg hover:bg-green-600 disabled:opacity-50">{loading ? 'Saving...' : 'Approve'}</button>
                         </>
-                    ) : (
+                    ) : canEdit && (
                         <>
                             <button onClick={handleValidate} type="button" className="bg-blue-600 text-white font-bold py-2 px-6 rounded-lg hover:bg-blue-700">
                                 Validate
@@ -22391,6 +22497,7 @@
                         </tfoot>
                     </table>
                     </div>
+                    <TransferQtyHistory log={transferData.qtyLog} />
                     {/* Lazy-mounted hidden printable layout (only mounted during PDF capture) */}
                     {isPrintingPdf && (
                     <div style={{ position: 'absolute', left: '-9999px', top: 'auto' }}>
